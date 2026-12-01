@@ -1,13 +1,14 @@
 # Engineering Workflows
 
-## Private package release pending
+## Private package release
 
-The original `@yairabf/ew` release is public. The private release uses
-`@yairabf/ew-private` and keeps the `ew` executable. The public repository's workflow is disabled and
-its current definition only inspects the package. Use the GitHub
-commit-pinned setup below while the private release is pending.
+GitHub confirmed private visibility for `@yairabf/ew-private@1.0.0`. The owner
+verified an authenticated install in a fresh Git project from source commit
+`25c83dd01350d4cc644d6a7471217c23225a7681`. Codex and OpenCode reported ready.
 
-[Release run and visibility check](https://github.com/yairabf/my-ai-workflow/actions/runs/44926621910)
+With npm authenticated to GitHub Packages for the `@yairabf` scope, run
+`npx @yairabf/ew-private@1.0.0 setup` in the target Git project.
+The original `@yairabf/ew` package is public.
 
 ### Publish as the package owner
 
@@ -63,7 +64,7 @@ EOF
 
 ### Verify the private release
 
-Use a classic `read:packages` token for `GH_TOKEN` owned by `yairabf`.
+Set `GH_TOKEN` to an owner classic token with `read:packages`. The publishing token also works.
 Run the block from the checkout of the published source commit. Set
 `version` to the exact version under verification. The smoke check uses
 a fresh npm cache and a fresh Git project. npm fetches the pinned
@@ -97,7 +98,14 @@ EOF
   done
   test -f .agents/skills/workflow-investigate/references/investigation-brief.md
   for skill in graphify grill-me grilling thermo-nuclear-code-quality-review design-taste-frontend impeccable ui-ux-pro-max; do
-    test -f ".agents/skills/$skill/SKILL.md"
+    if [[ "$skill" == impeccable && ! -f ".agents/skills/$skill/SKILL.md" ]]; then
+      # This per-harness skill can be reused from the Codex catalog. Fresh setup
+      # records Codex only after checking every required definition and resource.
+      node .agents/skills/workflow-initiate/scripts/marker.mjs show "$PWD" |
+        node -e 'const m=JSON.parse(require("node:fs").readFileSync(0,"utf8")); process.exit(m.verifiedHarnesses?.includes("codex") ? 0 : 1)'
+    else
+      test -f ".agents/skills/$skill/SKILL.md"
+    fi
   done
   test ! -e package.json
   test ! -e package-lock.json
@@ -106,8 +114,7 @@ EOF
 )
 ```
 
-Record the version, source SHA, private visibility, and smoke check
-result before closing feature 9c.
+Record the version, source SHA, private visibility, and smoke check result for each release.
 
 ## GitHub CI
 

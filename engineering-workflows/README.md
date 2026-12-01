@@ -2,8 +2,8 @@
 
 ## Private package release pending
 
-The first release installed successfully from GitHub Packages and failed
-the visibility check. The public repository's workflow is disabled and
+The original `@yairabf/ew` release is public. The private release uses
+`@yairabf/ew-private` and keeps the `ew` executable. The public repository's workflow is disabled and
 its current definition only inspects the package. Use the GitHub
 commit-pinned setup below while the private release is pending.
 
@@ -86,10 +86,10 @@ EOF
   export NPM_CONFIG_CACHE="$smoke_dir/npm-cache"
   git init --quiet "$smoke_dir/target"
   cd "$smoke_dir/target"
-  npm exec --yes --ignore-scripts --package="@yairabf/ew@$version" -- true
+  npm exec --yes --ignore-scripts --package="@yairabf/ew-private@$version" -- true
   unset GH_TOKEN
   printf '%s\n' '@yairabf:registry=https://npm.pkg.github.com' > "$NPM_CONFIG_USERCONFIG"
-  npx --offline --yes "@yairabf/ew@$version" setup
+  npx --offline --yes "@yairabf/ew-private@$version" setup
   test "$(cat .engineering-workflows/revision.txt)" = "$source_sha"
   for role in workflow-initiate workflow-investigate workflow-plan workflow-implement workflow-review; do
     test -f ".agents/skills/$role/SKILL.md"
@@ -102,7 +102,7 @@ EOF
   test ! -e package.json
   test ! -e package-lock.json
   test -z "$(git ls-files)"
-  printf 'Verified private @yairabf/ew@%s from %s\n' "$version" "$source_sha"
+  printf 'Verified private @yairabf/ew-private@%s from %s\n' "$version" "$source_sha"
 )
 ```
 

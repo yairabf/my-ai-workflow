@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 
 const owner = 'yairabf'
-const name = 'ew'
+const name = 'ew-private'
 
 function github(path, ...args) {
   const response = execFileSync('gh', ['api', '--hostname', 'github.com', path, ...args], {

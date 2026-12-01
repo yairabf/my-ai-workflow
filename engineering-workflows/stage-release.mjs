@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const source = fileURLToPath(new URL('../', import.meta.url))
-const name = '@yairabf/ew'
+const name = '@yairabf/ew-private'
 const version = '1.0.0'
 const registry = 'https://npm.pkg.github.com'
 

@@ -30,7 +30,7 @@ function packSource() {
   }
   const { version } = manifest
   const commit = manifest.engineeringWorkflowsRelease?.sourceCommit
-  if (manifest.name !== '@yairabf/ew' || typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version) ||
+  if (manifest.name !== '@yairabf/ew-private' || typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version) ||
       manifest.publishConfig?.registry !== 'https://npm.pkg.github.com' ||
       manifest.publishConfig?.access !== 'restricted' ||
       typeof commit !== 'string' || !/^[a-f0-9]{40}$/.test(commit)) {

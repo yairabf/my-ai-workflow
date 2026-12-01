@@ -307,10 +307,11 @@ function pruneEmptyDirectories(target, removed) {
   }
 }
 
-export function upgrade(target, revision, repository) {
+export function upgrade(target, revision, repository, version) {
+  const destination = version ? `v${version} (commit ${revision})` : revision
   const { previous, stamp, changes, removed } = prepareUpgrade(target, revision, repository)
   if (previous === revision) {
-    console.log(`Already installed Engineering Workflows at ${revision}`)
+    console.log(`Engineering Workflows ${destination} is already installed.`)
     return
   }
 
@@ -329,5 +330,5 @@ export function upgrade(target, revision, repository) {
   } finally {
     cleanUp(lock, rmdirSync)
   }
-  console.log(`Upgraded Engineering Workflows from ${previous} to ${revision}`)
+  console.log(`Upgraded Engineering Workflows to ${destination} from commit ${previous}.`)
 }

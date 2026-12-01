@@ -39,7 +39,7 @@ function packSource() {
       typeof commit !== 'string' || !/^[a-f0-9]{40}$/.test(commit)) {
     throw new Error('The Engineering Workflows package release metadata is invalid. Reinstall the pinned release.')
   }
-  return { revision: commit, repository: hostedSource }
+  return { revision: commit, repository: hostedSource, version }
 }
 
 const usage = 'Usage: engineering-workflows <setup|upgrade> | <plan|get|run> <owner/repository> <issue-number>'
@@ -52,9 +52,9 @@ try {
     await runBuilderRequest(args)
   } else if (args.length === 1 && args[0] === 'upgrade') {
     const target = checkoutRoot(process.cwd())
-    const { revision, repository } = packSource()
+    const { revision, repository, version } = packSource()
     const { upgrade } = await import('./upgrade.mjs')
-    upgrade(target, revision, repository)
+    upgrade(target, revision, repository, version)
   } else if (args.length === 1 && args[0] === 'setup') {
     const target = checkoutRoot(process.cwd())
     install(target, packSource().revision, { githubCi: true })

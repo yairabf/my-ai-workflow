@@ -3,15 +3,18 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { releaseTargets } from './release-targets.mjs'
+
 const source = fileURLToPath(new URL('../', import.meta.url))
-const name = '@yairabf/ew-private'
+
 const version = '1.0.0'
-const registry = 'https://npm.pkg.github.com'
 
 try {
-  if (process.argv.length !== 3) {
-    throw new Error('Usage: node engineering-workflows/stage-release.mjs <new-staging-directory>')
+  const channel = process.argv[3] ?? 'private'
+  if (![3, 4].includes(process.argv.length) || !Object.hasOwn(releaseTargets, channel)) {
+    throw new Error('Usage: node engineering-workflows/stage-release.mjs <new-staging-directory> [private|public]')
   }
+  const { name, registry, access } = releaseTargets[channel]
   const destination = resolve(process.argv[2])
   const git = (args) => execFileSync('git', ['-C', source, ...args], {
     maxBuffer: 32 * 1024 * 1024,
@@ -31,7 +34,7 @@ try {
     name,
     version,
     bin: { ew: manifest.bin['engineering-workflows'] },
-    publishConfig: { registry, access: 'restricted' },
+    publishConfig: { registry, access },
     engineeringWorkflowsRelease: { sourceCommit: commit },
   })
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n')

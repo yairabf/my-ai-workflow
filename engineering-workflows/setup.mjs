@@ -5,6 +5,8 @@ import { checkoutRoot, install } from './install.mjs'
 import { preparePrerequisites } from './prerequisites.mjs'
 import { discover, reportReadiness } from './readiness.mjs'
 
+import { releaseTargets } from './release-targets.mjs'
+
 const hostedSource = 'ssh://git@github.com/yairabf/my-ai-workflow.git'
 
 function pinnedSource() {
@@ -30,9 +32,10 @@ function packSource() {
   }
   const { version } = manifest
   const commit = manifest.engineeringWorkflowsRelease?.sourceCommit
-  if (manifest.name !== '@yairabf/ew-private' || typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version) ||
-      manifest.publishConfig?.registry !== 'https://npm.pkg.github.com' ||
-      manifest.publishConfig?.access !== 'restricted' ||
+  const target = Object.values(releaseTargets).find(({ name }) => name === manifest.name)
+  if (!target || typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version) ||
+      manifest.publishConfig?.registry !== target.registry ||
+      manifest.publishConfig?.access !== target.access ||
       typeof commit !== 'string' || !/^[a-f0-9]{40}$/.test(commit)) {
     throw new Error('The Engineering Workflows package release metadata is invalid. Reinstall the pinned release.')
   }

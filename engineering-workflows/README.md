@@ -1,5 +1,20 @@
 # Engineering Workflows
 
+## Public npm installation
+
+Once the owner publishes `@yairabf/engineering-workflows` to npm, run
+`npx @yairabf/engineering-workflows setup` from the root of any local Git
+checkout, including a private project. Installation uses public sources and
+requires Git, Node.js 22+, npm, and Python 3. Have Graphify on PATH or supply
+uv or pipx so setup can install it. Open a fresh agent session after setup.
+
+To release from a reviewed commit, create an empty output directory and run
+`bash .github/scripts/pack-engineering-workflows /absolute/output/directory public`.
+Inspect the resulting tarball and publish that file with
+`npm publish /path/to/archive.tgz --registry=https://registry.npmjs.org --access public`
+using an npm account with publishing rights to the scope. The existing upgrade
+command requires Git access to the workflow source repository.
+
 ## Private package release
 
 GitHub confirmed private visibility for `@yairabf/ew-private@1.0.0`. The owner

@@ -5,10 +5,15 @@ import {
 } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-export class InputError extends Error {}
+export class InputError extends Error {
+  constructor(message, code) {
+    super(message)
+    this.code = code
+  }
+}
 
-export function requireInput(condition, message) {
-  if (!condition) throw new InputError(message)
+export function requireInput(condition, message, code) {
+  if (!condition) throw new InputError(message, code)
 }
 
 export function digest(value) {
@@ -52,7 +57,13 @@ export function operatorFile(path) {
   requireInput(lstatSync(path, { throwIfNoEntry: false })?.isFile(), 'Expected a regular Markdown input file.')
   const bytes = readFileSync(path)
   const text = bytes.toString('utf8')
-  requireInput(text.trim() && Buffer.from(text).equals(bytes), 'Expected nonempty UTF-8 Markdown.')
+  requireInput(Buffer.from(text).equals(bytes), 'Expected nonempty UTF-8 Markdown.')
+  return normalizeMarkdown(text)
+}
+
+export function normalizeMarkdown(text) {
+  requireInput(typeof text === 'string' && text.isWellFormed() && text.trim(),
+    'Expected nonempty UTF-8 Markdown.', 'invalid_input')
   return text.replace(/\r\n/g, '\n')
 }
 
@@ -62,7 +73,7 @@ export function openStore(path, pack, create) {
   requireInput(!lstatSync(directory, { throwIfNoEntry: false })?.isSymbolicLink(), 'Choose a state directory without a symbolic link at its final component.')
 
   if (!lstatSync(directory, { throwIfNoEntry: false })) {
-    requireInput(create, 'No mission state here. Use submit or check --state.')
+    requireInput(create, 'No mission state here. Use submit or check --state.', 'missing_mission')
     const parent = realpathSync(resolve(directory, '..'))
     requireInput(!containsPath(pack, parent), 'Choose a state directory outside the workflow pack checkout.')
     mkdirSync(directory, { recursive: true, mode: 0o700 })

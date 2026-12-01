@@ -95,6 +95,13 @@ export function showStatus(store, { mission, revision }, current = true) {
     console.log('Reported PR head: ' + result.head)
     show('Delivery evidence', result.file)
   }
+  console.log('Next: ' + nextAction(mission, current))
+}
+
+export function nextAction(mission, current) {
+  if (!current) return 'Historical record. Run status for the current mission.'
+  const { stage } = mission
+  const candidate = mission.candidates.at(-1)
   let action = next[stage]
   if (stage === 'delivery' && mission.delivery.at(-1)?.head === candidate.sha && !mission.delivery.at(-1).changed) {
     const { ci, advisory } = mission.delivery.at(-1)
@@ -102,5 +109,5 @@ export function showStatus(store, { mission, revision }, current = true) {
     else if (ci === 'Pending') action = 'Wait for the required CI checks and record their results.'
     else if (advisory === 'Pending') action = 'Review the advisory findings and record their disposition.'
   }
-  console.log('Next: ' + (current ? action : 'Historical record. Run status for the current mission.'))
+  return action
 }

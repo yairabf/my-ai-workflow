@@ -1,0 +1,66 @@
+import { createInterface } from 'node:readline'
+import { once } from 'node:events'
+import { InputError } from './mission/store.mjs'
+import { callTool, tools } from './mission/tools.mjs'
+
+const [flag, state, ...extra] = process.argv.slice(2)
+if (flag !== '--state' || !state || extra.length) {
+  console.error('Usage: node engineering-workflows/mission-mcp.mjs --state DIR')
+  process.exit(1)
+}
+
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const error = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } })
+let phase = 'new'
+
+function dispatch(line) {
+  let message
+  try { message = JSON.parse(line) }
+  catch { return error(null, -32700, 'Invalid JSON.') }
+  if (!object(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string' ||
+      (message.id !== undefined && typeof message.id !== 'string' && !Number.isSafeInteger(message.id)))
+    return error(null, -32600, 'Invalid request.')
+
+  const { id, method, params } = message
+  if (id === undefined) {
+    if (method === 'notifications/initialized' && phase === 'initializing') phase = 'ready'
+    return
+  }
+  if (params !== undefined && !object(params)) return error(id, -32602, 'Expected named parameters.')
+  let result
+  if (method === 'ping') result = {}
+  else if (method === 'initialize') {
+    if (phase !== 'new') return error(id, -32600, 'Session already initialized.')
+    if (typeof params?.protocolVersion !== 'string' || !object(params.capabilities) ||
+        typeof params.clientInfo?.name !== 'string' || typeof params.clientInfo?.version !== 'string')
+      return error(id, -32602, 'Invalid initialization parameters.')
+    phase = 'initializing'
+    result = { protocolVersion: '2025-06-18', capabilities: { tools: {} },
+      serverInfo: { name: 'engineering-workflows-missions', version: '1' } }
+  } else if (phase !== 'ready') return error(id, -32600, 'Initialize the session first.')
+  else if (method === 'tools/list') {
+    if (params?.cursor !== undefined && typeof params.cursor !== 'string')
+      return error(id, -32602, 'Expected a string cursor.')
+    result = { tools }
+  } else if (method === 'tools/call') {
+    if (typeof params?.name !== 'string' || (params.arguments !== undefined && !object(params.arguments)))
+      return error(id, -32602, 'Expected a tool name and named arguments.')
+    const tool = tools.find(entry => entry.name === params?.name)
+    if (!tool) return error(id, -32602, 'Unknown tool.')
+    let value
+    try { value = callTool(state, tool, params.arguments === undefined ? {} : params.arguments) }
+    catch (cause) {
+      const known = cause instanceof InputError && cause.code
+      value = { code: known ? cause.code : 'internal_failure',
+        message: known ? cause.message : 'Could not access valid mission state. Check the builder store.' }
+      result = { isError: true }
+    }
+    result = { ...result, structuredContent: value, content: [{ type: 'text', text: JSON.stringify(value) }] }
+  } else return error(id, -32601, 'Unknown method.')
+  return { jsonrpc: '2.0', id, result }
+}
+
+for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  const reply = dispatch(line)
+  if (reply && !process.stdout.write(JSON.stringify(reply) + '\n')) await once(process.stdout, 'drain')
+}

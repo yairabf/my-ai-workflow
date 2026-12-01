@@ -22,6 +22,47 @@ interruption, run status and retry from the last published revision. Use
 `status OWNER/REPO ISSUE` to look up a ticket without relying on the current
 checkout. Leave the saved JSON and Markdown files as written by the controller.
 
+## Connect a builder-local MCP client
+
+Configure a trusted client to launch the following stdio server with Node 22 or
+later. Replace both example paths with absolute paths on the machine launching
+the process. The second path is the builder's existing project bind mount
+followed by `ew-remote/mission-state`. Its parent must exist. The launching
+account needs access to that private directory. The server negotiates MCP
+revision `2025-06-18`.
+
+```json
+{
+  "mcpServers": {
+    "missions": {
+      "command": "node",
+      "args": ["/path/to/pack/engineering-workflows/mission-mcp.mjs", "--state", "/path/to/project-bind/ew-remote/mission-state"]
+    }
+  }
+}
+```
+
+For a disposable exercise, use an empty temporary directory as the parent and
+set the final argument to its `mission-state` child. In the client:
+
+1. Call `submit_mission` with `{"repository":"example/demo","issue":7,"markdown":"Show the output option in CLI help."}`. Expect `{"revision":1}`. Reconnecting and repeating this call returns the same revision.
+2. Call `mission_status` with `{}`, or with `{"repository":"example/demo","issue":7}`. Expect `stage` to be `preparation`, `revision` to be 1, a readiness instruction in `nextAction`, and null for `pendingPlan` and `prUrl`.
+3. On a configured builder using a real ticket, the operator runs `node engineering-workflows/builder-plan.mjs run OWNER/REPO ISSUE` separately. When status reaches `approval`, display the returned pending plan as Markdown text. The operator approves the plan through the builder. Subsequent status calls include the latest recorded PR URL when available.
+
+For the next ticket in the same store, read current status after delivery and
+pass its revision as `expectedRevision` to submit. Repeat the same arguments,
+including that revision, when retrying. The default expected revision is zero.
+Each successful result includes structured JSON and its text equivalent.
+Tool errors set `isError` and return `code` and `message` in both forms.
+
+| Code | Client action |
+| --- | --- |
+| `invalid_input` | Correct the fields using the advertised schema. |
+| `missing_mission` | Check the ticket, or submit the first mission. |
+| `stale_revision` | Read current status before deciding whether to resubmit. |
+| `active_mission` | Resume the active ticket and wait for delivery. |
+| `internal_failure` | Ask the operator to check store access and integrity. |
+
 ## What to submit
 
 The mission input is UTF-8 Markdown with the goal and any acceptance criteria,

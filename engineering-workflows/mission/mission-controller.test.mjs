@@ -1,3 +1,4 @@
+import { callTool, tools } from './tools.mjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -155,8 +156,11 @@ test('recovers the same mission, rejects competing creation, and ignores an inte
 
 test('requires approval of the current revision and fresh review when the PR head changes', (t) => {
   const f = fixture(t)
+  const statusTool = tools.find(tool => tool.name === 'mission_status')
+  const status = (args = {}) => callTool(f.state, statusTool, args)
   const plan = prepare(f)
   const draft = filename(f.record('plan', plan, 'approval'), 'Pending plan')
+  assert.equal(status().pendingPlan, readFileSync(join(f.state, draft), 'utf8'))
   f.record('plan-feedback', 'Clarify the example.', 'planning')
   const restoredPlanning = f.raw(['status']).stdout
   assert.equal(filename(restoredPlanning, 'Plan draft to revise'), draft)
@@ -170,7 +174,9 @@ test('requires approval of the current revision and fresh review when the PR hea
   const firstApproval = f.saved('approved-plan')
   const revised = filename(f.record('plan', plan.replace('Update help.', 'Update help and its example.'), 'approval'), 'Pending plan')
   assert.match(f.raw(['--at', String(f.revision), 'approve', pending]).stderr, /current pending plan/)
+  assert.equal(status().pendingPlan, readFileSync(join(f.state, revised), 'utf8'))
   const approved = filename(f.accept(['approve', revised], 'implementation'), 'Approved plan')
+  assert.equal(status().pendingPlan, null)
   assert.notEqual(approved, firstApproval)
   assert.match(readFileSync(join(f.state, approved), 'utf8'), /\*\*Decision:\*\* Approved/)
   assert.match(f.raw(['status']).stdout, new RegExp(approved))
@@ -223,7 +229,11 @@ test('requires approval of the current revision and fresh review when the PR hea
   const freshDelivery = f.record('review', review(approved, commits[0], 'Pass — reviewed the returning head'), 'delivery')
   assert.doesNotMatch(freshDelivery, /CI: Passed/)
   f.record('delivery', deliver(commits[0], 'Passed', 'Resolved'), 'delivered')
+  const delivered = status()
+  assert.equal(delivered.prUrl, 'https://github.com/example/demo/pull/8')
   f.accept(['submit', 'example/new', '7', f.file('New goal.')], 'preparation')
+  const historical = status({ repository: 'example/demo', issue: 7 })
+  assert.deepEqual(historical, { ...delivered, nextAction: 'Historical record. Run status for the current mission.' })
   assert.match(f.raw(['status', 'example/demo', '7']).stdout, /Historical record/)
 })
 
@@ -357,4 +367,16 @@ test('resuming an approved empty repository revisits investigation and approval 
   const newPlan = filename(awaiting, 'Pending plan')
   assert.notEqual(newPlan, pending)
   assert.match(submitAt(next.revision + 2, 'approve', newPlan), / · implementation · /)
+})
+
+test('inline submission and CLI retry share the original revision', async t => {
+  const { changeMission, identity } = await import('./controller.mjs')
+  const { normalizeMarkdown, openStore } = await import('./store.mjs')
+  const f = fixture(t)
+  const store = openStore(f.state, fileURLToPath(new URL('../../', import.meta.url)), true)
+  const text = readFileSync(f.submit[3], 'utf8').replaceAll('\n', '\r\n')
+  const result = changeMission(store, 'submit', [identity('Example/Demo', 7), normalizeMarkdown(text)], 0)
+  assert.equal(result.revision, 1)
+  assert.match(f.raw(f.submit).stdout, /Already accepted at revision 1/)
+  assert.deepEqual(store.revisions(), [1])
 })

@@ -1,10 +1,9 @@
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { ticketIdentity } from './builder-project.mjs'
-import { digest, InputError, openStore, operatorFile, requireInput } from './mission/store.mjs'
+import { changeMission, findMission, identity } from './mission/controller.mjs'
+import { InputError, openStore, operatorFile, requireInput } from './mission/store.mjs'
 
-import { approve, issueUrl, record } from './mission/transitions.mjs'
 import { showStatus } from './mission/status.mjs'
 
 const pack = realpathSync(fileURLToPath(new URL('../', import.meta.url)))
@@ -17,29 +16,11 @@ const usage = `Usage: node engineering-workflows/mission-controller.mjs --state 
 Kinds: ready, initialized-base, brief, investigation-question, investigation-answer, planning-question, clarification, plan, plan-feedback, candidate, review,
        evidence, repair, continue, delivery, head-changed`
 
-function identity(repository, number) {
-  try {
-    return ticketIdentity(repository, number)
-  } catch (error) {
-    throw new InputError(error.message)
-  }
-}
-
-function submit(store, key, text) {
-  const file = store.saveArtifact('mission', '# Mission\n\n' + issueUrl(key) + '\n\n' + text)
-  return {
-    ...key, file, stage: 'preparation', notes: [], plans: [], candidates: [],
-    delivery: [], failedRepairs: 0, round: 0,
-  }
-}
-
-function mutate(store, revisions, command, operands, at) {
-  const latest = revisions[0] ?? 0
+function mutate(store, command, operands, at) {
   requireInput(at !== undefined || command === 'submit',
     'Supply --at with the revision shown by status.')
   const previous = at === undefined ? 0 : Number(at)
-  requireInput(String(previous) === (at ?? '0') && Number.isSafeInteger(previous) && previous >= 0 &&
-    previous < Number.MAX_SAFE_INTEGER, 'Expected a valid revision in --at.')
+  requireInput(String(previous) === (at ?? '0'), 'Expected a valid revision in --at.')
 
   let payload
   if (command === 'submit') {
@@ -53,24 +34,9 @@ function mutate(store, revisions, command, operands, at) {
     payload = operands
   }
 
-  const request = digest(JSON.stringify([command, ...payload]))
-  if (revisions.includes(previous + 1) && store.read(previous + 1).request === request) {
-    console.log('Already accepted at revision ' + (previous + 1) + '.')
-    return
-  }
-
-  requireInput(previous === latest, 'State advanced. Run status before trying again.')
-  let mission = latest ? store.read(latest).mission : null
-  if (command === 'submit') {
-    requireInput(!mission || mission.stage === 'delivered', 'A mission is already active. Run status to resume it.')
-    mission = submit(store, ...payload)
-  } else {
-    requireInput(mission, 'No saved mission. Use submit first.')
-    if (command === 'record') record(mission, ...payload, store)
-    else approve(mission, payload[0], store)
-  }
-  requireInput(store.save(latest + 1, request, mission), 'State advanced. Run status before trying again.')
-  showStatus(store, store.read(latest + 1))
+  const { revision, replay } = changeMission(store, command, payload, previous)
+  if (replay) console.log('Already accepted at revision ' + revision + '.')
+  else showStatus(store, store.read(revision))
 }
 
 function main(args) {
@@ -88,18 +54,13 @@ function main(args) {
   if (values.help) return console.log(usage)
   requireInput(values.state && ['submit', 'status', 'record', 'approve'].includes(command), usage)
   const store = openStore(values.state, pack, command === 'submit')
-  const revisions = store.revisions()
   if (command === 'status') {
     requireInput(operands.length === 0 || operands.length === 2, usage)
     const key = operands.length ? identity(...operands) : null
-    for (const revision of revisions) {
-      const saved = store.read(revision)
-      if (!key || (saved.mission.repository === key.repository && saved.mission.number === key.number))
-        return showStatus(store, saved, revision === revisions[0])
-    }
-    throw new InputError('No saved mission matches this request. Check --state and the ticket identity.')
+    const { saved, current } = findMission(store, key)
+    return showStatus(store, saved, current)
   }
-  mutate(store, revisions, command, operands, values.at)
+  mutate(store, command, operands, values.at)
 }
 
 try {

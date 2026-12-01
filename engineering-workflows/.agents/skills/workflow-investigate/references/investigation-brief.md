@@ -4,7 +4,9 @@
 
 - **Reference or identifying context:** <source reference if provided; otherwise
   identify the mission by its goal>
-- **Goal:** <requested outcome>
+- **Task description or question:** <supplied text or resolved ticket description>
+- **Operator focus:** <additional direction, when supplied>
+- **Goal:** <what the investigation should establish>
 - **Acceptance criteria:** <supplied criteria, if any>
 
 ## Repository context

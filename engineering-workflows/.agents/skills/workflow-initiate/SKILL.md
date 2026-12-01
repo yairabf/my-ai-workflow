@@ -19,8 +19,7 @@ target commands from the target root unless a step specifies a staging folder.
 Follow the [readiness reference](references/readiness.md) to inspect the local
 marker. Stop on an invalid or unreadable marker and identify the file that
 needs attention. If the selected harness is recorded, run its read-only quick
-check. On success, report that setup was skipped and give the operator the
-investigation handoff. On failure, identify the affected prerequisite or
+check. On success, skip prerequisite installation and continue to task-source setup. On failure, identify the affected prerequisite or
 runtime and stop before investigation. Leave the marker and installations
 untouched on either repeat path.
 
@@ -34,7 +33,7 @@ ones that are currently absent. Preserve an existing destination with missing
 or conflicting resources and report the repair needed. Continue independent
 preparation when one source or destination fails.
 
-## Verify and hand off
+## Verify readiness
 
 Follow the [readiness reference](references/readiness.md) for each available
 harness. Record only successful verification. Report each harness as ready,
@@ -42,8 +41,10 @@ pending because its executable is absent, or requiring repair or a concrete
 verification step. On repeat entry, describe other harnesses as previously
 verified or unverified unless you actually ran their current check.
 
-Apply setup only to the requested target and the authorized Graphify CLI
-installation. Once the selected harness is ready, hand the target reference,
-mission goal, and any acceptance criteria or source reference to
+## Configure interactive task intake
+
+After the selected harness passes readiness, follow the shared [task source settings](../workflow-investigate/references/task-source.md). Do this on the first interactive setup and when a previously prepared checkout has no preference yet. Reuse a saved choice on repeat entry. An explicit request to change the queue reopens this step. For an unattended builder with an assigned mission, continue directly to that mission.
+
+Hand the target reference, any supplied assignment and acceptance criteria to
 [`workflow-investigate`](../workflow-investigate/SKILL.md) in a fresh session
 with read-only target access.

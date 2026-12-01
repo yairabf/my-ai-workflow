@@ -6,9 +6,9 @@
    its installed skills in its first session.
 2. Once ready, start [`workflow-investigate`](../.agents/skills/workflow-investigate/SKILL.md)
    in a fresh session with read-only target access. Give it the target
-   reference, goal, and any acceptance criteria or source reference.
+   checkout and a question, description, ticket URL with optional focus, or tracker key. With no assignment, use the queue and selection rule saved by interactive Initiate. Preserve supplied acceptance criteria.
 3. Start [`workflow-plan`](../.agents/skills/workflow-plan/SKILL.md) in a fresh
-   session with the original mission and the returned investigation brief. If
+   session with the returned investigation brief and any separate original mission. For a task resolved interactively, use the description and focus in the brief. If
    the Planner asks for clarification, supply the missing information before
    reviewing a plan.
 4. Review the Markdown plan with its decision set to `Pending`. After the human

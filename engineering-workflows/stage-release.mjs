@@ -30,7 +30,7 @@ try {
   delete manifest.repository
   Object.assign(manifest, {
     name,
-    version: channel === 'public' ? '1.1.0' : '1.0.0',
+    version: channel === 'public' ? '1.2.0' : '1.0.0',
     bin: { ew: manifest.bin['engineering-workflows'] },
     publishConfig: { registry, access },
     engineeringWorkflowsRelease: { sourceCommit: commit },

@@ -13,7 +13,7 @@ const roles = [
   { id: 'workflow-initiate', requiredFiles: [
     'references/preparation.md', 'references/prerequisites.json', 'references/readiness.md', 'scripts/marker.mjs',
   ] },
-  { id: 'workflow-investigate', requiredFiles: ['references/investigation-brief.md'] },
+  { id: 'workflow-investigate', requiredFiles: ['references/investigation-brief.md', 'references/task-source.md'] },
   { id: 'workflow-plan', requiredFiles: ['references/implementation-plan.md'] },
   { id: 'workflow-implement', requiredFiles: ['references/implementation-handoff.md'] },
   { id: 'workflow-pr', requiredFiles: ['scripts/check-pr.mjs'] },

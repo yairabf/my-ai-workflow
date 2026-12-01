@@ -29,6 +29,7 @@ for (const root of ['.agents/skills', '.claude/skills']) {
   }
 }
 assert(packaged.has('engineering-workflows/.agents/skills/workflow-pr/scripts/check-pr.mjs'))
+assert(packaged.has('engineering-workflows/.agents/skills/workflow-investigate/references/task-source.md'))
 for (const skill of ['grill-me', 'grilling']) {
   assert(packaged.has(`.agents/skills/${skill}/SKILL.md`))
 }

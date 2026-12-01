@@ -1,6 +1,6 @@
 # My AI Workflow - Project Overview
 
-<!-- blueprint:source-hash 94ecf6a7fd459356ecdbfa1a8b44b0ee1e6e2fb37376af8a580450972fe22edf -->
+<!-- blueprint:source-hash c2516d095126a2d21995b9dfca677b27664ec64ecdb21d31c60ac4932d6cb1df -->
 
 > A reusable development workflow and skills pack for Pi, OpenCode, Claude Code, and Codex.
 
@@ -31,6 +31,7 @@ Switching repositories or agent harnesses means moving skills and rewriting prom
 - **Build item 15. Initiate target repository** - Install and verify missing prerequisites, record successful setup, and skip initiation for ready repositories on later missions.
 
 1. **Investigator skill** - Produce a read-only brief with code references, verified findings, assumptions, and open questions.
+   - **1a. Interactive investigation task sources** - Save the team’s task queue in Initiate and resolve explicit or queued assignments independently of the Git host.
 2. **Planner skill and approval handoff** - Turn the mission and brief into a plan with acceptance criteria and tests for human approval.
 3. **Harness setup and first pilot** - Document setup for all four harnesses, verify first-time initiation and repeat entry, and prove the handoff in two fresh Pi sessions on the OpenHands builder.
 

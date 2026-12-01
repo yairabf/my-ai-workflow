@@ -31,7 +31,7 @@ step and leave its readiness unverified.
 
 Check `workflow-initiate`, `workflow-investigate`, `workflow-plan`, `workflow-implement`, `workflow-review`, `workflow-pr` (including its shared gate script), and `workflow-complete`, plus
 every skill in the [preparation checklist](preparation.md), including Grill Me's
-companion `grilling`. For `workflow-plan`, confirm the shared definition can
+companion `grilling`. For `workflow-investigate`, confirm both the brief template and `references/task-source.md` are readable. For `workflow-plan`, confirm the shared definition can
 read `references/implementation-plan.md`. For `workflow-implement`, check
 `references/implementation-handoff.md`. For `workflow-review`, check
 `references/independent-review.md`. Use the path the harness discovered, read

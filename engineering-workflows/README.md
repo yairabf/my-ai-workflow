@@ -131,6 +131,10 @@ EOF
 
 Record the version, source SHA, private visibility, and smoke check result for each release.
 
+## Start an interactive investigation
+
+In a prepared checkout, invoke `$workflow-investigate Why do imports take 30 seconds?`, give it a ticket URL with optional focus, or use a tracker key such as `$workflow-investigate PAY-123`. To choose a default for an empty invocation, run `$workflow-initiate` and identify the tracker queue or choose “ask each time”. A GitHub-hosted checkout can use a Trello or Jira queue. Initiate saves the choice in `engineering-workflows.config.md` at the project root. Task lookup uses the operator's available read access. The remote builder CLI continues to take a GitHub repository and issue number.
+
 ## GitHub CI
 
 The setup command installs `.github/workflows/engineering-workflows.yml`

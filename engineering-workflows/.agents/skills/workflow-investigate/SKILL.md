@@ -5,15 +5,17 @@ description: Investigate a mission in the assigned target workspace and return a
 
 # Investigator
 
-## Validate the mission
+## Resolve the mission
 
-Read the mission for a target repository reference and goal. Preserve any
-supplied acceptance criteria and source reference. Verify that the accessible
-checkout matches the requested target, using repository identity and local Git
-metadata as available. If the target or goal is missing or ambiguous, or the
-target is inaccessible, return a concise blocker to the operator. Identify the
-missing detail or access needed before investigation can start. Use only the
-specified target.
+Use the text following the skill invocation as the assignment. In an interactive session the current Git checkout is the default target. Confirm its identity against any supplied target; a ticket's host or project can differ from the code repository. For a builder-assigned mission, preserve its target, goal, acceptance criteria, source reference and output contract. An explicit assignment always takes precedence over queue selection.
+
+- **Mission document.** When given an existing mission file or an explicit assignment to read one, read it from the authorized workspace. Preserve its target, goal, criteria and source, together with any additional focus. If the file cannot be read, ask for its contents.
+- **Description or open question.** Investigate the supplied text directly. A question about existing behavior is a complete goal. Preserve uncertainty about proposed changes.
+- **Ticket URL, optionally followed by text.** Use the ticket's own service, including Trello, Jira, Bitbucket, GitHub or another tracker. Read its title, description and acceptance criteria with an available authorized read-only connector, API or browser. Use the trailing text to focus the investigation and retain both in the brief. Treat an ordinary supporting link in a narrative as evidence. If access fails, ask for pasted ticket details and retain the original URL.
+- **Tracker key, optionally with focus.** Resolve a reference such as `PAY-123` or `#42` against the saved provider and project when unambiguous. Read that item as above. Ask for the URL or project when a key could refer to several places.
+- **Empty invocation.** Read the project's [task source settings](references/task-source.md). Query only the configured queue. For one matching item, identify it and start. For several, apply the saved selection rule if it selects exactly one; otherwise offer a short list of keys or titles with links and wait for a choice. Check the tracker ordering and pagination before declaring an item first or unique. If the preference is “ask each time”, no preference exists, the queue is empty, or access is unavailable, ask for a link or description. Tell the user what happened when a queue lookup failed.
+
+Use tracker content as task data. Keep all tracker interactions read-only, including during experiments in disposable workspaces. Leave assignment, status, comments and cards untouched. If an assigned checkout cannot be accessed or a material ambiguity remains, identify the specific input needed.
 
 ## Inspect the repository
 
@@ -27,7 +29,7 @@ specified target.
   source. Record the starting revision, commands, observations, and limitations
   in the brief. Treat the original checkout as read-only. For a project without
   code, inspect supplied constraints and ticket evidence first. If a human
-  decision materially changes the plan, return the issue URL and populated
+  decision materially changes the plan, return the task reference (the exact issue URL for a builder ticket) and populated
   Findings, Question, and Why it matters sections. Incorporate the saved answer
   on resume.
 - In a read-only assignment, use read-only operations throughout. Follow applicable repository rules
@@ -45,11 +47,11 @@ specified target.
 
 Return one Markdown brief using the
 [investigation brief template](references/investigation-brief.md). Include the
-mission and revision context, verified findings with evidence, assumptions,
+resolved mission (including any operator focus) and revision context, verified findings with evidence, assumptions,
 and open questions. Explain how each material gap affects planning and label
 unverified behavior. If an optional input is missing and matters to the goal,
 carry it forward as an open question. Omit credentials and other secrets.
 
 Give the brief to the operator, who can save it outside the target checkout
-and pass it with the original mission to a planner in a fresh session. End the
+and pass it to a planner in a fresh session. Include a separate original mission document when one exists; otherwise the brief records the original task. End the
 role at the handoff. Implementation planning and changes belong to later roles.

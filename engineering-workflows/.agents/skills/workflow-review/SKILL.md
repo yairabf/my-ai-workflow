@@ -54,3 +54,5 @@ below to this candidate, including all approved criteria and the Thermo review.
 The operator saves the returned report outside the target. Omit credentials.
 The verdict applies only to the recorded SHA. Any edit submitted for approval
 requires a new commit and fresh review.
+
+On Pass, hand the exact SHA and verdict to the operator to invoke workflow-pr in the delivery session.

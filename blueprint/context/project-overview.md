@@ -1,6 +1,6 @@
 # My AI Workflow - Project Overview
 
-<!-- blueprint:source-hash 5d61dd0120e6ea4a5ee27809a065c46525a82e9fca20392395d0ec6e519b05fe -->
+<!-- blueprint:source-hash 94ecf6a7fd459356ecdbfa1a8b44b0ee1e6e2fb37376af8a580450972fe22edf -->
 
 > A reusable development workflow and skills pack for Pi, OpenCode, Claude Code, and Codex.
 
@@ -42,6 +42,7 @@ Switching repositories or agent harnesses means moving skills and rewriting prom
 5. **Independent review skill** - Assess the exact candidate commit in a fresh, read-only session.
 6. **Review and repair loop** - Return blocking findings, review revised commits in fresh sessions, and escalate after two unsuccessful repair attempts.
 7. **GitHub delivery and CI** - Open a PR after review passes, link the plan and evidence to the reviewed commit, and run target-repository CI.
+   - **7a. Post-review delivery skills** — `workflow-pr` opens or reuses the PR, checks CI and OpenCodeReview, and routes repairs. `workflow-complete` merges the approved passing head.
 8. **End-to-end workflow example** - Demonstrate approval, a requested fix, a passing review, and a PR with CI results in a test repository.
 
 ### After the MVP

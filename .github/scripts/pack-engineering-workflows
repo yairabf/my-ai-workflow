@@ -24,10 +24,11 @@ for (const path of packaged) {
   assert(!/(?:^|\/)(?:\.npmrc|\.env[^/]*|\.engineering-workflows)(?:\/|$)/.test(path), path)
 }
 for (const root of ['.agents/skills', '.claude/skills']) {
-  for (const role of ['workflow-initiate', 'workflow-investigate', 'workflow-plan', 'workflow-implement', 'workflow-review']) {
+  for (const role of ['workflow-initiate', 'workflow-investigate', 'workflow-plan', 'workflow-implement', 'workflow-review', 'workflow-pr', 'workflow-complete']) {
     assert(packaged.has(`engineering-workflows/${root}/${role}/SKILL.md`))
   }
 }
+assert(packaged.has('engineering-workflows/.agents/skills/workflow-pr/scripts/check-pr.mjs'))
 for (const skill of ['grill-me', 'grilling']) {
   assert(packaged.has(`.agents/skills/${skill}/SKILL.md`))
 }

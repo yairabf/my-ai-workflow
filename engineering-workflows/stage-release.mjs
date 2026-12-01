@@ -7,8 +7,6 @@ import { releaseTargets } from './release-targets.mjs'
 
 const source = fileURLToPath(new URL('../', import.meta.url))
 
-const version = '1.0.0'
-
 try {
   const channel = process.argv[3] ?? 'private'
   if (![3, 4].includes(process.argv.length) || !Object.hasOwn(releaseTargets, channel)) {
@@ -32,13 +30,13 @@ try {
   delete manifest.repository
   Object.assign(manifest, {
     name,
-    version,
+    version: channel === 'public' ? '1.1.0' : '1.0.0',
     bin: { ew: manifest.bin['engineering-workflows'] },
     publishConfig: { registry, access },
     engineeringWorkflowsRelease: { sourceCommit: commit },
   })
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
-  console.log(`Staged ${name}@${version} from ${commit}`)
+  console.log(`Staged ${name}@${manifest.version} from ${commit}`)
 } catch (error) {
   console.error(`Engineering Workflows release: ${error.message}`)
   process.exitCode = 1

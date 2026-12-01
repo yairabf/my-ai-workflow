@@ -29,7 +29,7 @@ step and leave its readiness unverified.
 | Claude Code | In a fresh Claude Code session, use the skill list or slash-command completion. Confirm each project definition is available, including explicit-only commands. |
 | Codex | In a fresh Codex session, check `/skills` for enabled entries and their locations. A client using the Codex app-server protocol can query `skills/list` for the target working directory. |
 
-Check `workflow-initiate`, `workflow-investigate`, `workflow-plan`, `workflow-implement`, and `workflow-review`, plus
+Check `workflow-initiate`, `workflow-investigate`, `workflow-plan`, `workflow-implement`, `workflow-review`, `workflow-pr` (including its shared gate script), and `workflow-complete`, plus
 every skill in the [preparation checklist](preparation.md), including Grill Me's
 companion `grilling`. For `workflow-plan`, confirm the shared definition can
 read `references/implementation-plan.md`. For `workflow-implement`, check

@@ -1,0 +1,17 @@
+---
+name: workflow-complete
+description: Merge a PR after workflow-pr passes, with current verification, exact-head approval, and confirmation of the intended base.
+---
+
+# Complete a passing PR
+
+1. Load the workflow-pr Pass and independent review for the same repository, PR, base, branch and full SHA. For a retry, read live PR identity and state first. If that exact PR and head already merged into the intended base, confirm its merge commit and finish without a second merge.
+2. Refresh the checks, applicable base branch requirements, OpenCodeReview summary, and unresolved findings using steps 3 and 4 of the sibling [workflow-pr skill](../workflow-pr/SKILL.md). Run its gate with fresh evidence. Only the literal Pass result permits a new merge. Route stale heads, findings and failed checks back to workflow-pr; wait on pending evidence. Check GitHub mergeability, approvals and repository policy. Resolve blockers through the repository's ordinary flow.
+3. Obtain merge authorization for this PR and SHA under target repository rules. A user invoking this skill explicitly for the identified passing PR and SHA can supply that approval. Automatic skill selection alone cannot. Use the approved repository merge method and enforce the reviewed head in the merge command, for example:
+
+   ```sh
+   gh pr merge "$pr" --repo "$repo" --match-head-commit "$reviewed_sha" --squash
+   ```
+
+   Use the repo's configured method or merge queue when applicable. Respect branch protections. If the head changes, invalidate the pass and its approval.
+4. Query the PR again with gh pr view and confirm state MERGED, intended base, matching head, merge timestamp and merge commit. A queued PR remains pending; monitor it through merge, failure or a changed head. Return the PR URL, base branch and merge commit only after confirmation.

@@ -170,7 +170,7 @@ install its CLI with `uv` or `pipx`.
 npx --yes --allow-git=root --package='git+ssh://git@github.com/yairabf/my-ai-workflow.git#<commit>' -- engineering-workflows setup
 ```
 
-Setup registers `workflow-initiate`, `workflow-investigate`, `workflow-plan`, `workflow-implement`, and `workflow-review` and prepares
+Setup registers `workflow-initiate`, `workflow-investigate`, `workflow-plan`, `workflow-implement`, `workflow-review`, `workflow-pr`, and `workflow-complete` and prepares
 Graphify, Grill Me, thermonuclear code quality review, Taste, Impeccable, and UI UX
 Pro Max for Pi, OpenCode, Claude Code, and Codex. It stores the source commit
 in `.engineering-workflows/revision.txt`. The npm Git flag applies only to

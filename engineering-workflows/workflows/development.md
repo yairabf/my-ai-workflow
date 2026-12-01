@@ -27,6 +27,8 @@
    and factual check evidence. Keep developer chat and self-assessment out of the handoff.
    Save the returned verdict as `independent-review.md` beside the mission, outside the target repository. Follow the [review and repair loop](#review-and-repair-loop).
 
+7. On an independent Pass, invoke [workflow-pr](../.agents/skills/workflow-pr/SKILL.md) in the operator session. Resume it after repairs on the same PR. Once it returns Pass for the current head, invoke [workflow-complete](../.agents/skills/workflow-complete/SKILL.md) for the approved merge.
+
 On later missions, Initiate skips setup when the recorded harness passes
 its quick check.
 

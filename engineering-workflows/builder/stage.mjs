@@ -378,7 +378,7 @@ async function run() {
     if (saved.revision !== revision) throw new Error('Mission changed before recording failure.')
     // A rejected read-only handoff can be regenerated. A candidate may already
     // have committed changes and requires the existing reconciliation path.
-    if (['investigation', 'planning', 'review'].includes(saved.mission.stage))
+    if (['investigation', 'planning', 'review', 'regression'].includes(saved.mission.stage))
       rmSync(join(root, 'mission-state', 'role-result-' + revision), {force: true})
     saveFailure(saved, reason)
     return 'Failure recorded.'

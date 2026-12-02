@@ -81,7 +81,7 @@ export function checkoutReview(git, workspace, bundle, sha) {
 }
 
 function verifyStartingPoint(p, git) {
-  if (['review', 'repair'].includes(p.stage) && git('rev-parse', 'HEAD') !== p.candidate)
+  if (['review', 'repair', 'regression'].includes(p.stage) && git('rev-parse', 'HEAD') !== p.candidate)
     throw new Error('Workspace HEAD differs from the recorded candidate. Reconcile it before resuming.')
   if (['implementation', 'repair'].includes(p.stage)) {
     const expected = p.stage === 'repair' ? p.candidate : p.base
@@ -182,7 +182,7 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
       if (!document) {
         verifyStartingPoint(p, git)
         const sessionId = randomUUID()
-        const handoff = await runRole(reader, staging, p.prompt, box, sessionId, p.role, p.requested)
+        const handoff = await runRole(reader, staging, p.prompt + (p.kind === 'regression' ? '\nUse Session: ' + sessionId : ''), box, sessionId, p.role, p.requested)
         if (handoff?.sessionId !== sessionId || typeof handoff.result !== 'string' || !handoff.result.trim())
           throw new Error('Missing handoff from the dispatched session.')
         document = handoff.result

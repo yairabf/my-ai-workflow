@@ -1,10 +1,10 @@
-import { currentRegression } from './regression.mjs'
+import { validateRegressionEvidence, currentRegression } from './regression.mjs'
 import { readRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import { readDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { ready as deliveryReady } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 import { parseVerificationChecks } from '../builder/verification.mjs'
-import { lstatSync, realpathSync } from 'node:fs'
-import { isAbsolute, resolve } from 'node:path'
+import { lstatSync, realpathSync, readFileSync } from 'node:fs'
+import { isAbsolute, resolve, join } from 'node:path'
 import { containsPath, InputError, operatorFile, requireInput } from './store.mjs'
 
 const shaPattern = /^[a-f0-9]{40}$|^[a-f0-9]{64}$/i
@@ -240,16 +240,17 @@ function regression(mission, text, store) {
     field(text, 'Recipe') === revision, 'Regression must match the reviewed PR and current recipe.')
   const outcome = field(text, 'Outcome')
   requireInput(['Pass','Product failure','Blocked'].includes(outcome), 'Invalid regression outcome.')
-  for (const name of ['Session','Environment','Artifact']) field(text, name)
-  populatedSection(text, 'Evidence')
-  if (outcome === 'Pass') {
-    requireInput(field(text, 'Cleanup') === 'Passed', 'Regression cleanup must pass.')
-    for (const requirement of recipe.requirements)
-      requireInput(field(text, 'Result ' + requirement.id) === 'Passed', 'Missing passing coverage: ' + requirement.id)
-  }
-  if (outcome === 'Product failure') populatedSection(text, 'Reproduction')
+  const session = field(text, 'Session')
+  requireInput(/^[a-f0-9-]{36}$/.test(session), 'Expected dispatched regression session ID.')
+  const receipt = JSON.parse(readFileSync(join(store.root, 'session-' + session + '.json'), 'utf8'))
+  requireInput(receipt.sessionId === session && receipt.repository === mission.repository && receipt.number === mission.number &&
+    receipt.stage === mission.stage && receipt.revision === store.revisions()[0] &&
+    receipt.modelEvidence?.selected?.model && receipt.modelEvidence?.selected?.provider &&
+    readFileSync(store.artifact(receipt.file), 'utf8').trim() === text.trim(), 'Regression requires the current trusted launch receipt.')
+  const evidence = JSON.parse(populatedSection(text, 'Evidence'))
+  validateRegressionEvidence(recipe, candidate.sha, outcome, evidence)
   const file = store.saveArtifact('regression', text)
-  ;(candidate.regression ??= []).push({file, outcome, recipe: revision, head: candidate.sha, pr: delivery.pr})
+  ;(candidate.regression ??= []).push({file, outcome, session, validated: true, recipe: revision, head: candidate.sha, pr: delivery.pr})
   if (outcome === 'Product failure') {
     if (candidate.round) mission.failedRepairs++
     mission.stage = mission.failedRepairs >= 2 ? 'repair-paused' : 'repair'

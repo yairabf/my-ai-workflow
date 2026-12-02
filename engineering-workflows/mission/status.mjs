@@ -1,3 +1,4 @@
+import { currentRegression } from './regression.mjs'
 import { effectiveApproval, resolvedApprovalProject } from './approval-settings.mjs'
 import { planDecision } from './controller.mjs'
 function displayReview(mission, show, candidate) {
@@ -26,6 +27,8 @@ const next = {
   'repair-paused': 'Human decision required. Review the outstanding findings before using record continue to authorize one more repair.',
   delivery: 'Follow GitHub delivery for the passing SHA and record the PR, CI, and advisory review results.',
   'delivery-head-changed': 'Submit the reported PR head as a candidate for fresh review before delivering it.',
+  regression: 'Run independent Regression for the reviewed PR head.',
+  'regression-blocked': 'Resolve missing regression coverage before retrying.',
   delivered: 'Run Complete to apply an effective merge grant or confirm an explicit human merge of the current head.',
 }
 
@@ -119,6 +122,7 @@ export function nextAction(mission, current) {
   const { stage } = mission
   const candidate = mission.candidates.at(-1)
   let action = next[stage]
+  if (stage === 'delivered' && !currentRegression(mission)) return next.regression
   if (stage === 'delivery' && mission.delivery.at(-1)?.head === candidate.sha && !mission.delivery.at(-1).changed) {
     const { ci, advisory } = mission.delivery.at(-1)
     if (ci === 'Failed') action = 'Investigate the failed CI checks. Submit any new PR head as a candidate for review.'

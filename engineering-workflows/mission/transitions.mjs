@@ -1,3 +1,5 @@
+import { currentRegression } from './regression.mjs'
+import { readRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import { readDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { ready as deliveryReady } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 import { parseVerificationChecks } from '../builder/verification.mjs'
@@ -138,7 +140,7 @@ function candidate(mission, text, store, repair) {
     'Use a dedicated implementation worktree separate from the readiness checkout.')
   let requestedBy
   if (repair) {
-    requestedBy = replacing ? previous.requestedBy : { sha: previous.sha, file: previous.reviews.at(-1).file }
+    requestedBy = replacing ? previous.requestedBy : { sha: previous.sha, file: previous.regression?.at(-1)?.outcome === 'Product failure' ? previous.regression.at(-1).file : previous.reviews.at(-1).file }
     requireInput(branch === previous.branch && worktree === previous.worktree,
       'Use the dedicated branch and worktree from the preceding candidate.')
     const details = populatedSection(text, 'Repair details')
@@ -189,7 +191,7 @@ function review(mission, text, store) {
 }
 
 function delivery(mission, text, store, observedChange = false) {
-  const deliveryStages = ['delivery', 'delivered']
+  const deliveryStages = ['delivery', 'delivered', 'regression', 'regression-blocked']
   const stages = observedChange && mission.delivery.length
     ? [...deliveryStages, 'delivery-head-changed', 'review', 'review-blocked', 'repair', 'repair-paused']
     : deliveryStages
@@ -226,7 +228,33 @@ function delivery(mission, text, store, observedChange = false) {
   const file = store.saveArtifact('delivery', text)
   mission.delivery.push({ file, pr, head, ci, verificationChecks, advisory, advisoryEvidence, changed })
   if (changed) mission.stage = 'delivery-head-changed'
-  else mission.stage = deliveryReady(policy,ci,advisory) ? 'delivered' : 'delivery'
+  else mission.stage = deliveryReady(policy,ci,advisory) ? (currentRegression(mission) ? 'delivered' : 'regression') : 'delivery'
+}
+
+function regression(mission, text, store) {
+  atStage(mission, 'regression', 'regression', 'regression-blocked', 'delivered')
+  const candidate = mission.candidates.at(-1), delivery = mission.delivery.at(-1)
+  const {recipe, revision} = readRecipe(mission.ready.checkout)
+  requireInput(candidate.reviews.at(-1)?.verdict === 'Pass' && !delivery.changed &&
+    field(text, 'Head') === candidate.sha && delivery.head === candidate.sha && field(text, 'PR') === delivery.pr &&
+    field(text, 'Recipe') === revision, 'Regression must match the reviewed PR and current recipe.')
+  const outcome = field(text, 'Outcome')
+  requireInput(['Pass','Product failure','Blocked'].includes(outcome), 'Invalid regression outcome.')
+  for (const name of ['Session','Environment','Artifact']) field(text, name)
+  populatedSection(text, 'Evidence')
+  if (outcome === 'Pass') {
+    requireInput(field(text, 'Cleanup') === 'Passed', 'Regression cleanup must pass.')
+    for (const requirement of recipe.requirements)
+      requireInput(field(text, 'Result ' + requirement.id) === 'Passed', 'Missing passing coverage: ' + requirement.id)
+  }
+  if (outcome === 'Product failure') populatedSection(text, 'Reproduction')
+  const file = store.saveArtifact('regression', text)
+  ;(candidate.regression ??= []).push({file, outcome, recipe: revision, head: candidate.sha, pr: delivery.pr})
+  if (outcome === 'Product failure') {
+    if (candidate.round) mission.failedRepairs++
+    mission.stage = mission.failedRepairs >= 2 ? 'repair-paused' : 'repair'
+    if (mission.stage === 'repair') mission.round++
+  } else mission.stage = outcome === 'Pass' ? (deliveryReady(readDeliverySettings(mission.ready.checkout), delivery.ci, delivery.advisory) ? 'delivered' : 'delivery') : 'regression-blocked'
 }
 
 function note(mission, kind, text, store, stage, next = stage) {
@@ -276,6 +304,7 @@ export function record(mission, kind, text, store) {
       note(mission, kind, text, store, 'repair-paused', 'repair')
       mission.round++
       return
+    case 'regression': return regression(mission, text, store)
     case 'delivery': return delivery(mission, text, store)
     case 'head-changed': return delivery(mission, text, store, true)
     default: throw new InputError('Unknown handoff kind. Run --help.')

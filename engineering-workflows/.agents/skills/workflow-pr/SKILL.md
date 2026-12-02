@@ -5,7 +5,9 @@ description: After independent review passes, open or resume the candidate PR, w
 
 # Deliver a reviewed candidate
 
-Run in the active operator session with GitHub access. Use the approved plan, implementation handoff and independent Pass for the full candidate SHA. Preserve these inputs and the PR URL between iterations.
+Before starting any role work, apply the [role entry guard](../workflow-initiate/references/models.md#role-entry-guard) for `pr`.
+
+Run in a model-selected operator role session with GitHub access. Use the approved plan, implementation handoff and independent Pass for the full candidate SHA. Preserve these inputs and the PR URL between iterations.
 
 1. Check the target repository, intended base, dedicated branch and worktree against the handoffs. Verify the branch HEAD equals the reviewed SHA and the review covers the intended base. Look up the same-repository PR for the exact base and branch, including closed PRs. Resume the recorded PR when present. Stop on ambiguity, a closed unmerged PR, fork, different base, or unexpected remote head. An already merged matching head is terminal.
 2. Push the reviewed SHA to the feature branch with a regular fast-forward push. For a repair, verify its parent history includes the previously delivered head and the remote branch still points to that head or the reviewed repair. Never overwrite another contributor's updates. Reuse the open PR or create a ready PR with the approved plan, evidence and reviewed SHA using gh pr create --body-file. Requery after a concurrent creation. Preserve human text when updating evidence. Record the PR number and URL.

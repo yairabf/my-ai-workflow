@@ -297,8 +297,9 @@ else if(args.includes('operator')) process.stdout.write(require('node:fs').readF
 test('unchanged implementation and repair commits require a fresh developer session on retry', async () => {
   for (const kind of ['candidate', 'repair']) {
     const branch = 'workflow/issue-7', workspace = '/root/role-workspaces/implementation'
+    const requested = {provider:'openai-codex',model:'gpt-6.1-terra'}
     const packet = { kind, stage: kind === 'repair' ? 'repair' : 'implementation', branch, workspace,
-      revision: 3, base: 'b'.repeat(40), candidate: 'c'.repeat(40) }
+      revision: 3, base: 'b'.repeat(40), candidate: 'c'.repeat(40), role:'implement', requested }
     let head = kind === 'repair' ? packet.candidate : packet.base
     const ids = new Set()
     let recorded = false
@@ -311,7 +312,9 @@ test('unchanged implementation and repair commits require a fresh developer sess
         if (op === 'result') recorded = true
         return op
       },
-      runRole: (_reader, _staging, _prompt, _box, sessionId) => {
+      runRole: (_reader, _staging, _prompt, _box, sessionId, role, choice) => {
+        assert.equal(role,'implement')
+        assert.deepEqual(choice,requested)
         assert.ok(!ids.has(sessionId))
         ids.add(sessionId)
         if (ids.size === 2) head = 'd'.repeat(40)

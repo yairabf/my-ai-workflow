@@ -6,6 +6,8 @@ disable-model-invocation: true
 
 # Developer
 
+Before starting any role work, apply the [role entry guard](../workflow-initiate/references/models.md#role-entry-guard) for `implement`.
+
 Start in a fresh session with the target checkout and the approved plan or a reference to its approved revision. For a tracked task, read the attached or linked plan using available authorized access. For a local mission, read the saved file. Use its mission and investigation references for context.
 
 1. Before writing, confirm the target, the target repository's base branch, and the human's explicit approval of this plan revision. A ticket assignment or a pending decision is insufficient. If the plan is inaccessible, approval is unclear, or the plan materially changed after approval, return the missing input or decision. Leave candidate, branch, and worktree fields empty with a reason.

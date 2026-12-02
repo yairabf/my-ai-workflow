@@ -381,8 +381,14 @@ test('inline submission and CLI retry share the original revision', async t => {
   assert.deepEqual(store.revisions(), [1])
 })
 
-test('complete can verify a delivered ticket after another mission starts', t => {
+test('complete can verify a delivered ticket after another mission starts', async t => {
   const f = fixture(t)
+  const initialized = spawnSync('git', ['init', '-q', f.target], {encoding:'utf8'})
+  assert.equal(initialized.status, 0, initialized.stderr)
+  const {saveChoices} = await import('../.agents/skills/workflow-initiate/scripts/model-settings.mjs')
+  const {proposedChoices} = await import('../.agents/skills/workflow-initiate/scripts/model-preferences.mjs')
+  const choices = proposedChoices('openai-codex', ['gpt-6.2-sol','gpt-6.1-terra','gpt-6-luna'])
+  saveChoices(f.target, choices)
   const pending = filename(f.record('plan', prepare(f), 'approval'), 'Pending plan')
   const approved = filename(f.accept(['approve', pending], 'implementation'), 'Approved plan')
   f.record('candidate', implementation(f, approved, commits[0]), 'review')
@@ -402,5 +408,6 @@ test('complete can verify a delivered ticket after another mission starts', t =>
   assert.equal(result.status, 0, result.stderr)
   const packet = JSON.parse(result.stdout)
   assert.equal(packet.revision, deliveredRevision)
+  assert.deepEqual(packet.requested, choices.complete)
   assert.ok(packet.prompt.includes('**Merge commit:** ' + commits[1]))
 })

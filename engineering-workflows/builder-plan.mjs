@@ -12,6 +12,7 @@ const reader = process.env.EW_BUILDER_READER || 'ew-pilot-reader'
 const pack = fileURLToPath(new URL('./', import.meta.url))
 const usage = `Usage: node engineering-workflows/builder-plan.mjs COMMAND OWNER/REPO ISSUE [OPERANDS]
   plan | get | run | regression | complete | status
+  models-show | models-save CHOICES.json
   show HANDOFF_FILENAME
   approve PLAN_FILENAME REVISION
   investigation-answer | clarification | plan-feedback | continue | evidence | recover-handoff | delivery FILE.md REVISION`
@@ -77,8 +78,9 @@ async function main(args) {
   const [op, repo, number, ...extra] = args
   if (op === '--help') return console.log(usage)
   const operator = ['status','show','approve','investigation-answer','clarification','plan-feedback','continue','evidence','recover-handoff','delivery'].includes(op)
-  const count = !operator || op === 'status' ? 0 : op === 'show' ? 1 : 2
-  if ((!operator && !['get', 'plan', 'run', 'regression', 'complete'].includes(op)) || extra.length !== count) throw new Error(usage)
+  const modelSettings = ['models-show', 'models-save'].includes(op)
+  const count = modelSettings ? (op === 'models-save' ? 1 : 0) : !operator || op === 'status' ? 0 : op === 'show' ? 1 : 2
+  if ((!operator && !modelSettings && !['get', 'plan', 'run', 'regression', 'complete'].includes(op)) || extra.length !== count) throw new Error(usage)
   ticketIdentity(repo, number)
   const {root, source} = sharedRoot()
   const stages = new Map()
@@ -109,6 +111,15 @@ async function main(args) {
     )
   }
   try {
+    if (modelSettings) {
+      const choices = op === 'models-save' ? JSON.parse(operatorFile(extra[0])) : undefined
+      stage(writer, 'lock')
+      try {
+        return console.log(stage(writer, op, choices))
+      } finally {
+        stage(writer, 'unlock')
+      }
+    }
     if (operator) {
       const [name, at] = extra
       const revision = Number(at)
@@ -146,14 +157,19 @@ async function main(args) {
         stage(writer, 'unlock')
       }
     }
-    const run = JSON.parse(stage(writer, 'open'))
-    const preparation = JSON.parse(stage(reader, 'check', run))
-    console.error(stage(writer, 'mark', {...run, ...preparation}))
-    const brief = JSON.parse(stage(reader, 'investigate', run))
-    stage(writer, 'save-brief', { ...run, ...brief })
-    const plan = JSON.parse(stage(reader, 'plan', run))
-    stage(writer, 'publish', { ...run, ...plan })
-    console.log(plan.document)
+    stage(writer, 'lock')
+    try {
+      const run = JSON.parse(stage(writer, 'open-plan'))
+      const preparation = run.completed?.initiate ?? JSON.parse(stage(reader, 'check', run))
+      if (!run.completed?.initiate || !run.ready) console.error(stage(writer, 'mark', {...run, ...preparation}))
+      const brief = run.completed?.investigate ?? JSON.parse(stage(reader, 'investigate', run))
+      if (!run.completed?.investigate) stage(writer, 'save-brief', {...run, ...brief})
+      const plan = run.completed?.plan ?? JSON.parse(stage(reader, 'plan', run))
+      stage(writer, 'publish', {...run, ...plan})
+      console.log(plan.document)
+    } finally {
+      stage(writer, 'unlock')
+    }
   } finally {
     for (const [container, dir] of stages) {
       try {

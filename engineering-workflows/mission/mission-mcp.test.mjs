@@ -103,9 +103,14 @@ test('separate builder run moves an MCP submission from preparation into the inv
   assert.equal(packet.scratch, true)
   assert.ok(packet.prompt.includes(preparation))
   assert.ok(packet.prompt.includes(sessionId))
-  const handoff = {revision: packet.revision, document: 'Investigator handoff', sessionId: '12345678-0000-4000-8000-000000000002'}
+  const handoff = {revision: packet.revision, document: 'Investigator handoff', sessionId: '12345678-0000-4000-8000-000000000002',
+    modelEvidence: {requested: {provider:'openai-codex',model:'gpt-6.2-sol'}, selected:{provider:'openai-codex',model:'gpt-6.1-terra'}, fallback:true, actual:{status:'unavailable'}}}
   stage('capture', handoff)
   assert.equal(JSON.parse(stage('packet')).captured, handoff.document)
+  const status = stage('operator', {command:'status'})
+  assert.match(status, /Model evidence:/)
+  assert.match(status, /"fallback":true/)
+  assert.match(status, /"status":"unavailable"/)
   assert.throws(() => stage('capture', {...handoff, revision: packet.revision - 1}), /stale role handoff/)
   assert.ok(packet.prompt.includes(submission.markdown.replaceAll('\r\n', '\n')))
   assert.equal((await f.tool('mission_status', ticket)).structuredContent.stage, 'investigation')

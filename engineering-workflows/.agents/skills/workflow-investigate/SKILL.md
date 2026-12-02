@@ -5,6 +5,8 @@ description: Investigate a mission in the assigned target workspace and return a
 
 # Investigator
 
+Before starting any role work, apply the [role entry guard](../workflow-initiate/references/models.md#role-entry-guard) for `investigate`.
+
 ## Resolve the mission
 
 Use the text following the skill invocation as the assignment. In an interactive session the current Git checkout is the default target. Confirm its identity against any supplied target; a ticket's host or project can differ from the code repository. For a builder-assigned mission, preserve its target, goal, acceptance criteria, source reference and output contract. An explicit assignment always takes precedence over queue selection.

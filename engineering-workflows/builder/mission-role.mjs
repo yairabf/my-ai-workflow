@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openStore } from '../mission/store.mjs'
 import { publishCandidate } from './delivery.mjs'
+import { readChoices } from '../.agents/skills/workflow-initiate/scripts/model-settings.mjs'
 import { projectDirectory } from '../builder-project.mjs'
 
 const pack = fileURLToPath(new URL('../', import.meta.url))
@@ -222,6 +223,9 @@ export function missionPacket(root, key) {
     const candidate = m.candidates.at(-1)
     const kind = def[2]
     const prompt = rolePrompt(m, store, def, workspace, base, candidate)
+    const captured = readCaptured(store, revision)
+    const restart = captured && ['candidate', 'repair'].includes(kind) &&
+      git(workspace, 'rev-parse', 'HEAD') === (kind === 'repair' ? candidate.sha : base)
     return {
       stage: m.stage,
       revision,
@@ -234,7 +238,9 @@ export function missionPacket(root, key) {
       url: 'https://github.com/' + m.repository + '/issues/' + m.number,
       reviewSource: m.stage === 'review' ? worktree : undefined,
       briefName: m.brief,
-      captured: readCaptured(store, revision),
+      captured,
+      role: def[0],
+      requested: captured && !restart ? undefined : readChoices(m.ready.checkout)?.[def[0]],
       scratch,
       readonly: ['planning', 'review'].includes(m.stage),
       prompt,

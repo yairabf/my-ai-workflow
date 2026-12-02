@@ -1,3 +1,5 @@
+import { readChoices, saveChoices } from '../.agents/skills/workflow-initiate/scripts/model-settings.mjs'
+import { runPi } from './pi-model.mjs'
 import { deliveryRole, validSessionId } from './delivery-role.mjs'
 import { randomUUID } from 'node:crypto'
 import { checkHandoff } from './handoff.mjs'
@@ -141,23 +143,26 @@ function artifactRoot(id, create = false) {
   return child(child(base, String(id)), String(key.number))
 }
 
-function openRequest() {
+function openRequest(standalone = false) {
   projectDirectory(dirname(root), basename(root))
   const ticket = openTicket(root, repository, number)
   const ticketDir = artifactRoot(ticket.id, true)
-  const runDir = mkdtempSync(join(ticketDir, 'run-'))
-  writeFileSync(
-    join(runDir, 'mission.md'),
-    '# Mission\n\n' +
-      ticket.url +
-      '\n\nTarget: ' +
-      ticket.checkout +
-      '\n\n' +
-      ticket.title +
-      '\n\n' +
-      ticket.body,
-    { flag: 'wx' },
-  )
+  const mission = '# Mission\n\n' + ticket.url + '\n\nTarget: ' + ticket.checkout +
+    '\n\n' + ticket.title + '\n\n' + ticket.body
+  const starting = standalone ? (cmd('git', ['rev-list', '-1', '--all'], ticket.checkout)
+    ? cmd('git', ['rev-parse', 'HEAD'], ticket.checkout) : 'unborn') : undefined
+  const previous = standalone ? readdirSync(ticketDir).filter(name => /^run-[A-Za-z0-9]+$/.test(name))
+    .map(name => join(ticketDir, name))
+    .filter(path => lstatSync(path).isDirectory() &&
+      existsSync(join(path, 'standalone-plan')) && !existsSync(join(path, 'plan-complete')) &&
+      readFileSync(join(path, 'standalone-plan'), 'utf8') === starting &&
+      readFileSync(join(path, 'mission.md'), 'utf8') === mission) : []
+  if (previous.length > 1) throw new Error('Multiple incomplete matching plans. Reconcile the existing run directories before retrying.')
+  const runDir = previous[0] ?? mkdtempSync(join(ticketDir, 'run-'))
+  if (!previous.length) {
+    writeFileSync(join(runDir, 'mission.md'), mission, {flag:'wx'})
+    if (standalone) writeFileSync(join(runDir, 'standalone-plan'), starting, {flag:'wx'})
+  }
   const state = cmd('node', [marker, 'show', ticket.checkout])
   const ready = state !== 'uninitialized' && JSON.parse(state).verifiedHarnesses.includes('pi')
   if (ready) {
@@ -192,7 +197,9 @@ function openRequest() {
       rmSync(install, { recursive: true, force: true })
     }
   }
-  return JSON.stringify({ id: ticket.id, checkout: ticket.checkout, runDir, url: ticket.url, ready })
+  const completed = standalone ? Object.fromEntries(['initiate','investigate','plan'].map(role => [role, readReaderHandoff(runDir, role)]).filter(([, receipt]) => receipt)) : undefined
+  if (completed?.investigate) restoreReaderDocument(runDir, 'brief.md', completed.investigate.document)
+  return JSON.stringify({ id: ticket.id, checkout: ticket.checkout, runDir, url: ticket.url, ready, completed })
 }
 
 function getPlan() {
@@ -224,11 +231,11 @@ function resumeMission() {
   return saved.mission.stage === 'preparation' ? '' : missionStatus(saved)
 }
 
-function capture(saved, revision, document, sessionId) {
+function capture(saved, revision, document, sessionId, modelEvidence) {
   const store = openStore(join(root, 'mission-state'), dirname(here), false)
   const file = store.saveArtifact('stage-output', document)
   if (sessionId) {
-    const receipt = {sessionId, repository, number: key.number, revision, stage: saved.mission.stage, file}
+    const receipt = {sessionId, repository, number: key.number, revision, stage: saved.mission.stage, file, modelEvidence}
     writeFileSync(join(store.root, 'session-' + sessionId + '.json'), JSON.stringify(receipt), {flag: 'wx', mode: 0o600})
   }
   const pointer = join(store.root, 'role-result-' + revision)
@@ -252,7 +259,18 @@ function saveFailure(saved, reason) {
 }
 
 function missionStatus(saved) {
-  const status = controller(['status'])
+  const store = openStore(join(root, 'mission-state'), dirname(here), false)
+  const receipts = []
+  for (const name of readdirSync(store.root)) {
+    if (!/^session-[a-f0-9-]+\.json$/.test(name) &&
+        !(['pr', 'regression', 'complete'].some(role => name.startsWith(saved.mission.file + '-' + role + '-')) && name.endsWith('.json'))) continue
+    const receipt = JSON.parse(readFileSync(join(store.root, name), 'utf8'))
+    if (name.startsWith('session-') &&
+        (receipt.repository !== saved.mission.repository || receipt.number !== saved.mission.number)) continue
+    receipts.push([receipt.stage ?? receipt.role, receipt.sessionId, receipt.modelEvidence
+      ? JSON.stringify(receipt.modelEvidence) : 'legacy receipt (unavailable)'].join(' · '))
+  }
+  const status = controller(['status']) + (receipts.length ? '\nModel evidence:\n' + receipts.join('\n') : '')
   const attempt = join(root, 'mission-state', 'failure-' + saved.revision + '.md')
   if (!existsSync(attempt)) return status
   const recovery = ['implementation', 'repair'].includes(saved.mission.stage)
@@ -277,7 +295,7 @@ function recordReadiness(checkout, runDir, url) {
   const result = join(runDir, 'ready.md')
   writeFileSync(result, [url, '**Checkout:** ' + checkout, '**Base branch:** ' + base, '**Starting commit:** ' + starting,
     '## Readiness', 'Pi catalog and checkout readiness verified on the builder.',
-    ...(initiate ? ['Initiate session ' + initiate.sessionId, initiate.document] : [])].join('\n\n'), {flag: 'wx'})
+    ...(initiate ? ['Initiate session ' + initiate.sessionId, initiate.modelEvidence ? 'Model evidence: ' + JSON.stringify(initiate.modelEvidence) : 'Model evidence: legacy receipt (unavailable)', initiate.document] : [])].join('\n\n'), {flag: 'wx'})
   return controller(['record', 'ready', result, '--at', String(saved.revision)])
 }
 
@@ -346,13 +364,13 @@ async function run() {
     return 'Failure recorded.'
   }
   if (operation === 'capture') {
-    const {revision, document, sessionId} = JSON.parse(readFileSync(0, 'utf8'))
+    const {revision, document, sessionId, modelEvidence} = JSON.parse(readFileSync(0, 'utf8'))
     if (!validSessionId(sessionId))
       throw new Error('Missing valid launch identity for the role handoff.')
     const saved = savedMission()
     if (!saved || saved.revision !== revision || saved.mission.repository !== key.repository || saved.mission.number !== key.number)
       throw new Error('Cannot capture a stale role handoff.')
-    return capture(saved, revision, document, sessionId)
+    return capture(saved, revision, document, sessionId, modelEvidence)
   }
   if (operation === 'packet') {
     try { return JSON.stringify(missionPacket(root, key)) }
@@ -365,9 +383,16 @@ async function run() {
   }
   if (operation === 'result') return recordResult(root, key, JSON.parse(readFileSync(0, 'utf8')))
   if (operation === 'resume') return resumeMission()
+  if (operation === 'models-show' || operation === 'models-save') {
+    projectDirectory(dirname(root), basename(root))
+    const {checkout} = openTicket(root, repository, number)
+    if (operation === 'models-save') saveChoices(checkout, JSON.parse(readFileSync(0, 'utf8')))
+    return JSON.stringify(readChoices(checkout), null, 2)
+  }
   if (operation === 'open') return openRequest()
+  if (operation === 'open-plan') return openRequest(true)
   if (operation === 'get') return getPlan()
-  const { id, checkout, runDir, url, ready, document, sessionId } = JSON.parse(readFileSync(0, 'utf8'))
+  const { id, checkout, runDir, url, ready, document, sessionId, modelEvidence } = JSON.parse(readFileSync(0, 'utf8'))
   const ticketDir = artifactRoot(id)
   if (realpathSync(dirname(runDir)) !== realpathSync(ticketDir))
     throw new Error('Unexpected handoff directory.')
@@ -390,20 +415,21 @@ async function run() {
       'The builder independently checked the Pi catalog and required resources against this checkout. Use these observations as evidence. The writer owns the Git metadata and marker. Return a short readiness handoff, or start with BLOCKED for an outstanding prerequisite.',
       'Checkout: ' + checkout, 'Ticket: ' + url,
     ].join('\n\n')
-    return JSON.stringify(readerSession(checkout, prompt))
+    return JSON.stringify(await readerSession(checkout, prompt, 'initiate'))
   }
   if (operation === 'mark') {
-    saveReaderHandoff(runDir, 'initiate', sessionId, document)
+    saveReaderHandoff(runDir, 'initiate', sessionId, document, modelEvidence)
     if (!ready) cmd('node', [marker, 'record', checkout, 'pi'])
     return ready ? 'Setup skipped.' : 'Pi readiness recorded.'
   }
   if (operation === 'save-brief' || operation === 'publish') {
     const name = operation === 'publish' ? 'plan.md' : 'brief.md'
-    saveReaderHandoff(runDir, operation === 'publish' ? 'plan' : 'investigate', sessionId, document)
-    writeFileSync(join(runDir, name), document, { flag: 'wx' })
+    saveReaderHandoff(runDir, operation === 'publish' ? 'plan' : 'investigate', sessionId, document, modelEvidence)
+    restoreReaderDocument(runDir, name, document)
     if (operation === 'publish') {
-      writeFileSync(join(runDir, 'pending.tmp'), document, { flag: 'wx' })
+      restoreReaderDocument(runDir, 'pending.tmp', document)
       renameSync(join(runDir, 'pending.tmp'), join(ticketDir, 'pending.md'))
+      if (existsSync(join(runDir, 'standalone-plan'))) writeFileSync(join(runDir, 'plan-complete'), '', {flag:'wx'})
     }
     return name
   }
@@ -411,7 +437,7 @@ async function run() {
   return runRole(checkout, runDir, url)
 }
 
-function runRole(checkout, runDir, url) {
+async function runRole(checkout, runDir, url) {
   includeToolBin()
   const plan = operation === 'plan'
   const role = 'workflow-' + operation
@@ -443,41 +469,54 @@ function runRole(checkout, runDir, url) {
     plan ? 'Investigation brief: ' + runDir + '/brief.md\n' + brief : '',
     'Reference the exact issue URL ' + url + ' and inspect checkout ' + checkout,
   ].join('\n\n')
-  const handoff = readerSession(checkout, prompt)
+  const handoff = await readerSession(checkout, prompt, operation)
   checkHandoff(handoff.document, template, url, plan)
   return JSON.stringify(handoff)
 }
 
-function saveReaderHandoff(runDir, role, sessionId, document) {
-  if (!validSessionId(sessionId) || typeof document !== 'string' || !document.trim())
-    throw new Error('Missing reader session or handoff.')
-  writeFileSync(join(runDir, role + '-session.json'), JSON.stringify({role, sessionId, document}), {flag: 'wx', mode: 0o600})
+function readReaderHandoff(runDir, role) {
+  const path = join(runDir, role + '-session.json')
+  if (!existsSync(path)) return undefined
+  const receipt = JSON.parse(readFileSync(path, 'utf8'))
+  if (receipt.role !== role || !validSessionId(receipt.sessionId) ||
+      typeof receipt.document !== 'string' || !receipt.document.trim()) throw new Error('Invalid saved ' + role + ' handoff. Reconcile the run before retrying.')
+  return receipt
 }
 
-function readerSession(checkout, prompt) {
+function restoreReaderDocument(runDir, name, document) {
+  const path = join(runDir, name)
+  if (existsSync(path)) {
+    if (readFileSync(path, 'utf8') !== document) throw new Error('Saved ' + name + ' differs from its session receipt.')
+  } else writeFileSync(path, document, {flag:'wx'})
+}
+
+function saveReaderHandoff(runDir, role, sessionId, document, modelEvidence) {
+  if (!validSessionId(sessionId) || typeof document !== 'string' || !document.trim())
+    throw new Error('Missing reader session or handoff.')
+  const receipt = {role, sessionId, document, modelEvidence}
+  const existing = readReaderHandoff(runDir, role)
+  if (existing) {
+    if (JSON.stringify(existing) !== JSON.stringify(receipt)) throw new Error('Saved ' + role + ' receipt differs from the requested handoff.')
+    return
+  }
+  writeFileSync(join(runDir, role + '-session.json'), JSON.stringify(receipt), {flag:'wx', mode:0o600})
+}
+
+async function readerSession(checkout, prompt, role) {
   const sessionId = randomUUID()
-  const text = cmd(
-    piBinary(),
-    [
-      ...flags,
-      '--extension',
-      join(here, 'reader-guard.mjs'),
-      '--no-builtin-tools',
-      '--tools',
-      'project_read,project_ls,project_graph_query',
-      '-p',
-    ],
-    here,
-    {
-      input: prompt,
-      stdio: ['pipe', 'pipe', 'inherit'],
-      timeout: 600000,
-      maxBuffer: 4 * 1024 * 1024,
-      env: { ...process.env, EW_READER_TARGET: checkout },
-    },
-  )
-  if (!text || /^BLOCKED\b/i.test(text)) throw new Error('Reader role did not produce a usable handoff: ' + text)
-  return {sessionId, document: text}
+  const handoff = await runPi({
+    binary: piBinary(),
+    args: [...flags, '--extension', join(here, 'reader-guard.mjs'), '--no-builtin-tools',
+      '--tools', 'project_read,project_ls,project_graph_query'],
+    cwd: here,
+    env: {...process.env, EW_READER_TARGET: checkout},
+    prompt,
+    role,
+    sessionId,
+    requested: readChoices(checkout)?.[role],
+  })
+  if (/^BLOCKED\b/i.test(handoff.result)) throw new Error('Reader role did not produce a usable handoff: ' + handoff.result)
+  return {sessionId, document: handoff.result, modelEvidence: handoff.modelEvidence}
 }
 
 try {

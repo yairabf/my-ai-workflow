@@ -6,6 +6,8 @@ disable-model-invocation: true
 
 # Independent reviewer
 
+Before starting any role work, apply the [role entry guard](../workflow-initiate/references/models.md#role-entry-guard) for `review`.
+
 Start in a fresh session with read-only target access. Ask for the original mission,
 the exact human-approved plan revision, the repository and intended base, the full
 candidate commit SHA, and commands and observed results from the implementation

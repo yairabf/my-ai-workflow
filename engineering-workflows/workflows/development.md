@@ -1,5 +1,7 @@
 # Development workflow
 
+Before every role session, including initial Initiate, fresh repairs, Regression and delivery, follow the [pre-launch model procedure](../.agents/skills/workflow-initiate/references/models.md#before-every-interactive-role-launch). Configure legacy or new projects from a terminal first. A direct skill invocation cannot bypass the role entry guard.
+
 1. Follow the [one-command setup](../README.md) from the target checkout.
    If your selected harness reports pending, use
    [`workflow-initiate`](../.agents/skills/workflow-initiate/SKILL.md) to verify
@@ -27,7 +29,7 @@
    and factual check evidence. Keep developer chat and self-assessment out of the handoff.
    Save the returned verdict as `independent-review.md` beside the mission, outside the target repository. Follow the [review and repair loop](#review-and-repair-loop).
 
-7. On an independent Pass, invoke [workflow-pr](../.agents/skills/workflow-pr/SKILL.md) in the operator session. Resume it after repairs on the same PR. Once it returns Pass for the current head, invoke [workflow-complete](../.agents/skills/workflow-complete/SKILL.md) for the approved merge.
+7. On an independent Pass, invoke [workflow-pr](../.agents/skills/workflow-pr/SKILL.md) in a model-selected operator role session. Resume it after repairs on the same PR. Once it returns Pass for the current head, invoke [workflow-complete](../.agents/skills/workflow-complete/SKILL.md) for the approved merge.
 
 On later missions, Initiate skips setup when the recorded harness passes
 its quick check.
@@ -342,7 +344,7 @@ Mount the same builder storage at the same path in both containers. The writer
 can mount a writable parent and the reader a read-only child. The client checks
 Docker's mount metadata before using the `ew-remote` directory under that shared
 path. Keep model and GitHub credentials in their respective runtime stores.
-Run one ticket at a time.
+Run one ticket at a time. Before launching any role, configure the project model choices using the [operator instructions](../README.md#choose-per-role-models). The Pi reader negotiates exact selection before sending the role prompt; unavailable eligible choices may fall back only within the saved provider. A missing or unsupported selection blocks before role work. Retain the selected and reported model identity separately in handoff receipts.
 
 1. From the pack checkout, use the [planning command](../README.md#plan-a-github-ticket-on-the-builder)
    with a repository and GitHub issue. A new checkout is cloned and prepared.

@@ -5,6 +5,8 @@ description: Turn an original mission and investigation brief into an implementa
 
 # Planner
 
+Before starting any role work, apply the [role entry guard](../workflow-initiate/references/models.md#role-entry-guard) for `plan`.
+
 ## Check the handoff
 
 Start in a fresh session with the [investigation brief](../workflow-investigate/references/investigation-brief.md). For every interactive input, including plain text and open questions, the task description and operator focus recorded in the brief are sufficient as the original mission. If the operator or builder supplied a separate mission document, read it too and verify that the goal and repository match the brief. Preserve supplied acceptance criteria and source references. Ask for clarification when the goal or target is unclear, a supplied document is inaccessible, or the inputs conflict.

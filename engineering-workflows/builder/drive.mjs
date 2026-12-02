@@ -175,11 +175,11 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
       if (!document) {
         verifyStartingPoint(p, git)
         const sessionId = randomUUID()
-        const handoff = await runRole(reader, staging, p.prompt, box, sessionId)
+        const handoff = await runRole(reader, staging, p.prompt, box, sessionId, p.role, p.requested)
         if (handoff?.sessionId !== sessionId || typeof handoff.result !== 'string' || !handoff.result.trim())
           throw new Error('Missing handoff from the dispatched session.')
         document = handoff.result
-        stage(writer, 'capture', { revision: p.revision, document, sessionId })
+        stage(writer, 'capture', { revision: p.revision, document, sessionId, modelEvidence: handoff.modelEvidence })
       }
       const kind = validatedKind(p, git, document, p.url)
       console.error(stage(writer, 'result', { kind, revision: p.revision, document }))

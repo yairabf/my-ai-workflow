@@ -6,6 +6,8 @@ disable-model-invocation: true
 
 # Initiate
 
+Before starting any role work, apply the [role entry guard](references/models.md#role-entry-guard) for `initiate`.
+
 Run this role with the operator's authorized target checkout and selected
 mission harness (`pi`, `opencode`, `claude-code`, or `codex`). If either
 input is missing or unclear, ask for it before acting. Identify the Git root
@@ -19,7 +21,7 @@ target commands from the target root unless a step specifies a staging folder.
 Follow the [readiness reference](references/readiness.md) to inspect the local
 marker. Stop on an invalid or unreadable marker and identify the file that
 needs attention. If the selected harness is recorded, run its read-only quick
-check. On success, skip prerequisite installation and continue to task-source setup. On failure, identify the affected prerequisite or
+check. On success, skip prerequisite installation and continue to role model and task-source setup. On failure, identify the affected prerequisite or
 runtime and stop before investigation. Leave the marker and installations
 untouched on either repeat path.
 
@@ -40,6 +42,10 @@ harness. Record only successful verification. Report each harness as ready,
 pending because its executable is absent, or requiring repair or a concrete
 verification step. On repeat entry, describe other harnesses as previously
 verified or unverified unless you actually ran their current check.
+
+## Configure role models
+
+After readiness, follow the [project role model settings](references/models.md) before dispatch. For unattended setup, require existing confirmed choices.
 
 ## Configure interactive task intake
 

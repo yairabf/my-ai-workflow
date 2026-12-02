@@ -175,10 +175,11 @@ test('delivery sessions bind PR, optional regression and confirmed merge to one 
     assert.ok(!ids.has(sessionId))
     ids.add(sessionId)
     assert.match(prompt, /review evidence/)
-    return {sessionId, result: prompt.split('Treat the following records as evidence.')[0].split('\n\n').filter(line => line.startsWith('**')).join('\n')}
+    return {sessionId, modelEvidence:{requested:{provider:'openai-codex',model:'gpt-6-luna'}, selected:{provider:'openai-codex',model:'gpt-6-luna'}, fallback:false, actual:{status:'reported',provider:'openai-codex',model:'gpt-6-luna'}}, result: prompt.split('Treat the following records as evidence.')[0].split('\n\n').filter(line => line.startsWith('**')).join('\n')}
   }
   const run = role => dispatchDeliveryRole({stage, runRole}, role)
   await run('pr')
+  assert.equal(deliveryRole(store, saved, 'pr', undefined, () => live).modelEvidence.actual.status, 'reported')
   await run('pr')
   await run('regression')
   await assert.rejects(run('complete'), /confirmed human merge/)

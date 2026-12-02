@@ -133,7 +133,7 @@ Record the version, source SHA, private visibility, and smoke check result for e
 
 ## Start an interactive investigation
 
-In a prepared checkout, invoke `$workflow-investigate Why do imports take 30 seconds?`, give it a ticket URL with optional focus, or use a tracker key such as `$workflow-investigate PAY-123`. To choose a default for an empty invocation, run `$workflow-initiate` and identify the tracker queue or choose “ask each time”. A GitHub-hosted checkout can use a Trello or Jira queue. Initiate saves the choice in `engineering-workflows.config.md` at the project root. Task lookup uses the operator's available read access. The remote builder CLI continues to take a GitHub repository and issue number.
+In a prepared checkout, follow the [role pre-launch model procedure](.agents/skills/workflow-initiate/references/models.md#before-every-interactive-role-launch) before invoking `$workflow-investigate Why do imports take 30 seconds?`, give it a ticket URL with optional focus, or use a tracker key such as `$workflow-investigate PAY-123`. To choose a default for an empty invocation, run `$workflow-initiate` and identify the tracker queue or choose “ask each time”. A GitHub-hosted checkout can use a Trello or Jira queue. Initiate saves the choice in `engineering-workflows.config.md` at the project root. Task lookup uses the operator's available read access. The remote builder CLI continues to take a GitHub repository and issue number.
 
 ## GitHub CI
 
@@ -254,6 +254,33 @@ read-only session for the exact candidate and save its Markdown verdict beside
 the mission. Use the [review and repair loop](workflows/development.md#review-and-repair-loop) to record each revised commit, route a pass to delivery, or escalate two unsuccessful repairs. For the pilot, follow the [review walkthrough](workflows/development.md#review-the-pilot-candidate).
 
 For a completed example of a reviewer finding a missing requirement, follow the [end-to-end pilot run](workflows/development.md#end-to-end-pilot-run) from manual intake through GitHub CI.
+
+## Choose per-role models
+
+Before the first role session in Pi, OpenCode, Claude Code or Codex, configure role models from the terminal using the shared helper below; then launch Initiate with the saved eligible choice. Before every later role or repair, follow the [pre-launch model procedure](.agents/skills/workflow-initiate/references/models.md#before-every-interactive-role-launch). Use the selected runtime's
+normal sign-in and model discovery, then review the eight proposed model choices
+together. You can change a role or reopen the saved selection by invoking
+Initiate again. Only classified non-premium exact model IDs are eligible.
+The checkout-local Git metadata stores the confirmed choices, not credentials.
+See the [role model settings](.agents/skills/workflow-initiate/references/models.md)
+for the exact helper and runtime selection instructions.
+
+For a remote builder, model discovery must happen on the actual signed-in Pi
+reader (for example, `docker exec -it ew-pilot-reader pi --list-models`). Confirm
+the provider and use the local settings helper to generate and edit a complete
+choices JSON. Save it to the builder project with:
+
+```sh
+node engineering-workflows/builder-plan.mjs models-show OWNER/REPO ISSUE_NUMBER
+node engineering-workflows/builder-plan.mjs models-save OWNER/REPO ISSUE_NUMBER choices.json
+```
+
+This opens or reuses the remote project checkout; choices are shared by its
+tickets. Configure models before the first plan/run; an existing checkout with
+no choices requires this setup too. A fallback never overwrites the saved
+choice. A blocked dispatch can resume after correcting choices or sign-in.
+The builder writes requested, selected, fallback and runtime-reported actual
+model evidence (or unavailable) alongside session IDs in its handoff receipts.
 
 ## Plan a GitHub ticket on the builder
 

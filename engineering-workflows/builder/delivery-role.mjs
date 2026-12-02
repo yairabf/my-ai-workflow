@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSyn
 import { join } from 'node:path'
 import { field } from '../mission/transitions.mjs'
 import { readChoices } from '../.agents/skills/workflow-initiate/scripts/model-settings.mjs'
+import { mergeReviewedPR } from './merge.mjs'
 import { roleSession } from './role-session.mjs'
 
 function observePR(url) {
@@ -22,16 +23,19 @@ export function deliveryRole(store, saved, role, handoff, observe = observePR) {
     throw new Error('A published, independently reviewed head is required.')
   const url = delivery.pr
   const sha = candidate.sha
-  let merge
+  let merge, authority
   if (role !== 'pr') {
-    const live = observe(url)
+    const outcome = role === 'complete' && observe === observePR
+      ? mergeReviewedPR(store, saved) : null
+    const live = outcome?.live ?? observe(url)
+    authority = outcome?.authority
     if (live.url !== url || live.headRefOid !== sha || live.baseRefName !== mission.ready.base)
       throw new Error('PR identity changed. Refresh delivery and review the current head.')
     if (role === 'regression' && live.state !== 'OPEN') throw new Error('Regression requires an open PR.')
     if (role === 'complete') {
       if (mission.stage !== 'delivered' || live.state !== 'MERGED' || !live.mergedAt ||
           !/^[0-9a-f]{40,64}$/.test(live.mergeCommit?.oid ?? ''))
-        throw new Error('Waiting for a passing delivery and a confirmed human merge of the reviewed head.')
+        throw new Error('Waiting for a passing delivery and a confirmed human merge or authorized merge of the reviewed head.')
       merge = live.mergeCommit.oid
     }
   }
@@ -40,15 +44,17 @@ export function deliveryRole(store, saved, role, handoff, observe = observePR) {
   const pointer = receiptPath(role, evidence)
   if (existsSync(pointer)) {
     const receipt = JSON.parse(readFileSync(pointer, 'utf8'))
-    return {document: readFileSync(store.artifact(receipt.file), 'utf8'), sessionId: receipt.sessionId, modelEvidence: receipt.modelEvidence}
+    if (role !== 'complete' || authority === undefined || receipt.mergeAuthority === authority)
+      return {document: readFileSync(store.artifact(receipt.file), 'utf8'), sessionId: receipt.sessionId, modelEvidence: receipt.modelEvidence}
   }
   const fields = ['**PR:** ' + url, '**Head:** ' + sha]
   if (merge) fields.push('**Merge commit:** ' + merge)
+  if (authority) fields.push('**Merge authority:** ' + authority)
   if (!handoff) {
     const task = {
       pr: 'Summarize publication of the reviewed candidate from the recorded delivery evidence.',
       regression: 'Prepare the regression handoff. Identify available verification and outstanding deeper checks. Only report results supported by the supplied evidence.',
-      complete: 'Summarize the verified human merge into ' + mission.ready.base + '.',
+      complete: 'Summarize the verified merge into ' + mission.ready.base + '.',
     }[role]
     const inputs = [review.file, candidate.evidence, delivery.file]
     for (const prior of role === 'complete' ? ['pr', 'regression'] : role === 'regression' ? ['pr'] : []) {
@@ -64,8 +70,10 @@ export function deliveryRole(store, saved, role, handoff, observe = observePR) {
       typeof handoff.document !== 'string' || field(handoff.document, 'PR') !== url ||
       field(handoff.document, 'Head') !== sha || (merge && field(handoff.document, 'Merge commit') !== merge))
     throw new Error('Delivery role handoff differs from its verified identity.')
+  if (authority && field(handoff.document, 'Merge authority') !== authority)
+    throw new Error('Completion handoff differs from the observed merge authority.')
   const file = store.saveArtifact(role, handoff.document)
-  const receipt = {revision, role, sessionId: handoff.sessionId, file, head: sha, modelEvidence: handoff.modelEvidence}
+  const receipt = {revision, role, sessionId: handoff.sessionId, file, head: sha, mergeAuthority: authority, modelEvidence: handoff.modelEvidence}
   const scratch = mkdtempSync(join(store.root, '.delivery-role-'))
   try {
     writeFileSync(join(scratch, 'receipt'), JSON.stringify(receipt), {mode: 0o600})
@@ -83,6 +91,7 @@ export function validSessionId(value) {
 export async function dispatchDeliveryRole({stage, writer, reader, staging, runRole = roleSession}, role) {
   const request = data => JSON.parse(stage(writer, 'delivery-role', {role, ...data}))
   const packet = request()
+  if (packet.status) return packet.status
   if (packet.document) return packet.document
   const sessionId = randomUUID()
   const result = await runRole(reader, staging, packet.prompt, undefined, sessionId, role, packet.requested)

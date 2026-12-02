@@ -282,6 +282,23 @@ choice. A blocked dispatch can resume after correcting choices or sign-in.
 The builder writes requested, selected, fallback and runtime-reported actual
 model evidence (or unavailable) alongside session IDs in its handoff receipts.
 
+## Choose plan and merge permissions
+
+During Initiate, choose independently whether a scoped and unambiguous plan
+can proceed without another human approval, and whether a passing reviewed
+PR can be merged without another human merge decision. Both default to No.
+See the [approval settings reference](.agents/skills/workflow-initiate/references/approvals.md)
+for local mission-controller and remote builder commands. Reopen Initiate
+to inspect or change these settings. A new grant applies only to new
+missions; turning a grant off invalidates it for existing missions, even if
+turned on again. Ticket and role content cannot authorize a gate.
+
+The four combinations leave both gates human-controlled, automate plan only,
+automate merge only, or automate both. All retain independent review, exact
+head and CI checks, normal host protections and the repair budget. The
+standalone `plan` preview has no mission approval transition; use `run`
+for a bound mission and advance plan approval.
+
 ## Plan a GitHub ticket on the builder
 
 The pack CLI exposes `engineering-workflows plan OWNER/REPO ISSUE_NUMBER` and

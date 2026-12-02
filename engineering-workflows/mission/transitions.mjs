@@ -1,3 +1,4 @@
+import { parseVerificationChecks } from '../builder/verification.mjs'
 import { lstatSync, realpathSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { containsPath, InputError, operatorFile, requireInput } from './store.mjs'
@@ -86,6 +87,8 @@ function plan(mission, text, store) {
   const approval = populatedSection(text, 'Human approval')
   requireInput(approval.split('\n').includes('**Decision:** Pending') && field(text, 'Decision') === 'Pending',
     'A submitted plan must have one Pending decision.')
+  requireInput(!/^\*\*(?:Approval authority|Approved revision):\*\*/m.test(text),
+    'A submitted plan may not contain approval authority or an approved revision.')
   const file = store.saveArtifact('plan', text)
   requireInput(mission.stage === 'planning' || mission.plans.at(-1)?.file !== file,
     'This is already the current plan revision. Run status.')
@@ -93,14 +96,15 @@ function plan(mission, text, store) {
   mission.stage = 'approval'
 }
 
-export function approve(mission, expected, store) {
+export function approve(mission, expected, store, authority = 'Human decision') {
   atStage(mission, 'approval', 'approval')
   const plan = mission.plans.at(-1)
   requireInput(expected === plan.file, 'Approval must name the current pending plan file.')
   const text = operatorFile(store.artifact(plan.file))
   const approved = text.replace(/^\*\*Decision:\*\* Pending$/m, '**Decision:** Approved')
   requireInput(approved !== text, 'Expected the plan decision on a line reading **Decision:** Pending.')
-  plan.approved = store.saveArtifact('approved-plan', approved)
+  plan.authority = authority
+  plan.approved = store.saveArtifact('approved-plan', approved + '\n\n**Approval authority:** ' + authority + '\n**Approved revision:** ' + plan.file + '\n')
   mission.stage = 'implementation'
 }
 
@@ -200,6 +204,13 @@ function delivery(mission, text, store, observedChange = false) {
   const advisory = field(text, 'Advisory review')
   requireInput(['Pending', 'Failed', 'Passed'].includes(ci), 'Expected CI to be Pending, Failed, or Passed.')
   requireInput(['Pending', 'Resolved'].includes(advisory), 'Expected advisory review to be Pending or Resolved.')
+  let verificationChecks
+  if (/^\*\*Verification checks:\*\*/m.test(text)) verificationChecks = parseVerificationChecks(field(text, 'Verification checks'))
+  let advisoryEvidence
+  if (/^\*\*Advisory evidence:\*\*/m.test(text)) {
+    advisoryEvidence = field(text, 'Advisory evidence')
+    requireInput(/^[a-f0-9]{64}$/.test(advisoryEvidence), 'Expected a SHA-256 advisory evidence fingerprint.')
+  }
   populatedSection(text, 'Evidence')
   const changed = observedChange || head !== candidate.sha
   if (observedChange) {
@@ -210,7 +221,7 @@ function delivery(mission, text, store, observedChange = false) {
       'Delivery evidence refers to a superseded candidate SHA. Use record head-changed if you verified the actual PR head changed.')
   }
   const file = store.saveArtifact('delivery', text)
-  mission.delivery.push({ file, pr, head, ci, advisory, changed })
+  mission.delivery.push({ file, pr, head, ci, verificationChecks, advisory, advisoryEvidence, changed })
   if (changed) mission.stage = 'delivery-head-changed'
   else mission.stage = ci === 'Passed' && advisory === 'Resolved' ? 'delivered' : 'delivery'
 }

@@ -1,7 +1,10 @@
+import { resolvedApprovalProject } from '../mission/approval-settings.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, realpathSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { hasMergeAttempt } from './merge.mjs'
+import { planDecision } from '../mission/controller.mjs'
 import { openStore } from '../mission/store.mjs'
 import { publishCandidate } from './delivery.mjs'
 import { readChoices } from '../.agents/skills/workflow-initiate/scripts/model-settings.mjs'
@@ -174,7 +177,14 @@ export function missionPacket(root, key) {
     recoverHead(root, key, m, revision)
     return missionPacket(root, key)
   }
+  if (m.stage === 'approval' && planDecision(store, m, true).allowed) {
+    execFileSync(process.execPath, [join(pack, 'mission-controller.mjs'), '--state', store.root, 'advance-plan', m.plans.at(-1).file, '--remote', '--at', String(revision)])
+    return missionPacket(root, key)
+  }
+  if (m.stage === 'implementation' && m.plans.at(-1)?.authority?.startsWith('Advance project grant') && m.projectId === undefined)
+    throw new Error('An advance-approved remote plan lacks a resolved repository ID. Revise and explicitly approve the plan before proceeding.')
   const def = definitions[m.stage]
+  if (m.stage === 'delivered' && hasMergeAttempt(store, m)) return {stage: m.stage, kind: 'complete', revision}
   if (['delivery', 'delivered'].includes(m.stage)) {
     const candidate = m.candidates.at(-1)
     return {
@@ -271,6 +281,7 @@ export function recordResult(root, key, { revision, kind, document }) {
       store.root,
       '--at',
       String(revision),
+      '--remote',
       'record',
       kind,
       store.artifact(path),
@@ -289,6 +300,10 @@ export function deliver(root, key, data, publish = publishCandidate) {
     !['delivery', 'delivered'].includes(mission.stage)
   )
     throw new Error('Mission changed before delivery.')
+  if (mission.projectId !== undefined) {
+    const project = resolvedApprovalProject(mission)
+    if (!project.allowed) throw new Error(project.reason)
+  }
   const result = publish(mission, store, join(pack, 'candidate.bundle'), data.disposition)
   const last = mission.delivery.at(-1)
   if (last && !last.changed && result.kind === 'delivery' && readFileSync(store.artifact(last.file), 'utf8') === result.document)

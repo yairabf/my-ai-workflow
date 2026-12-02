@@ -1,3 +1,5 @@
+import { effectiveApproval, resolvedApprovalProject } from './approval-settings.mjs'
+import { planDecision } from './controller.mjs'
 function displayReview(mission, show, candidate) {
   console.log('Candidate: ' + candidate.sha)
   show('Test evidence', candidate.evidence)
@@ -16,7 +18,7 @@ const next = {
   'investigation-waiting': 'Record investigation-answer for the saved question to resume.',
   'planning-waiting': 'Record clarification with the saved planning question filename and an Answer section.',
   planning: 'Run Planner in a fresh read-only session, then record plan or clarification.',
-  approval: 'Approve this exact plan filename or record plan-feedback.',
+  approval: 'Approve this exact plan filename, record plan-feedback, or resume an eligible advance decision.',
   implementation: 'Run Developer in a fresh session on a dedicated branch and worktree, then record candidate.',
   review: 'Run Reviewer in a fresh read-only session for the candidate SHA, then record review.',
   'review-blocked': 'Record the missing evidence to resume this review, or submit a revised commit for fresh review.',
@@ -24,7 +26,7 @@ const next = {
   'repair-paused': 'Human decision required. Review the outstanding findings before using record continue to authorize one more repair.',
   delivery: 'Follow GitHub delivery for the passing SHA and record the PR, CI, and advisory review results.',
   'delivery-head-changed': 'Submit the reported PR head as a candidate for fresh review before delivering it.',
-  delivered: 'Use the existing GitHub workflow for the human merge decision, checking the current PR head.',
+  delivered: 'Run Complete to apply an effective merge grant or confirm an explicit human merge of the current head.',
 }
 
 function displayRepairs(mission, show) {
@@ -45,11 +47,13 @@ function displayDelivery(mission, show, candidate) {
   if (result?.head === candidate.sha && !result.changed) {
     console.log('PR: ' + result.pr)
     console.log('CI: ' + result.ci + ' · Advisory review: ' + result.advisory)
+    console.log('Verification checks: ' + (result.verificationChecks ? JSON.stringify(result.verificationChecks) : 'not recorded; identify the expected project verification jobs before advance merge'))
+    if (result.advisoryEvidence) console.log('Advisory evidence: ' + result.advisoryEvidence)
     show('Delivery evidence', result.file)
   }
 }
 
-export function showStatus(store, { mission, revision }, current = true) {
+export function showStatus(store, { mission, revision }, current = true, remote = false) {
   const show = (label, name) => {
     if (name) console.log(label + ': ' + store.artifact(name))
   }
@@ -73,8 +77,11 @@ export function showStatus(store, { mission, revision }, current = true) {
   if (stage === 'approval') {
     show('Pending plan', plan.file)
     console.log('Plan filename: ' + plan.file)
+    const decision = planDecision(store, mission, remote)
+    console.log('Plan gate: ' + (decision.allowed ? 'Advance grant available; plan readiness must be confirmed.' : decision.reason))
   }
   show('Approved plan', plan?.approved)
+  if (plan?.authority) console.log('Plan approval authority: ' + plan.authority)
   const candidate = mission.candidates.at(-1)
   if (['review', 'review-blocked', 'repair', 'repair-paused'].includes(stage)) {
     console.log('Unsuccessful repairs: ' + mission.failedRepairs + ' · Remaining automatic repair rounds: ' +
@@ -88,7 +95,16 @@ export function showStatus(store, { mission, revision }, current = true) {
     if (stage === 'repair') show('Operator repair decision', decision?.file)
     if (stage === 'repair-paused') displayRepairs(mission, show)
   }
-  if (['delivery', 'delivered'].includes(stage)) displayDelivery(mission, show, candidate)
+  if (['delivery', 'delivered'].includes(stage)) {
+    displayDelivery(mission, show, candidate)
+    let decision = effectiveApproval(store, mission, 'merge')
+    if (decision.allowed && (remote || mission.projectId !== undefined)) {
+      const project = resolvedApprovalProject(mission)
+      if (!project.allowed) decision = project
+    }
+    console.log('Merge gate: ' + (mission.failedRepairs >= 2 ? 'Automatic repair budget exhausted; human decision required.' :
+      decision.allowed ? 'Advance grant available; live head, checks and protections must pass.' : decision.reason))
+  }
   if (stage === 'delivery-head-changed') {
     const result = mission.delivery.at(-1)
     console.log('PR: ' + result.pr)

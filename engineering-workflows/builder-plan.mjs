@@ -13,6 +13,7 @@ const pack = fileURLToPath(new URL('./', import.meta.url))
 const usage = `Usage: node engineering-workflows/builder-plan.mjs COMMAND OWNER/REPO ISSUE [OPERANDS]
   plan | get | run | regression | complete | status
   models-show | models-save CHOICES.json
+  approvals-show | approvals-save CHOICES.json
   show HANDOFF_FILENAME
   approve PLAN_FILENAME REVISION
   investigation-answer | clarification | plan-feedback | continue | evidence | recover-handoff | delivery FILE.md REVISION`
@@ -78,8 +79,8 @@ async function main(args) {
   const [op, repo, number, ...extra] = args
   if (op === '--help') return console.log(usage)
   const operator = ['status','show','approve','investigation-answer','clarification','plan-feedback','continue','evidence','recover-handoff','delivery'].includes(op)
-  const modelSettings = ['models-show', 'models-save'].includes(op)
-  const count = modelSettings ? (op === 'models-save' ? 1 : 0) : !operator || op === 'status' ? 0 : op === 'show' ? 1 : 2
+  const modelSettings = ['models-show', 'models-save', 'approvals-show', 'approvals-save'].includes(op)
+  const count = modelSettings ? (op.endsWith('-save') ? 1 : 0) : !operator || op === 'status' ? 0 : op === 'show' ? 1 : 2
   if ((!operator && !modelSettings && !['get', 'plan', 'run', 'regression', 'complete'].includes(op)) || extra.length !== count) throw new Error(usage)
   ticketIdentity(repo, number)
   const {root, source} = sharedRoot()
@@ -112,7 +113,10 @@ async function main(args) {
   }
   try {
     if (modelSettings) {
-      const choices = op === 'models-save' ? JSON.parse(operatorFile(extra[0])) : undefined
+      const choices = op.endsWith('-save') ? JSON.parse(operatorFile(extra[0])) : undefined
+      // Approval settings have their own project-scoped lock. Revocation
+      // must be possible while a long-running role holds the mission lock.
+      if (op.startsWith('approvals-')) return console.log(stage(writer, op, choices))
       stage(writer, 'lock')
       try {
         return console.log(stage(writer, op, choices))

@@ -399,7 +399,7 @@ test('complete can verify a delivered ticket after another mission starts', asyn
   writeFileSync(next, 'https://github.com/example/demo/issues/8\n\nAnother mission.')
   f.accept(['submit', 'example/demo', '8', next], 'preparation')
   const observed = {url: 'https://github.com/example/demo/pull/8', state: 'MERGED', headRefOid: commits[0],
-    baseRefName: 'main', mergedAt: '2026-12-02T00:00:00Z', mergeCommit: {oid: commits[1]}}
+    baseRefName: 'main', headRefName: 'feature/help', isCrossRepository: false, headRepositoryOwner: {login: 'example'}, headRepository: {name: 'demo'}, mergedAt: '2026-12-02T00:00:00Z', mergeCommit: {oid: commits[1]}}
   writeFileSync(join(f.dir, 'gh'), '#!/bin/sh\necho ' + "'" + JSON.stringify(observed) + "'\n", {mode: 0o700})
   const stage = fileURLToPath(new URL('../builder/stage.mjs', import.meta.url))
   const result = spawnSync(process.execPath, [stage, 'delivery-role', f.dir, 'example/demo', '7'], {
@@ -410,4 +410,60 @@ test('complete can verify a delivered ticket after another mission starts', asyn
   assert.equal(packet.revision, deliveredRevision)
   assert.deepEqual(packet.requested, choices.complete)
   assert.ok(packet.prompt.includes('**Merge commit:** ' + commits[1]))
+})
+
+test('advance plan decisions bind to the current plan and pause without readiness or effective authority', t => {
+  const f = fixture(t)
+  const choices = join(f.dir, 'choices.json')
+  writeFileSync(choices, JSON.stringify({plan: true, merge: false}))
+  assert.equal(f.raw(['approvals-save', 'example/demo', '7', choices]).status, 0)
+  assert.deepEqual(JSON.parse(f.raw(['approvals-show', 'example/demo', '7']).stdout), {plan: true, merge: false})
+  const draft = prepare(f)
+  const pending = f.record('plan', draft, 'approval')
+  assert.match(pending, /readiness must be confirmed/)
+  f.record('plan-feedback', 'Confirm scope and verification.', 'planning')
+  const ready = draft + '\n\n**Plan readiness:** Scoped and unambiguous'
+  const result = f.record('plan', ready, 'implementation')
+  const approved = filename(result, 'Approved plan')
+  assert.match(readFileSync(join(f.state, approved), 'utf8'), /Approval authority:\*\* Advance project grant/)
+  writeFileSync(choices, JSON.stringify({plan: false, merge: false}))
+  assert.equal(f.raw(['approvals-save', 'example/demo', '7', choices]).status, 0)
+  writeFileSync(choices, JSON.stringify({plan: true, merge: false}))
+  assert.equal(f.raw(['approvals-save', 'example/demo', '7', choices]).status, 0)
+  const replacement = f.record('plan', ready.replace('Update help.', 'Update option help.'), 'approval')
+  assert.match(replacement, /original grant was revoked/)
+})
+
+test('all four setup combinations enforce plan approval at mission start; late grants and malformed settings pause', t => {
+  for (const plan of [false, true]) for (const merge of [false, true]) {
+    const f = fixture(t)
+    const choices = join(f.dir, 'choices.json')
+    writeFileSync(choices, JSON.stringify({plan, merge}))
+    assert.equal(f.raw(['approvals-save', 'example/demo', '7', choices]).status,0)
+    const draft = prepare(f) + '\n\n**Plan readiness:** Scoped and unambiguous'
+    if (!plan) {
+      writeFileSync(choices, JSON.stringify({plan:true,merge}))
+      assert.equal(f.raw(['approvals-save', 'example/demo', '7', choices]).status,0)
+    }
+    const status = f.record('plan', draft, plan ? 'implementation' : 'approval')
+    assert.match(status, plan ? /Approved plan:/ : /no grant at mission start/)
+  }
+  const f = fixture(t)
+  const draft = prepare(f) + '\n\n**Plan readiness:** Scoped and unambiguous'
+  writeFileSync(join(f.state,'approval-example%2Fdemo.json'), '{invalid')
+  assert.match(f.record('plan',draft,'approval'), /Cannot read approval settings/)
+})
+
+
+test('advance approval accepts literal markup but pauses for actual template placeholders', t => {
+  for (const replacement of ['Update the `<button>` accessible name.', '<change in build order, with affected files or areas>']) {
+    const f = fixture(t)
+    const choices = join(f.dir, 'choices.json')
+    writeFileSync(choices, JSON.stringify({plan:true,merge:false}))
+    assert.equal(f.raw(['approvals-save','example/demo','7',choices]).status,0)
+    const plan = prepare(f).replace('Update help.',replacement) + '\n\n**Plan readiness:** Scoped and unambiguous'
+    const placeholder = replacement.startsWith('<change')
+    const status = f.record('plan',plan,placeholder ? 'approval' : 'implementation')
+    assert.match(status,placeholder ? /readiness must be confirmed/ : /Plan approval authority: Advance project grant/)
+  }
 })

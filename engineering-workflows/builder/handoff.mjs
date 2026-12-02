@@ -1,3 +1,9 @@
+export function hasTemplatePlaceholders(text, template) {
+  const normalizedText = text.replace(/\s+/g, ' ')
+  const placeholders = template.replace(/\s+/g, ' ').match(/<[^<>]+>/g) ?? []
+  return placeholders.some(placeholder => normalizedText.includes(placeholder))
+}
+
 export function checkHandoff(text, template, url, plan, briefName = 'brief.md') {
   if (/^BLOCKED\b/i.test(text)) throw new Error('Role blocked: ' + text.slice(0, 1000))
   const citations = text.match(/https?:\/\/[^\s<>"'`()\[\]]+/gi) ?? []
@@ -10,9 +16,7 @@ export function checkHandoff(text, template, url, plan, briefName = 'brief.md') 
       throw new Error('Role returned an incomplete document. Expected one populated section for ' + title)
     }
   }
-  const normalizedText = text.replace(/\s+/g, ' ')
-  const placeholders = template.replace(/\s+/g, ' ').match(/<[^<>]+>/g) ?? []
-  if (placeholders.some((placeholder) => normalizedText.includes(placeholder))) {
+  if (hasTemplatePlaceholders(text, template)) {
     throw new Error('Role returned an incomplete document with template placeholders.')
   }
   if (!plan) {

@@ -30,3 +30,36 @@
 **Why it matters:** An operator can start a repair session in the existing implementation worktree. Supplying that root to the guard reads a different settings path from the original target checkout. A disposable Git repository confirmed that saved Implement preferences were present in the original checkout and returned null from a linked worktree. The operator can pass the original checkout to the guard. The repair handoff should identify that path so the operator can reuse the confirmed choices.
 **Suggested fix:** Specify the original configuration checkout in the interactive repair launch and guard instructions and preserve it in the handoff. Exercise a repair launched from a linked worktree using that checkout argument.
 **Resolution:**
+
+### F-16 [P2] open - A second page of PR activity permanently blocks delivery refresh
+
+**File:** engineering-workflows/builder/advisory.mjs:18
+**Found:** 2026-12-02 by /audit (scope: current; lenses: quality, performance, tests)
+**Why it matters:** Each connection requests its first 100 nodes. When any connection has another page, refresh throws before saving a pending delivery or accepting a disposition. The suggested refresh repeats the same first page indefinitely. The unconditional call in publishCandidate also affects missions with both grants off.
+**Suggested fix:** Read the remaining pages of each relevant connection and hash the complete snapshot. Keep missing or failed page reads pending. Exercise a finding on the second page.
+**Resolution:**
+
+### F-17 [P2] open - A squash-only request prevents an eligible merge in repositories that disable squash
+
+**File:** engineering-workflows/builder/merge.mjs:104
+**Found:** 2026-12-02 by /audit (scope: current; lenses: quality, tests)
+**Why it matters:** The Complete role requires the repository's approved merge method. The writer always passes --squash. In a controlled merge-commit-only repository with passing checks, the writer issued one disallowed squash request and recorded an attempt that then required manual recovery.
+**Suggested fix:** Use a permitted repository merge method while preserving the head precondition and normal host protections. Exercise a repository that permits only merge commits.
+**Resolution:**
+
+
+### F-20 [P2] open - Delivery reads the complete advisory workflow history into one subprocess buffer
+
+**File:** engineering-workflows/builder/advisory.mjs:25
+**Found:** 2026-12-02 by /audit (scope: current; lenses: performance, quality, tests)
+**Why it matters:** Each delivery refresh and merge collects all pages of all runs for each configured advisory workflow before filtering them. Both production gh wrappers use the default execFileSync output limit. A controlled paginated response with 3,000 compact workflow-run records produced 1,174,957 bytes and failed with ENOBUFS. Every retry reads the same history, including for a newly opened PR. This is independent of the PR discussion pagination in F-16.
+**Suggested fix:** Process one bounded page at a time and retain only the fields needed for the fingerprint and active-run decision. Apply safe scoping where host evidence permits it while retaining ambiguous detached runs. Cover a total history larger than one command output buffer.
+**Resolution:**
+
+### F-21 [P2] open - Initial publication can report passing CI before identifying project verification
+
+**File:** engineering-workflows/builder/delivery.mjs:167
+**Found:** 2026-12-02 by /audit (scope: current; lenses: quality, tests)
+**Why it matters:** On first publication, a local host fixture returned a successful triage-labels job and skipped verify. The delivery document recorded CI Passed, advisory Pending, and no verification check names. The autonomous merge gate still stops. The operator and PR role receive a passing CI summary even though project verification did not run.
+**Suggested fix:** Keep CI Pending until the named project verification jobs have passed. Show the observed job results in Evidence as today. Exercise the missing-names case on the first published delivery.
+**Resolution:**

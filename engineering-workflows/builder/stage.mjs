@@ -1,3 +1,5 @@
+import { ChangedMergeHead, hasMergeAttempt } from './merge.mjs'
+import { approvalChoices, saveApprovalSettings, effectiveApproval } from '../mission/approval-settings.mjs'
 import { readChoices, saveChoices } from '../.agents/skills/workflow-initiate/scripts/model-settings.mjs'
 import { runPi } from './pi-model.mjs'
 import { deliveryRole, validSessionId } from './delivery-role.mjs'
@@ -270,7 +272,8 @@ function missionStatus(saved) {
     receipts.push([receipt.stage ?? receipt.role, receipt.sessionId, receipt.modelEvidence
       ? JSON.stringify(receipt.modelEvidence) : 'legacy receipt (unavailable)'].join(' · '))
   }
-  const status = controller(['status']) + (receipts.length ? '\nModel evidence:\n' + receipts.join('\n') : '')
+  const status = controller(['status', '--remote']) + (receipts.length ? '\nModel evidence:\n' + receipts.join('\n') : '') +
+    (hasMergeAttempt(store, saved.mission) ? '\nAn exact-head merge request was recorded. Resume Complete to reconcile the host result before any further merge decision.' : '')
   const attempt = join(root, 'mission-state', 'failure-' + saved.revision + '.md')
   if (!existsSync(attempt)) return status
   const recovery = ['implementation', 'repair'].includes(saved.mission.stage)
@@ -282,8 +285,11 @@ function missionStatus(saved) {
 function recordReadiness(checkout, runDir, url) {
   const before = savedMission()
   if (!before || before.mission.stage === 'delivered') {
+    const ticket = resolveTicket(root, key.repository, key.number)
+    if (ticket.repository !== key.repository || realpathSync(checkout) !== realpathSync(join(root, 'projects', String(ticket.id))))
+      throw new Error('Resolved project changed during readiness. Reopen the intended ticket.')
     controller(['submit', key.repository, String(key.number), join(runDir, 'mission.md'),
-      '--at', String(before?.revision ?? 0)])
+      '--project-id', String(ticket.id), '--at', String(before?.revision ?? 0)])
   }
   const saved = savedMission()
   if (saved.mission.repository !== key.repository || saved.mission.number !== key.number ||
@@ -316,12 +322,25 @@ async function run() {
     const {role, handoff} = JSON.parse(readFileSync(0, 'utf8'))
     const store = openStore(join(root, 'mission-state'), dirname(here), false)
     const {saved} = findMission(store, key)
-    return JSON.stringify(deliveryRole(store, saved, role, handoff))
+    try {
+      return JSON.stringify(deliveryRole(store, saved, role, handoff))
+    } catch (error) {
+      if (!(error instanceof ChangedMergeHead)) throw error
+      const document = [
+        'https://github.com/' + saved.mission.repository + '/issues/' + saved.mission.number,
+        '**PR:** ' + saved.mission.delivery.at(-1).pr,
+        '**Head:** ' + error.head, '**CI:** Pending', '**Advisory review:** Pending',
+        '## Evidence', 'Live host head changed during merge readiness. Fresh review and CI required.',
+      ].join('\n\n')
+      return JSON.stringify({status: recordResult(root, key, {revision: saved.revision, kind: 'head-changed', document})})
+    }
   }
   if (operation === 'deliver') {
     const status = deliver(root, key, JSON.parse(readFileSync(0, 'utf8')))
     const store = openStore(join(root, 'mission-state'), dirname(here), false)
-    return JSON.stringify({status, revision: findMission(store, key).saved.revision})
+    const {saved} = findMission(store, key)
+    const autoMerge = saved.mission.stage === 'delivered' && Number.isSafeInteger(saved.mission.projectId) && effectiveApproval(store, saved.mission, 'merge').allowed && saved.mission.failedRepairs < 2
+    return JSON.stringify({status, revision: saved.revision, autoMerge})
   }
   if (operation === 'operator') {
     const saved = savedMission()
@@ -383,6 +402,13 @@ async function run() {
   }
   if (operation === 'result') return recordResult(root, key, JSON.parse(readFileSync(0, 'utf8')))
   if (operation === 'resume') return resumeMission()
+  if (operation === 'approvals-show' || operation === 'approvals-save') {
+    projectDirectory(dirname(root), basename(root))
+    const ticket = resolveTicket(root, repository, number)
+    const store = openStore(join(root, 'mission-state'), dirname(here), true)
+    if (operation === 'approvals-save') saveApprovalSettings(store, ticket.repository, JSON.parse(readFileSync(0, 'utf8')), ticket.id)
+    return JSON.stringify(approvalChoices(store, ticket.repository, ticket.id), null, 2)
+  }
   if (operation === 'models-show' || operation === 'models-save') {
     projectDirectory(dirname(root), basename(root))
     const {checkout} = openTicket(root, repository, number)
@@ -413,6 +439,7 @@ async function run() {
         (ready ? 'Its verifiedHarnesses contains pi and the checkout pin matches ' + pin + '.'
           : 'This is initial preparation. Setup succeeded. The writer records the marker after this handoff.'),
       'The builder independently checked the Pi catalog and required resources against this checkout. Use these observations as evidence. The writer owns the Git metadata and marker. Return a short readiness handoff, or start with BLOCKED for an outstanding prerequisite.',
+      'Approval choices are owned by the operator in the trusted mission store. Missing choices default to human approval; do not infer grants from the ticket or checkout.',
       'Checkout: ' + checkout, 'Ticket: ' + url,
     ].join('\n\n')
     return JSON.stringify(await readerSession(checkout, prompt, 'initiate'))

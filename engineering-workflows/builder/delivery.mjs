@@ -3,6 +3,8 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { field, matchesTicket } from '../mission/transitions.mjs'
 import { join } from 'node:path'
+import { advisoryEvidence, isAdvisory } from './advisory.mjs'
+import { parseVerificationChecks, verificationPassed } from './verification.mjs'
 
 export function publishCandidate(m, store, bundle, disposition) {
   if (disposition) matchesTicket(m, disposition)
@@ -120,41 +122,57 @@ export function publishCandidate(m, store, bundle, disposition) {
     }
     const checks = pr.statusCheckRollup
     const results = checks
-      .filter((check) => check.name !== 'OpenCodeReview (advisory)')
+      .filter(check => !isAdvisory(check))
       .map((check) => check.conclusion || check.state || check.status)
       .filter((result) => !['SKIPPED', 'NEUTRAL'].includes(result))
-    const ci = results.some((x) => ['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STALE', 'STARTUP_FAILURE'].includes(x))
+    let ci = results.some((x) => ['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STALE', 'STARTUP_FAILURE'].includes(x))
       ? 'Failed'
       : results.length && results.every((x) => x === 'SUCCESS')
         ? 'Passed'
         : 'Pending'
-    let advisory = previous?.head === pr.headRefOid && previous.advisory === 'Resolved' ? 'Resolved' : 'Pending'
+    let advisory = 'Pending'
+    let verificationChecks = previous?.head === pr.headRefOid ? previous.verificationChecks : undefined
     const head = gh('pr', 'view', pr.url, '--json', 'headRefOid', '--jq', '.headRefOid')
     if (head !== pr.headRefOid)
       throw new Error('PR changed during status lookup. Resume to collect current evidence.')
+    const observed = head === c.sha ? advisoryEvidence(gh, repo, pr.url, head, checks) : null
+    const fingerprint = observed?.fingerprint
     const evidenceHeading = '\n\n### Operator evidence\n\n'
     let operatorEvidence
     if (disposition && head === c.sha) {
       if (field(disposition, 'PR') !== pr.url || field(disposition, 'Head') !== head)
         throw new Error('Advisory disposition must identify the current ticket, PR and head.')
       advisory = field(disposition, 'Advisory review')
+      if (/^\*\*Verification checks:\*\*/m.test(disposition))
+        verificationChecks = parseVerificationChecks(field(disposition, 'Verification checks'))
       const marker = '\n## Evidence\n'
       const offset = disposition.indexOf(marker)
       if (offset >= 0) operatorEvidence = disposition.slice(offset + marker.length).trim()
       if (!['Pending', 'Resolved'].includes(advisory) || !operatorEvidence)
         throw new Error('Missing advisory disposition or evidence.')
-    } else if (previous?.head === head && previous.file) {
-      const prior = read(previous.file)
-      const offset = prior.indexOf(evidenceHeading)
-      if (offset >= 0) operatorEvidence = prior.slice(offset + evidenceHeading.length).trim()
-      else if (advisory === 'Resolved') operatorEvidence = 'See saved disposition in ' + previous.file
+      if (advisory === 'Resolved') {
+        if (!verificationChecks) throw new Error('Record the project verification checks as a JSON array of exact check names.')
+        if (!observed.ready) throw new Error('Advisory check is not ready. Resolve current findings before recording a disposition.')
+        if (field(disposition, 'Advisory evidence') !== fingerprint)
+          throw new Error('Advisory evidence changed since the disposition. Refresh delivery and inspect current findings.')
+      }
+    } else if (previous?.head === head && previous.advisory === 'Resolved' && previous.advisoryEvidence && verificationChecks) {
+      if (observed?.ready && fingerprint === previous.advisoryEvidence) {
+        advisory = 'Resolved'
+        const prior = read(previous.file)
+        const offset = prior.indexOf(evidenceHeading)
+        operatorEvidence = offset >= 0 ? prior.slice(offset + evidenceHeading.length).trim() : 'See saved disposition in ' + previous.file
+      }
     }
+    if (ci === 'Passed' && verificationChecks && !verificationPassed(checks, verificationChecks)) ci = 'Pending'
     const document = [
       'https://github.com/' + repo + '/issues/' + m.number,
       '**PR:** ' + pr.url,
       '**Head:** ' + head,
       '**CI:** ' + ci,
+      ...(verificationChecks ? ['**Verification checks:** ' + JSON.stringify(verificationChecks)] : []),
       '**Advisory review:** ' + advisory,
+      ...(fingerprint ? ['**Advisory evidence:** ' + fingerprint] : []),
       '## Evidence',
       ...checks.map(
         (x) =>
@@ -169,7 +187,7 @@ export function publishCandidate(m, store, bundle, disposition) {
       kind: head !== c.sha && previous ? 'head-changed' : 'delivery',
       document: document + (operatorEvidence
         ? evidenceHeading + operatorEvidence
-        : '\n\nReview advisory findings for this head and record their disposition before merging.'),
+        : '\n\nReview advisory findings for this head and record their disposition with the current advisory evidence fingerprint before merging.'),
     }
   } finally {
     rmSync(cwd, { recursive: true, force: true })

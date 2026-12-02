@@ -263,7 +263,7 @@ For a pending plan, inspect its contents and use
 `plan-feedback`, `evidence`, `continue`, and `delivery` commands accept a
 Markdown file and observed revision as documented in the handoff table above.
 Repeat `run` to refresh pending PR checks. Record the advisory disposition for
-the observed head after reviewing the findings. The operator decides on merge.
+the observed head after reviewing the findings. For a Resolved builder disposition, include `**Verification checks:** ["verify"]` with the actual documented project verification check names (not unrelated checks), and copy the exact `**Advisory evidence:** <SHA-256 fingerprint>` reported by status/delivery into the disposition file; a stale or absent fingerprint cannot resolve the current evidence. The operator decides on merge unless an effective advance project grant authorizes the trusted builder to request it. The grant never resolves advisory findings or substitutes for current required CI. The merge gate requires every recorded project verification job to pass in addition to the host-required checks; absent names or skipped verification remain pending. The trusted writer binds a Resolved advisory disposition to a fingerprint of the current head, advisory job, configured advisory workflow runs (including detached runs), PR comments, reviews and review threads. A changed, incomplete or active advisory-run snapshot returns the decision to the operator; older dispositions without a fingerprint need refreshing before an advance merge.
 
 If an implementation or repair has committed its work but the captured handoff
 fails validation, inspect the reported workspace, commit, failed check and saved
@@ -294,9 +294,15 @@ The PR session summarizes the trusted publication result. After publication,
 use `regression OWNER/REPO ISSUE` to request a separate regression handoff
 for the reviewed PR head. It receives recorded checks and identifies remaining
 verification. This command does not run the full regression suite. After a
-human merges the passing PR into the intended base, use
-`complete OWNER/REPO ISSUE` to verify the merge on GitHub and record the merge
+human merges the passing PR into the intended base, or when a passing PR is eligible for an advance merge grant, use
+`complete OWNER/REPO ISSUE` to request an eligible merge or verify the existing merge on GitHub and record the merge
 commit in a fresh Complete session. Both commands use the same builder CLI as
 `run`. Delivery agents receive explicit evidence without workspace tools or
 GitHub credentials. Repeating a command with the same evidence returns its
-saved handoff. Completion still checks the live merge identity.
+saved handoff. Completion still checks the live merge identity. An eligible advance grant
+lets `run` proceed from a passing delivery to Complete. A moved head returns
+to review; a refusal or uncertain outcome pauses without retrying the merge
+blindly. Resume to reconcile the live PR. A successful request followed by confirmation of the same host merge records a separate outcome; when a response was lost or refused, a later merged head is confirmed with uncertain attribution rather than credited to the attempted grant. The builder records the grant,
+mission revision, repository, base, PR and head before issuing the exact-head
+merge request. See [approval settings](../.agents/skills/workflow-initiate/references/approvals.md)
+for operator setup and revocation.

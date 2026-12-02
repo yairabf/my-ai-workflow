@@ -33,7 +33,8 @@ credentials out of the plan.
 
 Return the draft to the operator with `Pending` in the approval section. The
 operator can save it with the mission and brief outside the target checkout
-and workflow pack. Ask the human to review the exact plan revision. The
+and workflow pack. The trusted controller may approve the exact plan revision using an effective
+advance grant; otherwise ask the human to review it. Never approve your own plan. The
 operator records the explicit human decision in the plan and passes the
 approved revision to the developer. Requests for changes or clarification
 keep approval pending. Return any materially revised plan to pending for a

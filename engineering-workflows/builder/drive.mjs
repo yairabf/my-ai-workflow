@@ -135,6 +135,7 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
   while (true) {
     const p = JSON.parse(stage(writer, 'packet'))
     if (!p.kind) return stage(writer, 'resume')
+    if (p.kind === 'complete') return dispatchDeliveryRole({stage, writer, reader, staging, runRole}, 'complete')
     let box
     let revision = p.revision
     let role = p.stage
@@ -165,6 +166,10 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
         role = 'pr'
         if (status.split('\n')[0].includes(' · delivery-head-changed · ')) continue
         await dispatchDeliveryRole({stage, writer, reader, staging, runRole}, 'pr')
+        if (delivery.autoMerge) {
+          role = 'complete'
+          return await dispatchDeliveryRole({stage, writer, reader, staging, runRole}, 'complete')
+        }
         return status
       }
       let document = p.captured

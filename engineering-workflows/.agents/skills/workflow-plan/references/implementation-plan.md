@@ -25,6 +25,10 @@
 
 **Decision:** Pending
 
+**Plan readiness:** Scoped and unambiguous
+
+Only report Scoped and unambiguous when the mission scope, acceptance criteria
+and verification steps are clear; otherwise return a question for the operator.
 After explicit human approval, the operator changes the decision to `Approved`
 and hands off this exact revision. Record requests for changes or clarification
 here while the plan is pending. Reset the decision to `Pending` after a material

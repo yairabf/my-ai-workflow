@@ -1,24 +1,59 @@
+import { readFileSync } from 'node:fs'
+import { hasTemplatePlaceholders } from '../builder/handoff.mjs'
+import { captureApprovalSettings, effectiveApproval, withApprovalLock, resolvedApprovalProject } from './approval-settings.mjs'
 import { ticketIdentity } from '../builder-project.mjs'
-import { digest, InputError, requireInput } from './store.mjs'
+import { digest, InputError, operatorFile, requireInput } from './store.mjs'
 import { approve, issueUrl, record } from './transitions.mjs'
 
-export function identity(repository, number) {
+export function identity(repository, number, projectId) {
   try {
-    return ticketIdentity(repository, number)
+    const key = ticketIdentity(repository, number)
+    if (projectId !== undefined) {
+      requireInput(Number.isSafeInteger(projectId) && projectId > 0, 'Invalid resolved project ID.')
+      key.projectId = projectId
+    }
+    return key
   } catch (error) {
     throw new InputError(error.message, 'invalid_input')
   }
 }
 
-function submit(store, key, text) {
+function submit(store, key, text, startedRevision) {
   const file = store.saveArtifact('mission', '# Mission\n\n' + issueUrl(key) + '\n\n' + text)
   return {
-    ...key, file, stage: 'preparation', notes: [], plans: [], candidates: [],
+    ...key, file, startedRevision, approvalGrants: captureApprovalSettings(store, key.repository, key.projectId), stage: 'preparation', notes: [], plans: [], candidates: [],
     delivery: [], failedRepairs: 0, round: 0,
   }
 }
 
-export function changeMission(store, command, payload, previous) {
+const planTemplate = new URL('../.agents/skills/workflow-plan/references/implementation-plan.md', import.meta.url)
+
+export function planDecision(store, mission, remote = false) {
+  const grant = effectiveApproval(store, mission, 'plan')
+  if (!grant.allowed) return grant
+  if (remote || mission.projectId !== undefined) {
+    const project = resolvedApprovalProject(mission)
+    if (!project.allowed) return project
+  }
+  const text = operatorFile(store.artifact(mission.plans.at(-1).file))
+  const readiness = text.match(/^\*\*Plan readiness:\*\*.*$/gm) ?? []
+  if (readiness.length !== 1 || readiness[0] !== '**Plan readiness:** Scoped and unambiguous' ||
+      /^## Question$/m.test(text) || hasTemplatePlaceholders(text, readFileSync(planTemplate, 'utf8')))
+    return {allowed: false, reason: 'Human decision required: plan scope, criteria or verification readiness must be confirmed.'}
+  return grant
+}
+
+export function changeMission(store, command, payload, previous, remote = false) {
+  if (command === 'advance-plan' || command === 'record' && payload[0] === 'plan') {
+    const revision = store.revisions()[0]
+    requireInput(revision, 'No saved mission. Use submit first.')
+    const mission = store.read(revision).mission
+    return withApprovalLock(store, mission.repository, () => change(store, command, payload, previous, remote), mission.projectId)
+  }
+  return change(store, command, payload, previous, remote)
+}
+
+function change(store, command, payload, previous, remote) {
   requireInput(Number.isSafeInteger(previous) && previous >= 0 && previous < Number.MAX_SAFE_INTEGER,
     'Expected a valid revision in --at.', 'invalid_input')
   const revisions = store.revisions()
@@ -32,11 +67,21 @@ export function changeMission(store, command, payload, previous) {
   let mission = latest ? store.read(latest).mission : null
   if (command === 'submit') {
     requireInput(!mission || mission.stage === 'delivered', 'A mission is already active. Run status to resume it.', 'active_mission')
-    mission = submit(store, ...payload)
+    mission = submit(store, ...payload, latest + 1)
   } else {
     requireInput(mission, 'No saved mission. Use submit first.')
-    if (command === 'record') record(mission, ...payload, store)
-    else approve(mission, payload[0], store)
+    if (command === 'record') {
+      record(mission, ...payload, store)
+      if (payload[0] === 'plan') {
+        const decision = planDecision(store, mission, remote)
+        if (decision.allowed) approve(mission, mission.plans.at(-1).file, store, 'Advance project grant ' + decision.grant)
+      }
+    } else if (command === 'advance-plan') {
+      requireInput(mission.stage === 'approval' && mission.plans.at(-1).file === payload[0], 'Expected current pending plan.')
+      const decision = planDecision(store, mission, remote)
+      requireInput(decision.allowed, decision.reason)
+      approve(mission, payload[0], store, 'Advance project grant ' + decision.grant)
+    } else approve(mission, payload[0], store)
   }
   if (store.save(latest + 1, request, mission)) return { revision: latest + 1, replay: false }
   if (store.read(latest + 1).request === request) return { revision: latest + 1, replay: true }

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { checkoutReview, drive, validatedKind } from './drive.mjs'
@@ -371,4 +371,101 @@ test('a PR session failure reports the publication revision and the original rea
   await assert.rejects(drive({docker: () => 'image', stage, runRole: () => { throw Error('reader unavailable') }}),
     /pr at revision 10: reader unavailable/)
   assert.deepEqual(failure, {revision: 10, reason: 'PR session: reader unavailable'})
+})
+
+test('run dispatches Complete only after an eligible passing delivery and resumes a pending merge attempt', async () => {
+  const { drive } = await import('./drive.mjs')
+  const roles = []
+  const run = (resume, autoMerge) => drive({
+    docker:() => 'reader-image',
+    stage:(_writer, op, data) => {
+      if (op === 'packet') return JSON.stringify(resume ? {kind:'complete',revision:10} : {kind:'delivery',refresh:true,revision:9})
+      if (op === 'deliver') return JSON.stringify({status:'passing delivery',revision:10,autoMerge})
+      if (op === 'delivery-role') {
+        roles.push(data.role)
+        return JSON.stringify({document:data.role + ' handoff'})
+      }
+      throw new Error('Unexpected operation ' + op)
+    },
+  })
+  assert.equal(await run(false,false),'passing delivery')
+  assert.deepEqual(roles,['pr'])
+  roles.length = 0
+  assert.equal(await run(false,true),'complete handoff')
+  assert.deepEqual(roles,['pr','complete'])
+  roles.length = 0
+  assert.equal(await run(true,false),'complete handoff')
+  assert.deepEqual(roles,['complete'])
+})
+
+test('remote approvals can revoke both captured permissions while the mission run lock remains held', async t => {
+  const {fileURLToPath} = await import('node:url')
+  const {openStore} = await import('../mission/store.mjs')
+  const {readApprovalSettings,effectiveApproval,resolvedApprovalProject} = await import('../mission/approval-settings.mjs')
+  const dir=temporary(t), root=join(dir,'ew-remote'), repo='example/demo'
+  const stagePath=fileURLToPath(new URL('./stage.mjs',import.meta.url))
+  const builder=fileURLToPath(new URL('../builder-plan.mjs',import.meta.url))
+  const identityFile=join(dir,'repo-id.json')
+  writeFileSync(identityFile,'42')
+  writeFileSync(join(dir,'gh'),`#!/usr/bin/env node
+const endpoint=process.argv.find(arg=>arg.startsWith('repos/example/demo'))
+const id=JSON.parse(require('node:fs').readFileSync(${JSON.stringify(identityFile)},'utf8'))
+console.log(JSON.stringify(endpoint==='repos/example/demo'?{id,full_name:'example/demo'}:
+ {number:7,html_url:'https://github.com/example/demo/issues/7',title:'Fixture',body:'Mission'}))
+`,{mode:0o700})
+  writeFileSync(join(dir,'docker'),`#!/usr/bin/env node
+const args=process.argv.slice(2),cp=require('node:child_process'),fs=require('node:fs')
+if(args[0]==='inspect') {console.log(JSON.stringify([{Type:'bind',RW:args.at(-1)==='writer',Source:${JSON.stringify(dir)},Destination:${JSON.stringify(dir)}}]));process.exit(0)}
+if(args.includes('mktemp')) {console.log('/tmp/ew-builder.fixture');process.exit(0)}
+const i=args.findIndex(a=>a.endsWith('/builder/stage.mjs'))
+if(i<0) process.exit(0)
+const result=cp.spawnSync(process.execPath,[${JSON.stringify(stagePath)},...args.slice(i+1)],{input:fs.readFileSync(0),encoding:'utf8',env:process.env})
+process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.exit(result.status)
+`,{mode:0o700})
+  const env={...process.env,PATH:dir+':'+process.env.PATH,EW_BUILDER_WRITER:'writer',EW_BUILDER_READER:'reader'}
+  const choices=join(dir,'choices.json')
+  const save=(plan,merge)=>{
+    writeFileSync(choices,JSON.stringify({plan,merge}))
+    return JSON.parse(execFileSync(process.execPath,[builder,'approvals-save',repo,'7',choices],{env,encoding:'utf8'}))
+  }
+  assert.deepEqual(save(true,true),{plan:true,merge:true})
+  const store=openStore(join(root,'mission-state'),process.cwd(),false)
+  const checkout=join(root,'projects','42'),runDir=join(root,'tickets','42','7','run-fixture')
+  mkdirSync(checkout,{recursive:true});mkdirSync(runDir,{recursive:true})
+  execFileSync('git',['init','-q','-b','main',checkout])
+  const url='https://github.com/example/demo/issues/7'
+  writeFileSync(join(runDir,'mission.md'),url+'\n\nFixture mission.')
+  execFileSync(process.execPath,[stagePath,'ready',root,repo,'7'],
+    {env,encoding:'utf8',input:JSON.stringify({id:42,checkout,runDir,url})})
+  const mission=store.read(2).mission
+  assert.equal(mission.projectId,42)
+  assert.ok(effectiveApproval(store,mission,'plan').allowed && effectiveApproval(store,mission,'merge').allowed)
+  writeFileSync(identityFile,'99')
+  assert.deepEqual(JSON.parse(execFileSync(process.execPath,[builder,'approvals-show',repo,'7'],{env,encoding:'utf8'})),{plan:false,merge:false})
+  assert.equal(resolvedApprovalProject(mission,(...args)=>execFileSync('gh',args,{env,encoding:'utf8'})).allowed,false)
+  assert.deepEqual(readApprovalSettings(store,repo,99),{plan:null,merge:null})
+  // The active mission still has unchanged original grant tokens. The real
+  // remote record path must leave its new plan pending for a replacement repo.
+  const control=fileURLToPath(new URL('../mission-controller.mjs',import.meta.url))
+  const brief=join(dir,'brief.md')
+  writeFileSync(brief,url+'\n\n## Mission\n\nFixture mission.\n\n## Repository context\n\nFixture.\n\n## Verified findings\n\nFixture evidence.')
+  execFileSync(process.execPath,[control,'--state',store.root,'record','brief',brief,'--at','2'],{env,encoding:'utf8'})
+  const briefName=store.read(3).mission.brief
+  const plan=[url,'## Mission and evidence','Use '+briefName+'.','## Planned changes','Fixture change.','## Acceptance criteria','Fixture criterion.','## Verification','Run fixture check.','## Human approval','**Decision:** Pending','**Plan readiness:** Scoped and unambiguous'].join('\n\n')
+  const result=execFileSync(process.execPath,[stagePath,'result',root,repo,'7'],
+    {env,encoding:'utf8',input:JSON.stringify({kind:'plan',revision:3,document:plan})})
+  assert.match(result,/identity changed/)
+  assert.equal(store.read(4).mission.stage,'approval')
+  writeFileSync(identityFile,'42')
+  const lock=op=>execFileSync(process.execPath,[stagePath,op,root,repo,'7'],{env,encoding:'utf8'})
+  lock('lock')
+  try {
+    assert.deepEqual(save(false,false),{plan:false,merge:false})
+    assert.ok(existsSync(join(root,'mission-run.lock')))
+    assert.equal(effectiveApproval(store,mission,'plan').allowed,false)
+    assert.equal(effectiveApproval(store,mission,'merge').allowed,false)
+    assert.deepEqual(save(true,true),{plan:true,merge:true})
+    assert.equal(effectiveApproval(store,mission,'plan').allowed,false)
+    assert.equal(effectiveApproval(store,mission,'merge').allowed,false)
+  } finally {lock('unlock')}
 })

@@ -98,8 +98,10 @@ export function showStatus(store, { mission, revision }, current = true, remote 
     if (stage === 'repair') show('Operator repair decision', decision?.file)
     if (stage === 'repair-paused') displayRepairs(mission, show)
   }
-  if (['delivery', 'delivered'].includes(stage)) {
+  if (['delivery', 'delivered', 'regression', 'regression-blocked'].includes(stage)) {
     displayDelivery(mission, show, candidate)
+  }
+  if (['delivery', 'delivered'].includes(stage)) {
     let decision = effectiveApproval(store, mission, 'merge')
     if (decision.allowed && (remote || mission.projectId !== undefined)) {
       const project = resolvedApprovalProject(mission)

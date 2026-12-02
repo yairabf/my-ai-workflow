@@ -1,3 +1,5 @@
+import { saveRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
+import { openStore as fixtureStore } from './store.mjs'
 import { callTool, tools } from './tools.mjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
@@ -50,6 +52,19 @@ function fixture(t) {
     return readdirSync(state).find((name) => name.startsWith(prefix + '-') && name.endsWith('.md'))
   }
   return { dir, state, target, worktree, raw, accept, record, reject, setup, submit, saved, file, get revision() { return revision } }
+}
+
+function recordPassingRegression(f, head) {
+  assert.equal(spawnSync('git',['init','-q',f.target]).status,0)
+  const requirement = {id:'help',command:'node cli.mjs --help',expected:'option'}
+  const {revision} = saveRecipe(f.target,{runtime:'Node 22',dependencies:'none',build:'none',environment:'fixture',readiness:'none',fixtures:'none',cleanup:'remove fixture',ci:'none',requirements:[requirement]})
+  const session = '12345678-1234-4234-8234-123456789abc'
+  const evidence = {head,artifact:head,environment:'fixture',cleanCheckout:head,cleanup:{status:'Passed',actions:'removed fixture'},results:[{...requirement,head,artifact:head,environment:'fixture',source:'Local',status:'Passed',exit:0,observed:'option'}]}
+  const document = ['**Head:** '+head,'**PR:** https://github.com/example/demo/pull/8','**Recipe:** '+revision,'**Session:** '+session,'**Outcome:** Pass','## Evidence',JSON.stringify(evidence)].join('\n\n')
+  const store = fixtureStore(f.state,process.cwd(),false)
+  const file = store.saveArtifact('stage-output',issue+'\n\n'+document+'\n')
+  writeFileSync(join(f.state,'session-'+session+'.json'),JSON.stringify({sessionId:session,repository:'example/demo',number:7,revision:f.revision,stage:'regression',file,modelEvidence:{selected:{provider:'fixture',model:'fixture'}}}))
+  f.record('regression',document,'delivered')
 }
 
 function prepare(f) {
@@ -212,7 +227,7 @@ test('requires approval of the current revision and fresh review when the PR hea
   f.record('candidate', implementation(f, approved, commits[2]), 'review')
   f.record('review', review(approved, commits[2], 'Pass — reviewed the new head'), 'delivery')
   f.reject('delivery', deliver(commits[0], 'Passed', 'Resolved'), /superseded candidate SHA/)
-  f.record('delivery', deliver(commits[2], 'Passed', 'Resolved'), 'delivered')
+  f.record('delivery', deliver(commits[2], 'Passed', 'Resolved'), 'regression')
   assert.match(f.raw(['status']).stdout, /CI: Passed · Advisory review: Resolved/)
   f.record('head-changed', deliver(commits[0], 'Passed', 'Resolved'), 'delivery-head-changed')
   f.reject('delivery', deliver(commits[0], 'Passed', 'Resolved'), /during delivery-head-changed/)
@@ -228,7 +243,8 @@ test('requires approval of the current revision and fresh review when the PR hea
   assert.match(freshReview, /Unsuccessful repairs: 0/)
   const freshDelivery = f.record('review', review(approved, commits[0], 'Pass — reviewed the returning head'), 'delivery')
   assert.doesNotMatch(freshDelivery, /CI: Passed/)
-  f.record('delivery', deliver(commits[0], 'Passed', 'Resolved'), 'delivered')
+  f.record('delivery', deliver(commits[0], 'Passed', 'Resolved'), 'regression')
+  recordPassingRegression(f, commits[0])
   const delivered = status()
   assert.equal(delivered.prUrl, 'https://github.com/example/demo/pull/8')
   f.accept(['submit', 'example/new', '7', f.file('New goal.')], 'preparation')
@@ -323,8 +339,8 @@ test('builder records identical CI evidence after fresh review and deduplicates 
   const status = refresh(f.revision)
   assert.match(status, /PR: https:\/\/github.com\/example\/demo\/pull\/8/)
   assert.match(status, /CI: Passed · Advisory review: Resolved/)
-  assert.match(status, /Next: .*merge/i)
-  assert.equal(refresh(f.revision + 1), status)
+  assert.match(status, /Next: .*Regression/)
+  assert.throws(() => refresh(f.revision + 1), /Mission changed before delivery/)
 })
 
 test('resuming an approved empty repository revisits investigation and approval on its initial commit', async t => {
@@ -395,7 +411,8 @@ test('complete can verify a delivered ticket after another mission starts', asyn
   const approved = filename(f.accept(['approve', pending], 'implementation'), 'Approved plan')
   f.record('candidate', implementation(f, approved, commits[0]), 'review')
   f.record('review', review(approved, commits[0], 'Pass — verified'), 'delivery')
-  f.record('delivery', deliver(commits[0], 'Passed', 'Resolved'), 'delivered')
+  f.record('delivery', deliver(commits[0], 'Passed', 'Resolved'), 'regression')
+  recordPassingRegression(f, commits[0])
   const deliveredRevision = f.revision
   const next = join(f.dir, 'next.md')
   writeFileSync(next, 'https://github.com/example/demo/issues/8\n\nAnother mission.')

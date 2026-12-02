@@ -30,7 +30,7 @@ export function validateRegressionEvidence(recipe, head, outcome, evidence) {
     check(result.head === head && result.artifact === evidence.artifact && result.environment === evidence.environment, 'result identity mismatch')
     check(Number.isInteger(result.exit) && ['Passed','Failed'].includes(result.status), 'completed result required')
     if (result.source === 'CI') {
-      check(nonempty(result.url) && nonempty(result.equivalence) && result.conclusion === 'SUCCESS' && result.status === 'Passed', 'equivalent completed CI run required')
+      check(false, 'CI equivalence is not independently corroborated; execute the requirement locally or report Blocked')
     } else check(result.source === 'Local' && evidence.cleanCheckout === head, 'clean local checkout required')
     if (result.status === 'Passed') check(result.exit === 0, 'passing result must exit zero')
   }

@@ -22,3 +22,9 @@ test('blocked and reproducible failure are distinct', () => {
   assert.doesNotThrow(() => validateRegressionEvidence(recipe,head,'Product failure',{...evidence,results:[failed]}))
   assert.throws(() => validateRegressionEvidence(recipe,head,'Product failure',evidence))
 })
+
+test('a successful CI conclusion and asserted equivalence alone are insufficient', () => {
+  assert.throws(() => validateRegressionEvidence(recipe, head, 'Pass', {
+    ...evidence, results:[{...result, source:'CI', url:'https://example.invalid/run/1', equivalence:'same environment', conclusion:'SUCCESS'}],
+  }), /not independently corroborated/)
+})

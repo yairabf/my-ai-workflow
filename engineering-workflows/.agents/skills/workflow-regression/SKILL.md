@@ -15,3 +15,7 @@ Equivalent CI or preview evidence may cover a requirement only when it establish
 Return a handoff identifying the mission, PR, full candidate SHA, recipe revision, role session and launcher identity, environment, artifact, commands and results, scenario coverage, any reused CI evidence and equivalence assessment, and cleanup actions and results. Do not include credentials.
 
 Use exactly one outcome: **Pass** only for complete passing coverage and successful cleanup; **Product failure** only for a reproducible product defect, with reproduction evidence; or **Blocked** for unavailable, incomplete or inconclusive verification, including failed cleanup. Regression is not independent Review or merge authorization. Never implement fixes in this role. A changed head or recipe requires a fresh assessment.
+
+Until independently corroborated CI evidence is supported by the controller,
+execute required scenarios locally or report Blocked. A successful CI status
+and an equivalence assertion alone cannot satisfy the gate.

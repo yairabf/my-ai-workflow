@@ -7,7 +7,20 @@ import { tmpdir } from 'node:os'
 import test from 'node:test'
 import { publishCandidate } from './delivery.mjs'
 import { saveDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
+import { saveRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import { advisoryEvidence } from './advisory.mjs'
+
+// These merge-boundary fixtures represent an already accepted regression record.
+function acceptedRegression(mission, checkout) {
+  const {revision} = saveRecipe(checkout, {
+    runtime:'Node 22', dependencies:'none', build:'none', environment:'fixture',
+    readiness:'none', fixtures:'isolated', cleanup:'remove fixture', ci:'none',
+    requirements:[{id:'smoke',command:'node smoke.mjs',expected:'ready'}],
+  })
+  mission.ready.checkout = checkout
+  const candidate = mission.candidates.at(-1)
+  candidate.regression = [{validated:true,outcome:'Pass',recipe:revision,head:candidate.sha,pr:mission.delivery.at(-1).pr}]
+}
 
 const workflowPages = (key, entries) => JSON.stringify([{total_count:entries.length,[key]:entries}])
 const detachedWorkflow = {id:123,name:'OpenCodeReview',path:'.github/workflows/open-code-review.yml',state:'active'}
@@ -259,7 +272,7 @@ else process.exit(1)
   assert.equal(publishCandidate(m,store,bundle).kind,'manual')
 })
 
-test('delivery sessions bind PR, optional regression and confirmed merge to one reviewed head', async t => {
+test('delivery sessions bind PR, required regression and confirmed merge to one reviewed head', async t => {
   const { deliveryRole, dispatchDeliveryRole } = await import('./delivery-role.mjs')
   const { openStore } = await import('../mission/store.mjs')
   const dir = mkdtempSync(join(tmpdir(), 'ew-delivery-roles-'))
@@ -271,6 +284,8 @@ test('delivery sessions bind PR, optional regression and confirmed merge to one 
   const saved = {revision: 4, mission: {stage: 'delivered', ready: {base: 'main'}, file: artifact('mission'),
     candidates: [{sha, evidence: artifact('checks'), reviews: [{file: artifact('review'), verdict: 'Pass'}]}],
     delivery: [{file: artifact('delivery'), head: sha, pr: url}]}}
+  execFileSync('git',['init','-q',dir])
+  acceptedRegression(saved.mission, dir)
   const ids = new Set()
   const stage = (_writer, op, {role, handoff}) => {
     assert.equal(op, 'delivery-role')
@@ -361,6 +376,8 @@ console.log(args.includes('user')?'alice':args.at(-1).includes('/rules/')?'[]':a
         mission.delivery[0].ci='Failed'
       }
     }
+    if (!mission.ready.checkout) execFileSync('git',['init','-q',dir])
+    acceptedRegression(mission, mission.ready.checkout ?? dir)
     store.save(1, 'fixture', mission)
     if (['revoked','reissued'].includes(scenario)) saveApprovalSettings(store, repository, {plan:false, merge:false},projectId)
     if (['late-grant','reissued'].includes(scenario)) saveApprovalSettings(store, repository, {plan:false, merge:true},projectId)

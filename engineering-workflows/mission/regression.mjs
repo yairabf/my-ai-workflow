@@ -1,3 +1,4 @@
+import { corroborates } from './regression-corroboration.mjs'
 import { readRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 
 export function currentRegression(mission) {
@@ -5,14 +6,14 @@ export function currentRegression(mission) {
     const {revision} = readRecipe(mission.ready.checkout)
     const candidate = mission.candidates.at(-1), delivery = mission.delivery.at(-1)
     const result = candidate?.regression?.at(-1)
-    return Boolean(result?.validated === true && result?.outcome === 'Pass' && result.recipe === revision && result.head === candidate.sha &&
+    return Boolean(result?.validated === true && result.corroborated === true && result?.outcome === 'Pass' && result.recipe === revision && result.head === candidate.sha &&
       result.head === delivery?.head && result.pr === delivery.pr && !delivery.changed)
   } catch { return false }
 }
 
 const nonempty = value => typeof value === 'string' && Boolean(value.trim())
 
-export function validateRegressionEvidence(recipe, head, outcome, evidence) {
+export function validateRegressionEvidence(recipe, head, outcome, evidence, receipt) {
   const check = (condition, message) => { if (!condition) throw new Error('Regression evidence: ' + message) }
   check(evidence?.head === head && nonempty(evidence.environment) && nonempty(evidence.artifact), 'exact head, environment and artifact required')
   check(nonempty(evidence.cleanup?.actions), 'cleanup actions required')
@@ -30,8 +31,13 @@ export function validateRegressionEvidence(recipe, head, outcome, evidence) {
     check(result.head === head && result.artifact === evidence.artifact && result.environment === evidence.environment, 'result identity mismatch')
     check(Number.isInteger(result.exit) && ['Passed','Failed'].includes(result.status), 'completed result required')
     if (result.source === 'CI') {
-      check(false, 'CI equivalence is not independently corroborated; execute the requirement locally or report Blocked')
-    } else check(result.source === 'Local' && evidence.cleanCheckout === head, 'clean local checkout required')
+      check(result.status === 'Passed' && result.exit === 0 && receipt?.cleaned === true &&
+        recipe.ciWorkflow && receipt.head === head && receipt.artifact === evidence.artifact && receipt.environment === evidence.environment && receipt.ci?.some(record => ['id','command','expected','observed','head','artifact','environment','exit','status','url'].every(key => record[key] === result[key])),
+        'CI equivalence is not independently corroborated; execute the requirement locally or report Blocked')
+    } else {
+      check(result.source === 'Local' && evidence.cleanCheckout === head, 'clean local checkout required')
+      check(corroborates(result, evidence, receipt), 'local execution is not independently corroborated')
+    }
     if (result.status === 'Passed') check(result.exit === 0, 'passing result must exit zero')
   }
   if (outcome === 'Pass') check(recipe.requirements.every(r => results.some(a => a.id === r.id && a.status === 'Passed')), 'missing passing coverage')

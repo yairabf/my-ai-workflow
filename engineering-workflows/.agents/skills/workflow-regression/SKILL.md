@@ -16,6 +16,12 @@ Return a handoff identifying the mission, PR, full candidate SHA, recipe revisio
 
 Use exactly one outcome: **Pass** only for complete passing coverage and successful cleanup; **Product failure** only for a reproducible product defect, with reproduction evidence; or **Blocked** for unavailable, incomplete or inconclusive verification, including failed cleanup. Regression is not independent Review or merge authorization. Never implement fixes in this role. A changed head or recipe requires a fresh assessment.
 
-Until independently corroborated CI evidence is supported by the controller,
-execute required scenarios locally or report Blocked. A successful CI status
-and an equivalence assertion alone cannot satisfy the gate.
+For builder execution, use the measured source SHA as artifact identity and the
+measured environment string exactly as supplied. Execute each recipe command
+verbatim and cite literal output excerpts. The builder retains command results
+and removes the disposable workspace before accepting the handoff. Do not print
+credentials. For CI reuse, Initiate must configure `ciWorkflow` (the exact GitHub
+Actions workflow name). That workflow must emit `EW_REGRESSION ` followed by a
+JSON result object for each covered requirement. The writer independently reads
+the completed successful run and its current attempt logs; result identity and
+observations must match. Otherwise execute locally or report Blocked.

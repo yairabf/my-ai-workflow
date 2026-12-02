@@ -248,9 +248,9 @@ function regression(mission, text, store) {
     receipt.modelEvidence?.selected?.model && receipt.modelEvidence?.selected?.provider &&
     readFileSync(store.artifact(receipt.file), 'utf8').trim() === text.trim(), 'Regression requires the current trusted launch receipt.')
   const evidence = JSON.parse(populatedSection(text, 'Evidence'))
-  validateRegressionEvidence(recipe, candidate.sha, outcome, evidence)
+  validateRegressionEvidence(recipe, candidate.sha, outcome, evidence, receipt.execution)
   const file = store.saveArtifact('regression', text)
-  ;(candidate.regression ??= []).push({file, outcome, session, validated: true, recipe: revision, head: candidate.sha, pr: delivery.pr})
+  ;(candidate.regression ??= []).push({file, outcome, session, validated: true, corroborated: true, recipe: revision, head: candidate.sha, pr: delivery.pr})
   if (outcome === 'Product failure') {
     if (candidate.round) mission.failedRepairs++
     mission.stage = mission.failedRepairs >= 2 ? 'repair-paused' : 'repair'

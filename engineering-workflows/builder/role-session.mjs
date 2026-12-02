@@ -15,6 +15,7 @@ export async function roleSession(reader, staging, prompt, container, sessionId,
     child.once('close', resolve)
   })
   let result
+  const commands = []
   try {
     for await (const line of createInterface({ input: child.stdout })) {
       const message = JSON.parse(line)
@@ -25,6 +26,7 @@ export async function roleSession(reader, staging, prompt, container, sessionId,
         continue
       }
       if (!container || typeof message.command !== 'string' || result !== undefined) throw new Error('Invalid Pi tool request.')
+      const identity = role === 'regression' ? spawnSync('docker', ['exec', container, 'sh', '-c', 'git rev-parse HEAD && git status --porcelain --untracked-files=no'], {encoding:'utf8'}) : null
       const run = spawnSync('docker', ['exec', container, 'sh', '-c', message.command], {
         encoding: 'utf8',
         timeout: 120000,
@@ -34,10 +36,11 @@ export async function roleSession(reader, staging, prompt, container, sessionId,
       const log = (run.stdout ?? '') + (run.stderr ?? '')
       const tail = log.length > 24000 ? '[output truncated]\n' + log.slice(-24000) : log
       const output = 'exit ' + status + '\n' + tail
+      if (role === 'regression') commands.push({command: message.command, exit: status, output: tail, sourceHead: identity?.status === 0 ? identity.stdout.trim() : null})
       child.stdin.write(JSON.stringify({ output }) + '\n')
     }
     if ((await ended) !== 0 || !result) throw new Error('Role session ended without a handoff.')
-    return result
+    return {...result, commands}
   } finally {
     child.kill()
   }

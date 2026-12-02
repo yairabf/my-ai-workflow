@@ -8,6 +8,7 @@ const path = checkout => join(dirname(settingsPath(checkout)), 'ai-workflow-regr
 const populated = value => typeof value === 'string' && Boolean(value.trim())
 export function validateRecipe(recipe) {
   if (!recipe || !['runtime','dependencies','build','environment','readiness','fixtures','cleanup','ci'].every(key => populated(recipe[key])) ||
+      (recipe.ciWorkflow !== undefined && !populated(recipe.ciWorkflow)) ||
       !Array.isArray(recipe.requirements) || !recipe.requirements.length ||
       !recipe.requirements.every(r => populated(r.id) && populated(r.command) && populated(r.expected)) ||
       new Set(recipe.requirements.map(r => r.id)).size !== recipe.requirements.length)

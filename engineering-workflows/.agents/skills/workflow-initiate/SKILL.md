@@ -58,7 +58,7 @@ Follow the [delivery settings](references/delivery.md) independently of the task
 
 ## Configure regression
 
-For new and previously prepared checkouts, run `node <skill>/scripts/regression-settings.mjs show <checkout>`. Agree a project-specific recipe with the operator and save it using `node <skill>/scripts/regression-settings.mjs save <checkout>` with JSON on standard input. Include string fields runtime, dependencies, build, environment, readiness, fixtures, cleanup and ci (equivalence requirements). Include a nonempty requirements array of objects with unique id, command and expected outcome strings covering existing tests and critical smoke scenarios. Explicitly record inapplicable steps. Keep credentials out of the recipe. Missing or invalid settings require preparation before regression.
+For new and previously prepared checkouts, run `node <skill>/scripts/regression-settings.mjs show <checkout>`. Agree a project-specific recipe with the operator and save it using `node <skill>/scripts/regression-settings.mjs save <checkout>` with JSON on standard input. Include string fields runtime, dependencies, build, environment, readiness, fixtures, cleanup and ci (equivalence requirements). Include a nonempty requirements array of objects with unique id, command and expected outcome strings covering existing tests and critical smoke scenarios. Explicitly record inapplicable steps. Keep credentials out of the recipe. Missing or invalid settings require preparation before regression. For equivalent GitHub Actions evidence, agree the exact optional `ciWorkflow` name with the operator and verify that its logs emit the structured evidence described in [Regression](../workflow-regression/SKILL.md).
 
 ## Configure interactive task intake
 

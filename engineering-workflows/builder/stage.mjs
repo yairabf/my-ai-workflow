@@ -1,3 +1,5 @@
+import { observeCI } from './regression-ci.mjs'
+import { readRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import { readDeliverySettings, saveDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { ChangedMergeHead, hasMergeAttempt } from './merge.mjs'
 import { approvalChoices, saveApprovalSettings, effectiveApproval } from '../mission/approval-settings.mjs'
@@ -234,11 +236,15 @@ function resumeMission() {
   return saved.mission.stage === 'preparation' ? '' : missionStatus(saved)
 }
 
-function capture(saved, revision, document, sessionId, modelEvidence) {
+function capture(saved, revision, document, sessionId, modelEvidence, execution) {
   const store = openStore(join(root, 'mission-state'), dirname(here), false)
   const file = store.saveArtifact('stage-output', document)
   if (sessionId) {
-    const receipt = {sessionId, repository, number: key.number, revision, stage: saved.mission.stage, file, modelEvidence}
+    if (['regression','delivered'].includes(saved.mission.stage) && execution) {
+      const evidence = JSON.parse(document.split(/^## Evidence\s*$/m)[1].trim())
+      execution.ci = observeCI(repository, saved.mission.candidates.at(-1).sha, readRecipe(saved.mission.ready.checkout).recipe, evidence)
+    }
+    const receipt = {sessionId, repository, number: key.number, revision, stage: saved.mission.stage, file, modelEvidence, execution}
     writeFileSync(join(store.root, 'session-' + sessionId + '.json'), JSON.stringify(receipt), {flag: 'wx', mode: 0o600})
   }
   const pointer = join(store.root, 'role-result-' + revision)
@@ -384,13 +390,13 @@ async function run() {
     return 'Failure recorded.'
   }
   if (operation === 'capture') {
-    const {revision, document, sessionId, modelEvidence} = JSON.parse(readFileSync(0, 'utf8'))
+    const {revision, document, sessionId, modelEvidence, execution} = JSON.parse(readFileSync(0, 'utf8'))
     if (!validSessionId(sessionId))
       throw new Error('Missing valid launch identity for the role handoff.')
     const saved = savedMission()
     if (!saved || saved.revision !== revision || saved.mission.repository !== key.repository || saved.mission.number !== key.number)
       throw new Error('Cannot capture a stale role handoff.')
-    return capture(saved, revision, document, sessionId, modelEvidence)
+    return capture(saved, revision, document, sessionId, modelEvidence, execution)
   }
   if (operation === 'packet') {
     try { return JSON.stringify(missionPacket(root, key)) }

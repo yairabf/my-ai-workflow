@@ -1,6 +1,6 @@
 # My AI Workflow - Project Overview
 
-<!-- blueprint:source-hash e363810228e1c22dcceb3e3446df550988bbc0bc1b787bfa073793371e8b3f80 -->
+<!-- blueprint:source-hash 5be145908ad8833a177d3c32e43b283021a89ed43c0ece0d0c72333a584c2b61 -->
 
 > A reusable development workflow and skills pack for Pi, OpenCode, Claude Code, and Codex.
 
@@ -60,6 +60,7 @@ Switching repositories or agent harnesses means moving skills and rewriting prom
 18. **Per-role model configuration** - Select available role models in Initiate and verify the actual model at dispatch.
 19. **Execution mode** - Select human-in-the-loop or fully agentic operation with explicit authorization boundaries, exact-head review and CI.
 20. **Delivery setup** - Confirm the host, required CI and optional OpenCodeReview independently of the task source.
+21. **Clean-environment regression gate** - Verify the reviewed artifact in a disposable runtime with the project suite and critical-path smoke tests. Bind evidence to the PR head before merge and route failures through repair.
 13. **GrokBot and Hermes integration** - Submit missions, show plans awaiting approval, and report PRs.
 14. **Trello and GitHub Issues intake** - Turn selected cards and issues into missions through the common workflow.
 

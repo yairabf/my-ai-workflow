@@ -38,6 +38,14 @@ The next milestone gives every workflow role its own agent session, including PR
 
 Initiate will also confirm the delivery host and required checks separately from the task tracker. It will offer optional OpenCodeReview setup for supported hosts and record a skipped integration so delivery can follow the project's own CI policy.
 
+### Pre-merge regression testing (planned)
+
+During Initiate, inspect the repository’s build and start commands, runtime, dependent services, test fixtures, and existing CI or preview deployments. Agree on the critical user journeys and record a repeatable test recipe. Prefer the project’s established disposable environment, such as Docker Compose for a service and database, a PR preview for a hosted application, or a clean install of the packaged artifact for a CLI. Use isolated test data and scope cleanup to resources created for this run.
+
+After independent review opens the way to a PR, an independent Regression role verifies the reviewed PR head before Complete can merge. Build the candidate from a clean checkout, start the artifact with its test dependencies, wait for readiness, and exercise the running product. Run the existing regression suite plus smoke scenarios with observable outcomes. An existing CI job or preview can supply the evidence when it covers the same artifact, environment and scenarios for this head.
+
+Record the commit, build or artifact identity, environment, commands, scenarios and results. Send reproducible product failures through the existing implement–review–PR repair loop. Missing coverage, an unavailable environment or an incomplete run blocks unattended completion until the gap is resolved. A new commit needs fresh evidence in either approval mode.
+
 ## 4. Data - What are we storing?
 
 - **In this repo** — Workflow definitions, skill instructions, handoff templates, harness setup notes, and sample missions with example outputs.

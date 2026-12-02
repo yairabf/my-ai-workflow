@@ -25,8 +25,13 @@
   - [x] 9a. **One-command setup** — From a target Git project, run one version-pinned command that installs Initiate, Investigator, and all six prerequisites, reuses working installations, and reports anything that needs repair.
   - [x] 9b. **Safe upgrades** — Update the installed pack to another pinned version while preserving local edits.
   - [x] 9c. **Private package release** — Publish a versioned Engineering Workflows package to GitHub Packages and verify the short npm setup command in a fresh Git project.
+  - [x] 9d. **Public npm distribution** — Install from npm without publisher credentials and use the latest tag to select a release.
 - [x] 10. **Mission controller** — Record mission state and automate role handoffs, plan approvals, bounded retries, and recovery after restarts.
 - [x] 11. **OpenHands execution adapter** — Start separate agent sessions on the builder, apply role-specific workspace access, and capture each stage’s output.
 - [x] 12. **MCP mission interface** — Let external clients submit missions and check their status through a common interface.
+- [ ] 17. **Independent agent per workflow stage** — Dispatch Initiate, Investigate, Plan, Implement, Review, PR and Complete in separate sessions with explicit handoffs and role-specific access. On repair, retain the worktree and start fresh implementation and review sessions. Verify session identity and resume behavior on each supported runtime.
+- [ ] 18. **Per-role model configuration** — In interactive Initiate, offer the runtime default or an available model per role. Save choices per project. At dispatch verify the requested model is available and record the actual model and session for each handoff. Surface unsupported runtime capabilities.
+- [ ] 19. **Human-in-the-loop or fully agentic execution** — In Initiate, select the project's approval mode. Preserve human plan and merge decisions by default. Define and test which actions an operator may authorize in advance for autonomous runs, including whether a green reviewed PR can merge. Enforce repo protections, exact-head review, CI and bounded repairs in both modes.
+- [ ] 20. **Delivery host and optional OpenCodeReview configuration** — Detect the destination and its CI, confirm ambiguous remotes, and offer OpenCodeReview on supported hosts. A skipped integration is omitted from PR readiness. Report the manual delivery handoff for unsupported hosts.
 - [ ] 13. **GrokBot and Hermes integration** — Teach each bot how to submit a mission, show a plan awaiting approval, and report the resulting PR.
 - [ ] 14. **Trello and GitHub Issues intake** — Turn selected cards and issues into missions without changing how the workflow runs.

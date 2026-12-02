@@ -10,7 +10,7 @@ On first use, Initiate prepares the target checkout with authorized write access
 
 After setup, the workflow starts each mission with investigation and planning. I approve the plan before coding begins. The coder works on a dedicated branch and worktree. A separate reviewer assesses the candidate commit against the original mission and approved plan. The reviewer receives the code and test evidence without the coder’s chat or self-assessment. Blocking findings return to the coder, and the next review evaluates the revised commit in a fresh session. A passing review leads to a GitHub PR and CI. A human decides whether to merge.
 
-The first milestone starts with a single-repository pilot and extends it to one-request remote planning across projects. Implementation and independent review follow. The operator initiates tickets, approves plans, decides whether to merge, and resolves blockers. A future controller manages the full workflow.
+The first milestone starts with a single-repository pilot and extends it to one-request remote planning across projects. Implementation and independent review follow. The operator initiates tickets, approves plans, decides whether to merge, and resolves blockers. The mission controller tracks stage handoffs and bounded retries.
 
 ## 2. Users - Who is this for?
 
@@ -29,6 +29,14 @@ The first milestone starts with a single-repository pilot and extends it to one-
 - Setup instructions for Pi, OpenCode, Claude Code, and Codex.
 - A test project that demonstrates both a passing review and a finding returned to the coder.
 - A documented GitHub delivery process that links the approved plan, reviewed commit, and test evidence to the PR.
+
+### Shipped and planned workflow configuration
+
+Interactive Initiate saves the project’s task source, queue and selection rule. Investigator accepts a description, question, ticket URL with optional focus, tracker key or mission document. An empty invocation uses the configured queue. After independent review, workflow-pr opens or resumes the PR and routes CI failures and review findings through repair. Workflow-complete confirms a merge of the approved passing head.
+
+The next milestone gives every workflow role its own agent session, including PR and Complete. Each session receives the mission artifacts and permissions it needs. Interactive Initiate will let the operator choose the runtime default or an available model for each role and select human-in-the-loop or fully agentic execution. Automatic dispatch and permission to merge are distinct decisions. The autonomous merge policy must be settled before implementation. Both modes retain independent review, CI, repository protections and the repair limit.
+
+Initiate will also confirm the delivery host and required checks separately from the task tracker. It will offer optional OpenCodeReview setup for supported hosts and record a skipped integration so delivery can follow the project's own CI policy.
 
 ## 4. Data - What are we storing?
 
@@ -60,7 +68,7 @@ The MVP uses the harness’s existing interface and GitHub. A future bot can sur
 
 ## 8. Deployment - Where and how will this ship?
 
-Projects can install the workflow pack from a pinned GitHub commit. A versioned release on GitHub Packages provides the short npm setup command for authenticated users. Publish that package with private visibility and preserve its exact source revision.
+Projects can install the public workflow pack with `npx @yairabf/engineering-workflows@latest setup` and upgrade it with the same command ending in `upgrade`. Projects can also install from a pinned GitHub commit. A versioned release on GitHub Packages provides the short npm setup command for authenticated users. Publish that package with private visibility and preserve its exact source revision.
 
 The pack itself has no build command, start command, database, worker, environment variables, health endpoint, or domain. The first pilot runs on the existing Windows machine with OpenHands in Docker and Pi configured in that runtime. The target repo supplies its own build commands, CI, and deployment configuration.
 

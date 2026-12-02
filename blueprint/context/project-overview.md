@@ -1,6 +1,6 @@
 # My AI Workflow - Project Overview
 
-<!-- blueprint:source-hash c2516d095126a2d21995b9dfca677b27664ec64ecdb21d31c60ac4932d6cb1df -->
+<!-- blueprint:source-hash e363810228e1c22dcceb3e3446df550988bbc0bc1b787bfa073793371e8b3f80 -->
 
 > A reusable development workflow and skills pack for Pi, OpenCode, Claude Code, and Codex.
 
@@ -52,9 +52,14 @@ Switching repositories or agent harnesses means moving skills and rewriting prom
    - **9a. One-command setup** - Install Initiate, Investigator, and all six prerequisites in a target Git project with one pinned command. Reuse working installations and report repair needs.
    - **9b. Safe upgrades** - Update to another pinned pack revision while preserving local edits.
    - **9c. Private package release** - Publish the versioned pack to GitHub Packages and verify the short npm setup command in a fresh Git project.
+   - **9d. Public npm distribution** - Install and update the published workflow pack through npm.
 10. **Mission controller** - Track mission state and automate handoffs, approvals, bounded retries, and restart recovery.
 11. **OpenHands execution adapter** - Start separate builder sessions with role-specific workspace access and capture stage outputs.
 12. **MCP mission interface** - Accept mission submissions and status queries from external clients.
+17. **Independent agent per workflow stage** - Isolate each role and each repair attempt; verify session identity and handoffs.
+18. **Per-role model configuration** - Select available role models in Initiate and verify the actual model at dispatch.
+19. **Execution mode** - Select human-in-the-loop or fully agentic operation with explicit authorization boundaries, exact-head review and CI.
+20. **Delivery setup** - Confirm the host, required CI and optional OpenCodeReview independently of the task source.
 13. **GrokBot and Hermes integration** - Submit missions, show plans awaiting approval, and report PRs.
 14. **Trello and GitHub Issues intake** - Turn selected cards and issues into missions through the common workflow.
 
@@ -93,7 +98,7 @@ Use the harness's existing interface and GitHub. The README guides the operator 
 
 ## Deployment
 
-Distribute the pack through pinned GitHub source commits and private versioned GitHub Packages releases. The registry command requires authenticated read access. Each package retains its exact source revision. The pack requires no build or start command, database, worker, environment variables, health endpoint, or domain. The pilot uses the existing Windows Docker builder. The target repository owns its build, CI, and deployment configuration.
+Distribute the pack publicly on npm, through pinned GitHub source commits, and through authenticated private GitHub Packages releases. Each package retains its exact source revision. The pack requires no build or start command, database, worker, environment variables, health endpoint, or domain. The pilot uses the existing Windows Docker builder. The target repository owns its build, CI, and deployment configuration.
 
 ## Open questions
 

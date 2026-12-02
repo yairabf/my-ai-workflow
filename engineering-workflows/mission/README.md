@@ -279,3 +279,24 @@ and a populated `## Answer` section in a UTF-8 file, then run
 `clarification OWNER/REPO ISSUE ANSWER.md REVISION` and resume with `run`.
 The new planner session receives the original brief, question and answer.
 Operator Markdown files may use Windows or Unix line endings.
+
+### Remote stage sessions
+
+The builder starts a fresh Pi process for each role attempt. The launcher
+assigns its session ID. The mission store keeps the session ID, stage, revision
+and captured artifact reference in a session receipt. A legacy handoff can be
+resumed with unknown session identity. Preparation and plan-only runs keep
+their reader receipts in the ticket run directory. An already verified checkout
+reuses readiness. Manual skill use in any supported harness leaves session
+selection to the operator.
+
+The PR session summarizes the trusted publication result. After publication,
+use `regression OWNER/REPO ISSUE` to request a separate regression handoff
+for the reviewed PR head. It receives recorded checks and identifies remaining
+verification. This command does not run the full regression suite. After a
+human merges the passing PR into the intended base, use
+`complete OWNER/REPO ISSUE` to verify the merge on GitHub and record the merge
+commit in a fresh Complete session. Both commands use the same builder CLI as
+`run`. Delivery agents receive explicit evidence without workspace tools or
+GitHub credentials. Repeating a command with the same evidence returns its
+saved handoff. Completion still checks the live merge identity.

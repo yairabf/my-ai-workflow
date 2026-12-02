@@ -1,3 +1,5 @@
+import { deliveryRole, validSessionId } from './delivery-role.mjs'
+import { randomUUID } from 'node:crypto'
 import { checkHandoff } from './handoff.mjs'
 import { execFileSync, spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
@@ -23,12 +25,13 @@ import { command, graphifyRuntime, prerequisites } from '../prerequisites.mjs'
 
 import { deliver, missionPacket, recordResult } from './mission-role.mjs'
 import { matchesTicket } from '../mission/transitions.mjs'
+import { findMission } from '../mission/controller.mjs'
 import { openStore } from '../mission/store.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const roles = ['workflow-initiate', 'workflow-investigate', 'workflow-plan']
 const marker = join(here, '../.agents/skills/workflow-initiate/scripts/marker.mjs')
-const pin = '61ab5259d37ae14abfbfb1e2f7d86b0bef2f0907'
+const pin = 'b8730d0845328e88ea34b83a487b735cf54c9253'
 const [operation, root, repository, number] = process.argv.slice(2)
 const key = ticketIdentity(repository, number)
 
@@ -221,17 +224,19 @@ function resumeMission() {
   return saved.mission.stage === 'preparation' ? '' : missionStatus(saved)
 }
 
-function capture(saved, revision, document) {
+function capture(saved, revision, document, sessionId) {
   const store = openStore(join(root, 'mission-state'), dirname(here), false)
   const file = store.saveArtifact('stage-output', document)
-  if (['implementation', 'repair'].includes(saved.mission.stage)) {
-    const pointer = join(store.root, 'role-result-' + revision)
-    const temp = mkdtempSync(join(store.root, '.capture-'))
-    try {
-      writeFileSync(join(temp, 'ref'), file)
-      renameSync(join(temp, 'ref'), pointer)
-    } finally { rmSync(temp, {recursive:true, force:true}) }
+  if (sessionId) {
+    const receipt = {sessionId, repository, number: key.number, revision, stage: saved.mission.stage, file}
+    writeFileSync(join(store.root, 'session-' + sessionId + '.json'), JSON.stringify(receipt), {flag: 'wx', mode: 0o600})
   }
+  const pointer = join(store.root, 'role-result-' + revision)
+  const temp = mkdtempSync(join(store.root, '.capture-'))
+  try {
+    writeFileSync(join(temp, 'ref'), file)
+    renameSync(join(temp, 'ref'), pointer)
+  } finally { rmSync(temp, {recursive:true, force:true}) }
   console.error('Captured ' + saved.mission.stage + ' result at ' + store.artifact(file))
   return file
 }
@@ -267,9 +272,12 @@ function recordReadiness(checkout, runDir, url) {
       saved.mission.stage !== 'preparation') throw new Error('Mission changed during preparation.')
   const base = cmd('git', ['symbolic-ref', '--short', 'HEAD'], checkout)
   const starting = cmd('git', ['rev-list', '-1', '--all'], checkout) ? cmd('git', ['rev-parse', 'HEAD'], checkout) : 'unborn'
+  const initiatePath = join(runDir, 'initiate-session.json')
+  const initiate = existsSync(initiatePath) ? JSON.parse(readFileSync(initiatePath, 'utf8')) : undefined
   const result = join(runDir, 'ready.md')
   writeFileSync(result, [url, '**Checkout:** ' + checkout, '**Base branch:** ' + base, '**Starting commit:** ' + starting,
-    '## Readiness', 'Pi catalog and checkout readiness verified on the builder.'].join('\n\n'), {flag: 'wx'})
+    '## Readiness', 'Pi catalog and checkout readiness verified on the builder.',
+    ...(initiate ? ['Initiate session ' + initiate.sessionId, initiate.document] : [])].join('\n\n'), {flag: 'wx'})
   return controller(['record', 'ready', result, '--at', String(saved.revision)])
 }
 
@@ -286,7 +294,17 @@ async function run() {
     rmdirSync(join(root, 'mission-run.lock'))
     return 'Unlocked.'
   }
-  if (operation === 'deliver') return deliver(root, key, JSON.parse(readFileSync(0, 'utf8')))
+  if (operation === 'delivery-role') {
+    const {role, handoff} = JSON.parse(readFileSync(0, 'utf8'))
+    const store = openStore(join(root, 'mission-state'), dirname(here), false)
+    const {saved} = findMission(store, key)
+    return JSON.stringify(deliveryRole(store, saved, role, handoff))
+  }
+  if (operation === 'deliver') {
+    const status = deliver(root, key, JSON.parse(readFileSync(0, 'utf8')))
+    const store = openStore(join(root, 'mission-state'), dirname(here), false)
+    return JSON.stringify({status, revision: findMission(store, key).saved.revision})
+  }
   if (operation === 'operator') {
     const saved = savedMission()
     if (!saved || saved.mission.repository !== key.repository || saved.mission.number !== key.number)
@@ -317,18 +335,24 @@ async function run() {
   }
   if (operation === 'failure') {
     const {revision, reason} = JSON.parse(readFileSync(0, 'utf8'))
-    const saved = savedMission()
-    if (!saved || saved.revision !== revision || saved.mission.repository !== key.repository || saved.mission.number !== key.number)
-      throw new Error('Mission changed before recording failure.')
+    const store = openStore(join(root, 'mission-state'), dirname(here), false)
+    const {saved} = findMission(store, key)
+    if (saved.revision !== revision) throw new Error('Mission changed before recording failure.')
+    // A rejected read-only handoff can be regenerated. A candidate may already
+    // have committed changes and requires the existing reconciliation path.
+    if (['investigation', 'planning', 'review'].includes(saved.mission.stage))
+      rmSync(join(root, 'mission-state', 'role-result-' + revision), {force: true})
     saveFailure(saved, reason)
     return 'Failure recorded.'
   }
   if (operation === 'capture') {
-    const {revision, document} = JSON.parse(readFileSync(0, 'utf8'))
+    const {revision, document, sessionId} = JSON.parse(readFileSync(0, 'utf8'))
+    if (!validSessionId(sessionId))
+      throw new Error('Missing valid launch identity for the role handoff.')
     const saved = savedMission()
     if (!saved || saved.revision !== revision || saved.mission.repository !== key.repository || saved.mission.number !== key.number)
       throw new Error('Cannot capture a stale role handoff.')
-    return capture(saved, revision, document)
+    return capture(saved, revision, document, sessionId)
   }
   if (operation === 'packet') {
     try { return JSON.stringify(missionPacket(root, key)) }
@@ -343,7 +367,7 @@ async function run() {
   if (operation === 'resume') return resumeMission()
   if (operation === 'open') return openRequest()
   if (operation === 'get') return getPlan()
-  const { id, checkout, runDir, url, ready, document } = JSON.parse(readFileSync(0, 'utf8'))
+  const { id, checkout, runDir, url, ready, document, sessionId } = JSON.parse(readFileSync(0, 'utf8'))
   const ticketDir = artifactRoot(id)
   if (realpathSync(dirname(runDir)) !== realpathSync(ticketDir))
     throw new Error('Unexpected handoff directory.')
@@ -358,14 +382,24 @@ async function run() {
     const discovered = await catalog(piBinary(), [...flags, ...skills])
     const pending = verifyHarness(checkout, 'pi', discovered, undefined, roles)
     if (pending) throw new Error(pending)
-    return 'Readiness passed in the reader.'
+    const prompt = [
+      readFileSync(registration(checkout, 'workflow-initiate'), 'utf8'),
+      'The trusted writer inspected the readiness marker with marker.mjs show. ' +
+        (ready ? 'Its verifiedHarnesses contains pi and the checkout pin matches ' + pin + '.'
+          : 'This is initial preparation. Setup succeeded. The writer records the marker after this handoff.'),
+      'The builder independently checked the Pi catalog and required resources against this checkout. Use these observations as evidence. The writer owns the Git metadata and marker. Return a short readiness handoff, or start with BLOCKED for an outstanding prerequisite.',
+      'Checkout: ' + checkout, 'Ticket: ' + url,
+    ].join('\n\n')
+    return JSON.stringify(readerSession(checkout, prompt))
   }
   if (operation === 'mark') {
+    saveReaderHandoff(runDir, 'initiate', sessionId, document)
     if (!ready) cmd('node', [marker, 'record', checkout, 'pi'])
     return ready ? 'Setup skipped.' : 'Pi readiness recorded.'
   }
   if (operation === 'save-brief' || operation === 'publish') {
     const name = operation === 'publish' ? 'plan.md' : 'brief.md'
+    saveReaderHandoff(runDir, operation === 'publish' ? 'plan' : 'investigate', sessionId, document)
     writeFileSync(join(runDir, name), document, { flag: 'wx' })
     if (operation === 'publish') {
       writeFileSync(join(runDir, 'pending.tmp'), document, { flag: 'wx' })
@@ -409,6 +443,19 @@ function runRole(checkout, runDir, url) {
     plan ? 'Investigation brief: ' + runDir + '/brief.md\n' + brief : '',
     'Reference the exact issue URL ' + url + ' and inspect checkout ' + checkout,
   ].join('\n\n')
+  const handoff = readerSession(checkout, prompt)
+  checkHandoff(handoff.document, template, url, plan)
+  return JSON.stringify(handoff)
+}
+
+function saveReaderHandoff(runDir, role, sessionId, document) {
+  if (!validSessionId(sessionId) || typeof document !== 'string' || !document.trim())
+    throw new Error('Missing reader session or handoff.')
+  writeFileSync(join(runDir, role + '-session.json'), JSON.stringify({role, sessionId, document}), {flag: 'wx', mode: 0o600})
+}
+
+function readerSession(checkout, prompt) {
+  const sessionId = randomUUID()
   const text = cmd(
     piBinary(),
     [
@@ -429,8 +476,8 @@ function runRole(checkout, runDir, url) {
       env: { ...process.env, EW_READER_TARGET: checkout },
     },
   )
-  checkHandoff(text, template, url, plan)
-  return text
+  if (!text || /^BLOCKED\b/i.test(text)) throw new Error('Reader role did not produce a usable handoff: ' + text)
+  return {sessionId, document: text}
 }
 
 try {

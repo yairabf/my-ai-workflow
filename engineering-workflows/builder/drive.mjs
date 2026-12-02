@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { posix, join } from 'node:path'
 import { field } from '../mission/transitions.mjs'
 import { checkHandoff } from './handoff.mjs'
+import { dispatchDeliveryRole } from './delivery-role.mjs'
 import { roleSession } from './role-session.mjs'
 
 function startWorkspace(docker, image, root, source, p) {
@@ -134,6 +136,8 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
     const p = JSON.parse(stage(writer, 'packet'))
     if (!p.kind) return stage(writer, 'resume')
     let box
+    let revision = p.revision
+    let role = p.stage
     try {
       if (p.reviewSource) {
         const input = startWorkspace(docker, image, root, source, { ...p, workspace: p.reviewSource })
@@ -155,8 +159,12 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
         if (!p.refresh && git('rev-parse', 'HEAD') !== p.candidate)
           throw new Error('Delivery workspace differs from reviewed candidate.')
         if (!p.refresh) copyBundle(docker, box, writer, writerStaging)
-        const status = stage(writer, 'deliver', { revision: p.revision })
+        const delivery = JSON.parse(stage(writer, 'deliver', {revision}))
+        const {status} = delivery
+        revision = delivery.revision
+        role = 'pr'
         if (status.split('\n')[0].includes(' · delivery-head-changed · ')) continue
+        await dispatchDeliveryRole({stage, writer, reader, staging, runRole}, 'pr')
         return status
       }
       let document = p.captured
@@ -166,16 +174,20 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
       }
       if (!document) {
         verifyStartingPoint(p, git)
-        document = await runRole(reader, staging, p.prompt, box)
-        stage(writer, 'capture', { revision: p.revision, document })
+        const sessionId = randomUUID()
+        const handoff = await runRole(reader, staging, p.prompt, box, sessionId)
+        if (handoff?.sessionId !== sessionId || typeof handoff.result !== 'string' || !handoff.result.trim())
+          throw new Error('Missing handoff from the dispatched session.')
+        document = handoff.result
+        stage(writer, 'capture', { revision: p.revision, document, sessionId })
       }
       const kind = validatedKind(p, git, document, p.url)
       console.error(stage(writer, 'result', { kind, revision: p.revision, document }))
     } catch (error) {
       const reason =
         typeof error.status === 'number' ? 'Builder operation failed with exit ' + error.status : error.message
-      stage(writer, 'failure', { revision: p.revision, reason })
-      throw new Error(p.stage + ' at revision ' + p.revision + ': ' + reason)
+      stage(writer, 'failure', { revision, reason: role === 'pr' ? 'PR session: ' + reason : reason })
+      throw new Error(role + ' at revision ' + revision + ': ' + reason)
     } finally {
       if (box) docker(['rm', '-f', box])
       if (p.scratch) docker(['exec', writer, 'rm', '-rf', '--', posix.dirname(p.workspace)])

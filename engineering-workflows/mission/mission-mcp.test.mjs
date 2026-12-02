@@ -93,9 +93,20 @@ test('separate builder run moves an MCP submission from preparation into the inv
   const runDir = join(f.root, 'tickets', '42', '7', 'run-fixture')
   mkdirSync(runDir, { recursive: true })
   const url = 'https://github.com/example/demo/issues/7'
+  const sessionId = '12345678-0000-4000-8000-000000000001'
+  const preparation = 'Fresh preparation checked the catalog.'
+  writeFileSync(join(runDir, 'initiate-session.json'), JSON.stringify({sessionId, document: preparation}))
   stage('ready', { id: 42, checkout, runDir, url })
   const packet = JSON.parse(stage('packet'))
   assert.equal(packet.kind, 'brief')
+  assert.equal(packet.readonly, false)
+  assert.equal(packet.scratch, true)
+  assert.ok(packet.prompt.includes(preparation))
+  assert.ok(packet.prompt.includes(sessionId))
+  const handoff = {revision: packet.revision, document: 'Investigator handoff', sessionId: '12345678-0000-4000-8000-000000000002'}
+  stage('capture', handoff)
+  assert.equal(JSON.parse(stage('packet')).captured, handoff.document)
+  assert.throws(() => stage('capture', {...handoff, revision: packet.revision - 1}), /stale role handoff/)
   assert.ok(packet.prompt.includes(submission.markdown.replaceAll('\r\n', '\n')))
   assert.equal((await f.tool('mission_status', ticket)).structuredContent.stage, 'investigation')
   assert.deepEqual((await f.tool('submit_mission', submission)).structuredContent, { revision: 1 })

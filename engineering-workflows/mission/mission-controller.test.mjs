@@ -380,3 +380,27 @@ test('inline submission and CLI retry share the original revision', async t => {
   assert.match(f.raw(f.submit).stdout, /Already accepted at revision 1/)
   assert.deepEqual(store.revisions(), [1])
 })
+
+test('complete can verify a delivered ticket after another mission starts', t => {
+  const f = fixture(t)
+  const pending = filename(f.record('plan', prepare(f), 'approval'), 'Pending plan')
+  const approved = filename(f.accept(['approve', pending], 'implementation'), 'Approved plan')
+  f.record('candidate', implementation(f, approved, commits[0]), 'review')
+  f.record('review', review(approved, commits[0], 'Pass — verified'), 'delivery')
+  f.record('delivery', deliver(commits[0], 'Passed', 'Resolved'), 'delivered')
+  const deliveredRevision = f.revision
+  const next = join(f.dir, 'next.md')
+  writeFileSync(next, 'https://github.com/example/demo/issues/8\n\nAnother mission.')
+  f.accept(['submit', 'example/demo', '8', next], 'preparation')
+  const observed = {url: 'https://github.com/example/demo/pull/8', state: 'MERGED', headRefOid: commits[0],
+    baseRefName: 'main', mergedAt: '2026-12-02T00:00:00Z', mergeCommit: {oid: commits[1]}}
+  writeFileSync(join(f.dir, 'gh'), '#!/bin/sh\necho ' + "'" + JSON.stringify(observed) + "'\n", {mode: 0o700})
+  const stage = fileURLToPath(new URL('../builder/stage.mjs', import.meta.url))
+  const result = spawnSync(process.execPath, [stage, 'delivery-role', f.dir, 'example/demo', '7'], {
+    input: JSON.stringify({role:'complete'}), encoding: 'utf8', env: {...process.env, PATH: f.dir + ':' + process.env.PATH},
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const packet = JSON.parse(result.stdout)
+  assert.equal(packet.revision, deliveredRevision)
+  assert.ok(packet.prompt.includes('**Merge commit:** ' + commits[1]))
+})

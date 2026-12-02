@@ -20,6 +20,7 @@ export function roleInputs(m, store) {
   const plan = m.plans.at(-1)
   const candidate = m.candidates.at(-1)
   const inputs = [m.file]
+  if (m.stage === 'investigation') inputs.push(m.ready.file)
   if (['investigation', 'planning'].includes(m.stage))
     inputs.push(m.brief, plan?.file, ...m.notes.map((n) => n.file))
   else inputs.push(plan.approved)
@@ -233,7 +234,7 @@ export function missionPacket(root, key) {
       url: 'https://github.com/' + m.repository + '/issues/' + m.number,
       reviewSource: m.stage === 'review' ? worktree : undefined,
       briefName: m.brief,
-      captured: readCaptured(store, revision, kind),
+      captured: readCaptured(store, revision),
       scratch,
       readonly: ['planning', 'review'].includes(m.stage),
       prompt,
@@ -244,9 +245,9 @@ export function missionPacket(root, key) {
   }
 }
 
-function readCaptured(store, revision, kind) {
+function readCaptured(store, revision) {
   const pointer = join(store.root, 'role-result-' + revision)
-  if (!['candidate', 'repair'].includes(kind) || !existsSync(pointer)) return undefined
+  if (!existsSync(pointer)) return undefined
   return readFileSync(store.artifact(readFileSync(pointer, 'utf8')), 'utf8')
 }
 

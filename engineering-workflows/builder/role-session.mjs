@@ -1,12 +1,12 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
 
-export async function roleSession(reader, staging, prompt, container) {
+export async function roleSession(reader, staging, prompt, container, sessionId) {
   const args = ['exec', '-i', reader]
-  const path = staging + '/role-prompt.md'
+  const path = staging + '/role-prompt-' + sessionId + '.md'
   const save = spawnSync('docker', [...args, 'sh', '-c', 'umask 077; cat > "$1"', 'sh', path], { input: prompt })
   if (save.status !== 0) throw new Error('Could not stage role inputs.')
-  const child = spawn('docker', [...args, 'node', staging + '/builder/pi-session.mjs', path], {
+  const child = spawn('docker', [...args, 'node', staging + '/builder/pi-session.mjs', path, sessionId, container ? 'workspace' : 'handoff'], {
     stdio: ['pipe', 'pipe', 'inherit'],
     timeout: 600000,
   })
@@ -19,10 +19,11 @@ export async function roleSession(reader, staging, prompt, container) {
     for await (const line of createInterface({ input: child.stdout })) {
       const message = JSON.parse(line)
       if (typeof message.result === 'string') {
-        result = message.result
+        if (result || message.sessionId !== sessionId) throw new Error('Unexpected Pi session identity.')
+        result = message
         continue
       }
-      if (typeof message.command !== 'string' || result !== undefined) throw new Error('Invalid Pi tool request.')
+      if (!container || typeof message.command !== 'string' || result !== undefined) throw new Error('Invalid Pi tool request.')
       const run = spawnSync('docker', ['exec', container, 'sh', '-c', message.command], {
         encoding: 'utf8',
         timeout: 120000,

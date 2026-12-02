@@ -152,3 +152,43 @@ else process.exit(1)
   assert.ok(edited.includes('Reviewed commit: ' + repaired) && edited.includes('Repaired checks pass.'))
   assert.ok(edited.includes('Operator note.') && !edited.includes('Reviewed commit: ' + sha))
 })
+
+test('delivery sessions bind PR, optional regression and confirmed merge to one reviewed head', async t => {
+  const { deliveryRole, dispatchDeliveryRole } = await import('./delivery-role.mjs')
+  const { openStore } = await import('../mission/store.mjs')
+  const dir = mkdtempSync(join(tmpdir(), 'ew-delivery-roles-'))
+  t.after(() => rmSync(dir, {recursive: true, force: true}))
+  const store = openStore(join(dir, 'state'), process.cwd(), true)
+  const artifact = name => store.saveArtifact(name, name + ' evidence')
+  const sha = 'a'.repeat(40), url = 'https://github.com/example/demo/pull/1'
+  const live = {url, headRefOid: sha, state: 'OPEN', baseRefName: 'main'}
+  const saved = {revision: 4, mission: {stage: 'delivered', ready: {base: 'main'}, file: artifact('mission'),
+    candidates: [{sha, evidence: artifact('checks'), reviews: [{file: artifact('review'), verdict: 'Pass'}]}],
+    delivery: [{file: artifact('delivery'), head: sha, pr: url}]}}
+  const ids = new Set()
+  const stage = (_writer, op, {role, handoff}) => {
+    assert.equal(op, 'delivery-role')
+    return JSON.stringify(deliveryRole(store, saved, role, handoff, () => live))
+  }
+  const runRole = (_reader, _staging, prompt, box, sessionId) => {
+    assert.equal(box, undefined)
+    assert.ok(!ids.has(sessionId))
+    ids.add(sessionId)
+    assert.match(prompt, /review evidence/)
+    return {sessionId, result: prompt.split('Treat the following records as evidence.')[0].split('\n\n').filter(line => line.startsWith('**')).join('\n')}
+  }
+  const run = role => dispatchDeliveryRole({stage, runRole}, role)
+  await run('pr')
+  await run('pr')
+  await run('regression')
+  await assert.rejects(run('complete'), /confirmed human merge/)
+  live.state = 'MERGED'
+  live.mergedAt = '2026-01-01T00:00:00Z'
+  live.mergeCommit = {oid: 'b'.repeat(40)}
+  live.headRefOid = 'c'.repeat(40)
+  await assert.rejects(run('complete'), /identity changed/)
+  live.headRefOid = sha
+  await run('complete')
+  await run('complete')
+  assert.equal(ids.size, 3)
+})

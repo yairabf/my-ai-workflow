@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { posix, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { operatorFile } from './mission/store.mjs'
+import { dispatchDeliveryRole } from './builder/delivery-role.mjs'
 import { drive } from './builder/drive.mjs'
 import { ticketIdentity } from './builder-project.mjs'
 
@@ -10,7 +11,7 @@ const writer = process.env.EW_BUILDER_WRITER || 'openhands-canvas'
 const reader = process.env.EW_BUILDER_READER || 'ew-pilot-reader'
 const pack = fileURLToPath(new URL('./', import.meta.url))
 const usage = `Usage: node engineering-workflows/builder-plan.mjs COMMAND OWNER/REPO ISSUE [OPERANDS]
-  plan | get | run | status
+  plan | get | run | regression | complete | status
   show HANDOFF_FILENAME
   approve PLAN_FILENAME REVISION
   investigation-answer | clarification | plan-feedback | continue | evidence | recover-handoff | delivery FILE.md REVISION`
@@ -77,7 +78,7 @@ async function main(args) {
   if (op === '--help') return console.log(usage)
   const operator = ['status','show','approve','investigation-answer','clarification','plan-feedback','continue','evidence','recover-handoff','delivery'].includes(op)
   const count = !operator || op === 'status' ? 0 : op === 'show' ? 1 : 2
-  if ((!operator && !['get', 'plan', 'run'].includes(op)) || extra.length !== count) throw new Error(usage)
+  if ((!operator && !['get', 'plan', 'run', 'regression', 'complete'].includes(op)) || extra.length !== count) throw new Error(usage)
   ticketIdentity(repo, number)
   const {root, source} = sharedRoot()
   const stages = new Map()
@@ -121,14 +122,23 @@ async function main(args) {
       }
     }
     if (op === 'get') return console.log(stage(writer, 'get'))
+    if (op === 'regression' || op === 'complete') {
+      stage(writer, 'lock')
+      try {
+        console.log(await dispatchDeliveryRole({stage, writer, reader, staging: staging(reader)}, op))
+        return
+      } finally {
+        stage(writer, 'unlock')
+      }
+    }
     if (op === 'run') {
       stage(writer, 'lock')
       try {
         const current = stage(writer, 'resume')
         if (!current) {
           const run = JSON.parse(stage(writer, 'open'))
-          console.error(stage(reader, 'check', run))
-          console.error(stage(writer, 'mark', run))
+          const preparation = JSON.parse(stage(reader, 'check', run))
+          console.error(stage(writer, 'mark', {...run, ...preparation}))
           console.error(stage(writer, 'ready', run))
         }
         return console.log(await drive({docker, stage, writer, reader, staging: staging(reader), writerStaging: staging(writer), root, source}))
@@ -137,13 +147,13 @@ async function main(args) {
       }
     }
     const run = JSON.parse(stage(writer, 'open'))
-    console.error(stage(reader, 'check', run))
-    console.error(stage(writer, 'mark', run))
-    const brief = stage(reader, 'investigate', run)
-    stage(writer, 'save-brief', { ...run, document: brief })
-    const plan = stage(reader, 'plan', run)
-    stage(writer, 'publish', { ...run, document: plan })
-    console.log(plan)
+    const preparation = JSON.parse(stage(reader, 'check', run))
+    console.error(stage(writer, 'mark', {...run, ...preparation}))
+    const brief = JSON.parse(stage(reader, 'investigate', run))
+    stage(writer, 'save-brief', { ...run, ...brief })
+    const plan = JSON.parse(stage(reader, 'plan', run))
+    stage(writer, 'publish', { ...run, ...plan })
+    console.log(plan.document)
   } finally {
     for (const [container, dir] of stages) {
       try {

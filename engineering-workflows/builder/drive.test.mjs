@@ -106,7 +106,8 @@ test('unchanged PR refresh needs no workspace container or bundle', async () => 
       return 'image'
     },
     stage: (_writer, op) =>
-      op === 'packet' ? JSON.stringify({ kind: 'delivery', refresh: true, revision: 9 }) : 'delivery status',
+      op === 'packet' ? JSON.stringify({kind: 'delivery', refresh: true, revision: 9})
+        : op === 'delivery-role' ? JSON.stringify({document: 'Existing PR handoff'}) : JSON.stringify({status: 'delivery status', revision: 9}),
   })
   assert.equal(result, 'delivery status')
   assert.deepEqual(calls, ['inspect'])
@@ -160,7 +161,8 @@ test('operator reconciles a rejected captured handoff at the same revision befor
     brief: artifact('brief'),
     ready: { file: artifact('ready'), base: 'main', checkout: root },
   })
-  stage('capture', { revision: 1, document: url })
+  assert.throws(() => stage('capture', {revision: 1, document: url}), /launch identity/)
+  stage('capture', { revision: 1, document: url, sessionId: '12345678-0000-4000-8000-000000000001' })
   const packet = {
     kind: 'candidate',
     workspace,
@@ -298,7 +300,8 @@ test('unchanged implementation and repair commits require a fresh developer sess
     const packet = { kind, stage: kind === 'repair' ? 'repair' : 'implementation', branch, workspace,
       revision: 3, base: 'b'.repeat(40), candidate: 'c'.repeat(40) }
     let head = kind === 'repair' ? packet.candidate : packet.base
-    let sessions = 0, recorded = false
+    const ids = new Set()
+    let recorded = false
     const run = () => drive({
       root: '/root', source: '/host',
       docker: args => args.includes('rev-parse') ? head : args.includes('branch') ? branch : '',
@@ -308,16 +311,19 @@ test('unchanged implementation and repair commits require a fresh developer sess
         if (op === 'result') recorded = true
         return op
       },
-      runRole: () => {
-        if (++sessions === 2) head = 'd'.repeat(40)
-        return ['**Candidate commit:** ' + head, '**Branch:** ' + branch, '**Worktree:** ' + workspace].join('\n')
+      runRole: (_reader, _staging, _prompt, _box, sessionId) => {
+        assert.ok(!ids.has(sessionId))
+        ids.add(sessionId)
+        if (ids.size === 2) head = 'd'.repeat(40)
+        const result = ['**Candidate commit:** ' + head, '**Branch:** ' + branch, '**Worktree:** ' + workspace].join('\n')
+        return {result, sessionId}
       },
     })
     await assert.rejects(run(), /No new candidate commit/)
     assert.equal(recorded, false)
     assert.ok(packet.captured)
     assert.equal(await run(), 'resume')
-    assert.equal(sessions, 2)
+    assert.equal(ids.size, 2)
     assert.equal(recorded, true)
   }
 })
@@ -332,7 +338,7 @@ case "$3" in
     if [ "$4" = sh ]; then cat >/dev/null; exit 0; fi
     printf '{"command":"run"}\\n'
     IFS= read -r reply
-    node -e 'console.log(JSON.stringify({result:JSON.parse(process.argv[1]).output}))' "$reply"
+    node -e 'console.log(JSON.stringify({result:JSON.parse(process.argv[1]).output,sessionId:process.argv[2]==="wrong"?"unrelated":process.argv[2]}))' "$reply" "$7"
     ;;
   sh)
     node -e 'process.stdout.write("x".repeat(25000))'
@@ -343,8 +349,23 @@ esac
   const previousPath = process.env.PATH
   t.after(() => { process.env.PATH = previousPath })
   process.env.PATH = root + ':' + previousPath
+  await assert.rejects(roleSession('reader', root, 'Check identity', '0', 'wrong'), /session identity/)
   for (const code of ['0', '1']) {
-    const output = await roleSession('reader', root, 'Run the checks', code)
-    assert.equal(output, 'exit ' + code + '\n[output truncated]\n' + 'x'.repeat(24000))
+    const output = await roleSession('reader', root, 'Run the checks', code, 'test-session')
+    assert.equal(output.sessionId, 'test-session')
+    assert.equal(output.result, 'exit ' + code + '\n[output truncated]\n' + 'x'.repeat(24000))
   }
+})
+
+test('a PR session failure reports the publication revision and the original reason', async () => {
+  let failure
+  const stage = (_writer, op, data) => {
+    if (op === 'packet') return JSON.stringify({kind: 'delivery', refresh: true, revision: 9})
+    if (op === 'deliver') return JSON.stringify({status: 'delivered', revision: 10})
+    if (op === 'delivery-role') return JSON.stringify({prompt: 'Publication evidence', revision: 10})
+    if (op === 'failure') failure = data
+  }
+  await assert.rejects(drive({docker: () => 'image', stage, runRole: () => { throw Error('reader unavailable') }}),
+    /pr at revision 10: reader unavailable/)
+  assert.deepEqual(failure, {revision: 10, reason: 'PR session: reader unavailable'})
 })

@@ -24,11 +24,8 @@ const child = spawn(
     '--no-extensions',
     '--no-mcp',
     '--no-skills',
-    '--extension',
-    extension,
     '--no-builtin-tools',
-    '--tools',
-    'workspace',
+    ...(process.argv[4] === 'workspace' ? ['--extension', extension, '--tools', 'workspace'] : []),
     '-p',
   ],
   { stdio: ['pipe', 'pipe', 'inherit', 1, 0] },
@@ -42,4 +39,4 @@ let result = ''
 for await (const chunk of child.stdout.setEncoding('utf8')) result += chunk
 const code = await ended
 if (code !== 0 || !result.trim()) throw new Error('Pi returned no successful role handoff.')
-console.log(JSON.stringify({ result: result.trim() }))
+console.log(JSON.stringify({ result: result.trim(), sessionId: process.argv[3] }))

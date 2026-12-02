@@ -1,6 +1,6 @@
 # My AI Workflow - Project Overview
 
-<!-- blueprint:source-hash 5be145908ad8833a177d3c32e43b283021a89ed43c0ece0d0c72333a584c2b61 -->
+<!-- blueprint:source-hash 82366284b79319c19b0e5e74ecbb08dd04563f55cbdbc615249368679f2efeaf -->
 
 > A reusable development workflow and skills pack for Pi, OpenCode, Claude Code, and Codex.
 
@@ -59,10 +59,11 @@ Switching repositories or agent harnesses means moving skills and rewriting prom
 17. **Independent agent per workflow stage** - Isolate each role and each repair attempt; verify session identity and handoffs.
 18. **Per-role model configuration** - Select available role models in Initiate and verify the actual model at dispatch.
 19. **Execution mode** - Select human-in-the-loop or fully agentic operation with explicit authorization boundaries, exact-head review and CI.
-20. **Delivery setup** - Confirm the host, required CI and optional OpenCodeReview independently of the task source.
+20. **Delivery setup** - Confirm the remote and account independently of the task source. Configure CI and optional OpenCodeReview gates per project and provide a manual delivery handoff when needed.
 21. **Clean-environment regression gate** - Verify the reviewed artifact in a disposable runtime with the project suite and critical-path smoke tests. Bind evidence to the PR head before merge and route failures through repair.
 13. **GrokBot and Hermes integration** - Submit missions, show plans awaiting approval, and report PRs.
 14. **Trello and GitHub Issues intake** - Turn selected cards and issues into missions through the common workflow.
+22. **Jira ticket connection setup** - Guide connection setup, verify ticket access and retain the connection reference per project.
 
 ## Data model
 

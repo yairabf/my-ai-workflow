@@ -63,3 +63,27 @@
 **Why it matters:** On first publication, a local host fixture returned a successful triage-labels job and skipped verify. The delivery document recorded CI Passed, advisory Pending, and no verification check names. The autonomous merge gate still stops. The operator and PR role receive a passing CI summary even though project verification did not run.
 **Suggested fix:** Keep CI Pending until the named project verification jobs have passed. Show the observed job results in Evidence as today. Exercise the missing-names case on the first published delivery.
 **Resolution:**
+
+### F-24 [P2] open - PR role summaries can retain stale advisory evidence after refresh
+
+**File:** engineering-workflows/builder/delivery-role.mjs:42-48, 59-66
+**Found:** 2026-12-02 by /audit independent current (lenses: quality, tests)
+**Why it matters:** The PR role receipt is keyed by the independent review artifact, although its input includes the latest delivery artifact. A new review finding or unavailable lookup on the same candidate can produce a new delivery artifact while the PR role returns its previously cached handoff. The latest evidence remains accessible in the delivery artifact but the PR summary does not reflect it. Complete may also receive the stale PR summary alongside the new evidence.
+**Suggested fix:** Bind the PR role receipt and subsequent lookup to the current delivery artifact. Exercise a same-head refresh that adds an advisory finding.
+**Resolution:**
+
+### F-25 [P2] open - Mission status recommends blocking action for non-blocking CI
+
+**File:** engineering-workflows/mission/status.mjs:50, 122-126
+**Found:** 2026-12-02 by /audit independent current (lenses: quality, tests)
+**Why it matters:** With non-blocking CI and a pending blocking review, the mission remains in delivery. If CI failed or has no configured names, status tells the operator to investigate failed CI or wait for required checks instead of completing the blocking review. It also reports missing verification check names as a merge obstacle irrespective of policy. This does not alter the actual configured merge gate, but gives misleading next actions.
+**Suggested fix:** Distinguish policy from observed status in status guidance, using current project policy for the next action and preserving the actual CI result. Cover non-blocking red CI with pending blocking review.
+**Resolution:**
+
+### F-26 [P2] open - Unprotected branches cannot be distinguished from inaccessible classic protection
+
+**File:** engineering-workflows/.agents/skills/workflow-initiate/scripts/delivery-settings.mjs:52-57
+**Found:** 2026-12-02 by /audit independent current (lenses: quality, tests)
+**Why it matters:** Discovery maps any failed classic branch-protection lookup to unavailable, even for an accessible branch without classic protection (an absent protection resource). Even when the accessible ruleset response is empty, the helper cannot establish that there are no configured required checks on this branch. The operator can still supply known check names or select non-blocking CI.
+**Suggested fix:** Use read-only branch metadata and distinguish confirmed absence of protection from inaccessible protection; preserve unavailable for ambiguity. Add an accessible unprotected branch fixture.
+**Resolution:**

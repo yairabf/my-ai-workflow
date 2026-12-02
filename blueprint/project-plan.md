@@ -36,7 +36,9 @@ Interactive Initiate saves the project’s task source, queue and selection rule
 
 The next milestone gives every workflow role its own agent session, including PR and Complete. Each session receives the mission artifacts and permissions it needs. Interactive Initiate will let the operator choose the runtime default or an available model for each role and select human-in-the-loop or fully agentic execution. Automatic dispatch and permission to merge are distinct decisions. The autonomous merge policy must be settled before implementation. Both modes retain independent review, CI, repository protections and the repair limit.
 
-Initiate will also confirm the delivery host and required checks separately from the task tracker. It will offer optional OpenCodeReview setup for supported hosts and record a skipped integration so delivery can follow the project's own CI policy.
+Initiate will also confirm the delivery host and required checks separately from the task tracker. It will offer optional OpenCodeReview setup for supported hosts and record a skipped integration so delivery can follow the project's own CI policy. Initiate identifies the selected remote and account and offers guided setup or a manual handoff. The operator sets CI and OpenCodeReview blocking policy per project.
+
+A later Jira setup feature will verify ticket access through an existing connection or guided token setup and retain a project-specific connection reference.
 
 ### Pre-merge regression testing (planned)
 

@@ -1,1 +1,15 @@
 .DS_Store
+
+# Local agent runtimes and skill installations
+/.agent/
+/.agents/
+/.skill/
+/.skills/
+/.claude/
+/.codex/
+/.engineering-workflows/
+/.opencode/
+/.pi/
+/.gemini/
+/.cursor/
+/.windsurf/

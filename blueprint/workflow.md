@@ -33,6 +33,14 @@ The other conditional modes are `when-sensitive` for audit, `when-behavioral`
 for check, and `when-user-facing` for try guides. Existing `manual`, `always`,
 and `when-user-facing` try-guide policies remain supported.
 
+For a new feature spec, `/feature` runs Grill Me after gathering the plans and
+repository evidence. The operator answers decision questions in rounds, then
+confirms the agreed scope and acceptance criteria before the spec is written.
+The spec still goes through its normal review. Autopilot and Continuous Mode
+follow this interview when they use Feature to draft a new spec. Initiate's
+Grill Me prerequisite includes both the entry skill and the Grilling skill it
+loads in the selected harness.
+
 `specCheck` in each quality-gate set controls the optional spec check: after
 `/feature` writes a spec, a fresh reviewer reads it against the repository and
 reports mismatches, finished or unneeded parts, missing needs, and risky

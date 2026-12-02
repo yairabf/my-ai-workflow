@@ -67,8 +67,12 @@ function fetchBaseline(directory, repository, revision) {
   }
 }
 
-function baselineFiles(directory, revision, { source, target }) {
-  const entries = git(directory, 'ls-tree', '-rz', revision, '--', source).toString().split('\0')
+function baselineFiles(directory, revision, { source, target, legacySource }) {
+  let entries = git(directory, 'ls-tree', '-rz', revision, '--', source).toString().split('\0')
+  if (legacySource && !entries.some(Boolean)) {
+    source = legacySource
+    entries = git(directory, 'ls-tree', '-rz', revision, '--', source).toString().split('\0')
+  }
   return entries.filter(Boolean).map((entry) => {
     const tab = entry.indexOf('\t')
     const [mode, type, object] = entry.slice(0, tab).split(' ')

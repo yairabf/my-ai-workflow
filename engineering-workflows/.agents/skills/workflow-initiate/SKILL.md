@@ -52,6 +52,10 @@ After readiness, follow the [project role model settings](references/models.md) 
 Follow the [project approval choices](references/approvals.md) before mission
 submission. Reopen and display the saved choices on repeat interactive setup.
 
+## Configure delivery
+
+Follow the [delivery settings](references/delivery.md) independently of the task source.
+
 ## Configure interactive task intake
 
 After the selected harness passes readiness, follow the shared [task source settings](../workflow-investigate/references/task-source.md). Do this on the first interactive setup and when a previously prepared checkout has no preference yet. Reuse a saved choice on repeat entry. An explicit request to change the queue reopens this step. For an unattended builder with an assigned mission, continue directly to that mission.

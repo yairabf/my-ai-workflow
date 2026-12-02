@@ -1,3 +1,5 @@
+import { readDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
+import { ready as deliveryReady } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 import { parseVerificationChecks } from '../builder/verification.mjs'
 import { lstatSync, realpathSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
@@ -202,8 +204,9 @@ function delivery(mission, text, store, observedChange = false) {
   requireInput(!prior || prior.pr.toLowerCase() === pr.toLowerCase(), 'Use the PR already recorded for this mission.')
   const ci = field(text, 'CI')
   const advisory = field(text, 'Advisory review')
-  requireInput(['Pending', 'Failed', 'Passed'].includes(ci), 'Expected CI to be Pending, Failed, or Passed.')
-  requireInput(['Pending', 'Resolved'].includes(advisory), 'Expected advisory review to be Pending or Resolved.')
+  const policy = /^\*\*CI policy:\*\*/m.test(text) && mission.ready.checkout ? readDeliverySettings(mission.ready.checkout) : null
+  requireInput((policy ? ['Pending','Failed','Passed','Unavailable'] : ['Pending','Failed','Passed']).includes(ci), 'Expected CI to be Pending, Failed, or Passed.')
+  requireInput((policy ? ['Pending','Resolved','Skipped','Advisory'] : ['Pending','Resolved']).includes(advisory), 'Expected advisory review to be Pending or Resolved.')
   let verificationChecks
   if (/^\*\*Verification checks:\*\*/m.test(text)) verificationChecks = parseVerificationChecks(field(text, 'Verification checks'))
   let advisoryEvidence
@@ -223,7 +226,7 @@ function delivery(mission, text, store, observedChange = false) {
   const file = store.saveArtifact('delivery', text)
   mission.delivery.push({ file, pr, head, ci, verificationChecks, advisory, advisoryEvidence, changed })
   if (changed) mission.stage = 'delivery-head-changed'
-  else mission.stage = ci === 'Passed' && advisory === 'Resolved' ? 'delivered' : 'delivery'
+  else mission.stage = deliveryReady(policy,ci,advisory) ? 'delivered' : 'delivery'
 }
 
 function note(mission, kind, text, store, stage, next = stage) {

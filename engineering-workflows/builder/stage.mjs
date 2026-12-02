@@ -1,3 +1,4 @@
+import { readDeliverySettings, saveDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { ChangedMergeHead, hasMergeAttempt } from './merge.mjs'
 import { approvalChoices, saveApprovalSettings, effectiveApproval } from '../mission/approval-settings.mjs'
 import { readChoices, saveChoices } from '../.agents/skills/workflow-initiate/scripts/model-settings.mjs'
@@ -408,6 +409,12 @@ async function run() {
     const store = openStore(join(root, 'mission-state'), dirname(here), true)
     if (operation === 'approvals-save') saveApprovalSettings(store, ticket.repository, JSON.parse(readFileSync(0, 'utf8')), ticket.id)
     return JSON.stringify(approvalChoices(store, ticket.repository, ticket.id), null, 2)
+  }
+  if (operation === 'delivery-show' || operation === 'delivery-save') {
+    projectDirectory(dirname(root), basename(root))
+    const {checkout} = openTicket(root, repository, number)
+    if (operation === 'delivery-save') saveDeliverySettings(checkout, JSON.parse(readFileSync(0, 'utf8')))
+    return JSON.stringify(readDeliverySettings(checkout), null, 2)
   }
   if (operation === 'models-show' || operation === 'models-save') {
     projectDirectory(dirname(root), basename(root))

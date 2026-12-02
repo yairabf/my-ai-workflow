@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
 import { publishCandidate } from './delivery.mjs'
+import { saveDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { advisoryEvidence } from './advisory.mjs'
 
 const workflowPages = (key, entries) => JSON.stringify([{total_count:entries.length,[key]:entries}])
@@ -57,7 +59,13 @@ test('publishes only the reviewed bundle, recovers the same PR and detects a mov
     `#!/usr/bin/env node
 const fs=require('node:fs')
 const args=process.argv.slice(2), path=${JSON.stringify(pr)}, details=${JSON.stringify(details)}
-if(args[1]==='list') console.log(fs.existsSync(path)?'['+fs.readFileSync(path,'utf8')+']':'[]')
+if(args[0]==='api' && args[1]==='--hostname'){
+  if(args.includes('user')) console.log(process.env.EW_TEST_ACCOUNT || 'alice')
+  else if(args.at(-1).includes('/rules/')) console.log('[]')
+  else if(args.at(-1).endsWith('/protection')) console.log('{}')
+  else console.log('{"permissions":{"push":true}}')
+}
+else if(args[1]==='list') console.log(fs.existsSync(path)?'['+fs.readFileSync(path,'utf8')+']':'[]')
 else if(args[1]==='create'){details.body=fs.readFileSync(args[args.indexOf('--body-file')+1],'utf8');fs.writeFileSync(path,JSON.stringify(details),{flag:'wx'});console.log(details.url)}
 else if(args[1]==='edit'){const d=JSON.parse(fs.readFileSync(path));d.body=fs.readFileSync(args[args.indexOf('--body-file')+1],'utf8');fs.writeFileSync(path,JSON.stringify(d))}
 else if(args[1]==='view'){const d=JSON.parse(fs.readFileSync(path)); console.log(args.includes('--jq')?d.headRefOid:JSON.stringify(d))}
@@ -67,7 +75,7 @@ else if(args[0]==='api' && args[1]==='--paginate'){
   console.log(JSON.stringify([{total_count:entries.length,[isRuns?'workflow_runs':'workflows']:entries}]))
 }
 else if(args[0]==='api' && args[1]==='graphql'){
-  const d=JSON.parse(fs.readFileSync(path)); const page=nodes=>({pageInfo:{hasNextPage:false},nodes})
+  const d=JSON.parse(fs.readFileSync(path)); if(d.reviewUnavailable) process.exit(1); const page=nodes=>({pageInfo:{hasNextPage:false},nodes})
   console.log(JSON.stringify({data:{repository:{pullRequest:{headRefOid:d.headRefOid,comments:page(d.comments||[]),reviews:page([]),reviewThreads:page(d.threads||[])}}}}))
 }
 else process.exit(1)
@@ -192,6 +200,63 @@ else process.exit(1)
   const edited = JSON.parse(readFileSync(pr, 'utf8')).body
   assert.ok(edited.includes('Reviewed commit: ' + repaired) && edited.includes('Repaired checks pass.'))
   assert.ok(edited.includes('Operator note.') && !edited.includes('Reviewed commit: ' + sha))
+  git('remote','add','origin','git@github.com:example/demo.git')
+  m.ready.checkout = dir
+  const settings = {remote:'origin',host:'github.com',repository:'example/demo',account:'alice',
+    connection:'cli',base:'main',ci:{mode:'blocking',checks:['verify']},review:'skip'}
+  saveDeliverySettings(dir,settings)
+  const live = JSON.parse(readFileSync(pr,'utf8'))
+  Object.assign(live,{headRefName:'workflow/issue-7',baseRefName:'main',isCrossRepository:false,isDraft:false})
+  live.statusCheckRollup = [{name:'verify',conclusion:'FAILURE'}]
+  writeFileSync(pr,JSON.stringify(live))
+  const blocked = publishCandidate(m,store,bundle)
+  assert.match(blocked.document,/CI:\*\* Failed/)
+  assert.match(blocked.document,/Delivery readiness:\*\* Pending/)
+  assert.match(blocked.document,/Advisory review:\*\* Skipped/)
+  const gate = fileURLToPath(new URL('../.agents/skills/workflow-pr/scripts/check-pr.mjs',import.meta.url))
+  const gateArgs = [gate,'example/demo','1','main','workflow/issue-7',repaired,'pending','verify']
+  const runGate = () => execFileSync(process.execPath,gateArgs,{cwd:dir,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
+  assert.throws(runGate,error=>error.status===1 && error.stdout.trim()==='Diagnose and repair')
+  saveDeliverySettings(dir,{...settings,ci:{mode:'non-blocking',checks:null}})
+  const nonBlocking = publishCandidate(m,store,bundle)
+  assert.match(nonBlocking.document,/CI:\*\* Failed/)
+  assert.match(nonBlocking.document,/Delivery readiness:\*\* Pass/)
+  assert.equal(runGate(),'Pass')
+  saveDeliverySettings(dir,{...settings,ci:{mode:'non-blocking',checks:null},review:'advisory'})
+  live.threads=[{id:'thread',isResolved:false,isOutdated:false,comments:page([{id:'thread-comment',url:url+'#discussion_r1',body:'Consider checking null handling.'}])}]
+  writeFileSync(pr,JSON.stringify(live))
+  const advisoryResult=publishCandidate(m,store,bundle)
+  assert.match(advisoryResult.document,/Consider checking null handling/)
+  assert.match(advisoryResult.document,/Delivery readiness:\*\* Pass/)
+  live.reviewUnavailable=true
+  writeFileSync(pr,JSON.stringify(live))
+  const unavailable=publishCandidate(m,store,bundle)
+  assert.match(unavailable.document,/Review observation: Unavailable/)
+  assert.match(unavailable.document,/Delivery readiness:\*\* Pass/)
+  live.reviewUnavailable=false
+  live.statusCheckRollup=[{name:'verify',conclusion:'SUCCESS'},{name:'OpenCodeReview (advisory)',conclusion:'SUCCESS'}]
+  writeFileSync(pr,JSON.stringify(live))
+  saveDeliverySettings(dir,{...settings,review:'blocking'})
+  const greenWithoutReview=publishCandidate(m,store,bundle)
+  assert.match(greenWithoutReview.document,/Delivery readiness:\*\* Pending/)
+  const greenFingerprint=greenWithoutReview.document.match(/Advisory evidence:\*\* ([a-f0-9]{64})/)[1]
+  const resolution='https://github.com/example/demo/issues/7\n**PR:** '+url+'\n**Head:** '+repaired+'\n**Advisory review:** Resolved\n**Advisory evidence:** '+greenFingerprint+'\n## Evidence\nObserved green job.'
+  assert.throws(()=>publishCandidate(m,store,bundle,resolution),/Advisory check is not ready/)
+  gateArgs[6]='resolved'
+  assert.throws(runGate,error=>error.status===1 && error.stdout.trim()==='Pending')
+  const posted={id:'posted',url:url+'#issuecomment-42',body:'OpenCodeReview completed.'}
+  live.comments=[posted,{id:'completion',author:{login:'github-actions'},body:
+    '<!-- ew-ocr:v1 '+repaired+' 456 1 -->\nOpenCodeReview summary: '+posted.url}]
+  live.workflows=[detachedWorkflow]
+  live.workflowRuns=[detachedRun()]
+  writeFileSync(pr,JSON.stringify(live))
+  const postedReview=publishCandidate(m,store,bundle)
+  const postedFingerprint=postedReview.document.match(/Advisory evidence:\*\* ([a-f0-9]{64})/)[1]
+  const resolvedReview=publishCandidate(m,store,bundle,resolution.replace(greenFingerprint,postedFingerprint))
+  assert.match(resolvedReview.document,/Delivery readiness:\*\* Pass/)
+  assert.equal(runGate(),'Pass')
+  saveDeliverySettings(dir,{...settings,account:'other'})
+  assert.equal(publishCandidate(m,store,bundle).kind,'manual')
 })
 
 test('delivery sessions bind PR, optional regression and confirmed merge to one reviewed head', async t => {
@@ -239,7 +304,7 @@ test('trusted merge gate checks grants, live required CI, moved heads, and host 
   const { mergeReviewedPR } = await import('./merge.mjs')
   const { saveApprovalSettings, readApprovalSettings } = await import('../mission/approval-settings.mjs')
   const { openStore } = await import('../mission/store.mjs')
-  for (const scenario of ['pass','late-grant','revoked','reissued','pending','failed','moved','refused','lost','repair-limit','human','advisory-rerun','new-finding','reopened-thread','incomplete-review','legacy-disposition','detached-rerun','detached-queued','detached-other','skipped-verify','missing-verify','replaced-project']) {
+  for (const scenario of ['pass','late-grant','revoked','reissued','pending','failed','moved','refused','lost','repair-limit','human','advisory-rerun','new-finding','reopened-thread','incomplete-review','legacy-disposition','detached-rerun','detached-queued','detached-other','skipped-verify','missing-verify','replaced-project','configured-skip','configured-nonblocking','configured-protected','configured-blocking-no-summary']) {
     const dir = mkdtempSync(join(tmpdir(), 'ew-merge-' + scenario + '-'))
     t.after(() => rmSync(dir, {recursive:true, force:true}))
     const store = openStore(join(dir,'state'), process.cwd(), true)
@@ -249,7 +314,7 @@ test('trusted merge gate checks grants, live required CI, moved heads, and host 
     const live = {url, headRefOid:sha, headRefName:'workflow/issue-7', baseRefName:'main', isCrossRepository:false,
       headRepositoryOwner:{login:'example'}, headRepository:{name:'demo'}, state:'OPEN', isDraft:false,
       mergeStateStatus:'CLEAN', statusCheckRollup:[{name:'verify',conclusion:'SUCCESS'}]}
-    const baseline = scenario === 'advisory-rerun'
+    const baseline = ['advisory-rerun','configured-blocking-no-summary'].includes(scenario)
       ? [...live.statusCheckRollup,{name:'OpenCodeReview (advisory)',conclusion:'SUCCESS',detailsUrl:'https://example.invalid/run/1'}]
       : live.statusCheckRollup
     const closedThread = {id:'t1',isResolved:true,isOutdated:false,comments:page([{id:'c1',body:'Addressed finding',updatedAt:'2026-01-01'}])}
@@ -262,6 +327,7 @@ test('trusted merge gate checks grants, live required CI, moved heads, and host 
     const fingerprint = advisoryEvidence((...args) => args[1] === 'graphql'
       ? JSON.stringify(reviewEvidence(sha,[],baselineThreads)) : workflowResponse(args,previousRuns),
       repository,url,sha,baseline).fingerprint
+    if (scenario === 'configured-blocking-no-summary') live.statusCheckRollup = baseline
     if (scenario === 'advisory-rerun') live.statusCheckRollup = [...baseline.slice(0,-1),{...baseline.at(-1),detailsUrl:'https://example.invalid/run/2'}]
     if (scenario === 'skipped-verify') live.statusCheckRollup = [{name:'triage-labels',conclusion:'SUCCESS'},{name:'verify',conclusion:'SKIPPED'}]
     const mission = {repository, projectId, file:store.saveArtifact('mission','fixture'), stage:'delivered',
@@ -270,6 +336,31 @@ test('trusted merge gate checks grants, live required CI, moved heads, and host 
         reviews:[{verdict:'Pass',file:store.saveArtifact('review','fixture review')}]}],
       delivery:[{file:store.saveArtifact('delivery','fixture'), pr:url, head:sha, ci:'Passed', advisory:'Resolved',
         verificationChecks:scenario === 'missing-verify' ? undefined : ['verify'], advisoryEvidence:scenario === 'legacy-disposition' ? undefined : fingerprint}]}
+    const configured = scenario.startsWith('configured-')
+    const previousPath = process.env.PATH
+    if (configured) {
+      const checkout = join(dir,'checkout')
+      execFileSync('git',['init','-q',checkout])
+      execFileSync('git',['-C',checkout,'remote','add','origin','git@github.com:example/demo.git'])
+      mkdirSync(join(dir,'bin'))
+      writeFileSync(join(dir,'bin','gh'), `#!/usr/bin/env node
+const args=process.argv.slice(2)
+console.log(args.includes('user')?'alice':args.at(-1).includes('/rules/')?'[]':args.at(-1).endsWith('/protection')?'{}':'{"permissions":{"push":true}}')
+`,{mode:0o700})
+      process.env.PATH=join(dir,'bin')+':'+previousPath
+      t.after(()=>{process.env.PATH=previousPath})
+      saveDeliverySettings(checkout,{remote:'origin',host:'github.com',repository,account:'alice',
+        connection:'cli',base:'main',ci:{mode:['configured-skip','configured-blocking-no-summary'].includes(scenario)?'blocking':'non-blocking',checks:['verify']},review:scenario==='configured-blocking-no-summary'?'blocking':'skip'})
+      mission.ready.checkout=checkout
+      if(scenario!=='configured-blocking-no-summary') {
+        mission.delivery[0].advisory='Skipped'
+        delete mission.delivery[0].advisoryEvidence
+      }
+      if(!['configured-skip','configured-blocking-no-summary'].includes(scenario)) {
+        live.statusCheckRollup=[{name:'verify',conclusion:'FAILURE'}]
+        mission.delivery[0].ci='Failed'
+      }
+    }
     store.save(1, 'fixture', mission)
     if (['revoked','reissued'].includes(scenario)) saveApprovalSettings(store, repository, {plan:false, merge:false},projectId)
     if (['late-grant','reissued'].includes(scenario)) saveApprovalSettings(store, repository, {plan:false, merge:true},projectId)
@@ -301,12 +392,12 @@ test('trusted merge gate checks grants, live required CI, moved heads, and host 
       assert.equal(args[args.indexOf('--match-head-commit')+1],sha)
       assert.ok(!args.includes('--admin') && !args.includes('--auto'))
       calls++
-      if (scenario === 'refused') throw new Error('Protected branch')
+      if (['refused','configured-protected'].includes(scenario)) throw new Error('Protected branch')
       merged()
       if (scenario === 'lost') throw new Error('Lost response')
       return ''
     }
-    if (['pass','lost','human','detached-other'].includes(scenario)) {
+    if (['pass','lost','human','detached-other','configured-skip','configured-nonblocking'].includes(scenario)) {
       const result = mergeReviewedPR(store,saved,gh)
       assert.match(result.authority, scenario === 'human' ? /^Human merge observed$/ : scenario === 'lost' ? /^Merge observed; attribution uncertain/ : /^Advance project grant/)
       const resumed = mergeReviewedPR(store,saved,gh)
@@ -315,7 +406,7 @@ test('trusted merge gate checks grants, live required CI, moved heads, and host 
       assert.equal(calls,scenario === 'human' ? 0 : 1)
     } else {
       assert.throws(() => mergeReviewedPR(store,saved,gh))
-      assert.equal(calls,scenario === 'refused' ? 1 : 0)
+      assert.equal(calls,['refused','configured-protected'].includes(scenario) ? 1 : 0)
       if (scenario === 'refused') {
         assert.throws(() => mergeReviewedPR(store,saved,gh), /Prior merge request/)
         assert.equal(calls,1)
@@ -336,6 +427,7 @@ test('trusted merge gate checks grants, live required CI, moved heads, and host 
         } finally { process.env.PATH = priorPath }
       }
     }
+    if(configured) process.env.PATH=previousPath
   }
 })
 
@@ -356,4 +448,47 @@ test('detached workflow attempt changes invalidate an old disposition even befor
   const complete=advisoryEvidence(gh,repository,pr,head,checks)
   assert.equal(complete.ready,true)
   assert.notEqual(complete.fingerprint,baseline.fingerprint)
+})
+
+test('manual delivery reports reviewed identity without invoking a remote', t => {
+  const checkout = mkdtempSync(join(tmpdir(),'ew-manual-'))
+  t.after(()=>rmSync(checkout,{recursive:true,force:true}))
+  execFileSync('git',['init','-q',checkout])
+  saveDeliverySettings(checkout,{remote:'origin',host:'gitlab.com',repository:'team/demo',
+    account:null,connection:'manual',base:'main',ci:{mode:'non-blocking',checks:null},review:'skip'})
+  const head = 'a'.repeat(40)
+  const mission = {repository:'example/demo',number:7,ready:{checkout,base:'main'},
+    candidates:[{sha:head,evidence:'checks.md',reviews:[{verdict:'Pass',file:'review.md'}]}]}
+  const result = publishCandidate(mission,{},'unused')
+  assert.equal(result.kind,'manual')
+  assert.match(result.document,/gitlab.com\/team\/demo/)
+  assert.ok(result.document.includes(head))
+  assert.doesNotMatch(result.document,/merged/i)
+})
+
+test('blocking review requires a posted summary for the current head and successful run attempt', () => {
+  const repository='example/demo', pr='https://github.com/example/demo/pull/1', head='a'.repeat(40)
+  const summary={id:'summary',url:pr+'#issuecomment-10',body:'Review completed. Check null handling.'}
+  const marker={id:'marker',author:{login:'github-actions'},body:
+    '<!-- ew-ocr:v1 '+head+' 456 1 -->\nOpenCodeReview summary: '+summary.url}
+  let comments=[], runs=[detachedRun()]
+  const gh=(...args)=>args[1]==='graphql' ? JSON.stringify(reviewEvidence(head,comments)) :
+    args.at(-1).includes('/runs?') ? workflowPages('workflow_runs',runs) : workflowPages('workflows',[detachedWorkflow])
+  const inspect=()=>advisoryEvidence(gh,repository,pr,head,[{name:'OpenCodeReview (advisory)',conclusion:'SUCCESS'}])
+  assert.equal(inspect().completedReview,false,'green without posted review')
+  comments=[marker]
+  assert.equal(inspect().completedReview,false,'marker without actual summary')
+  comments=[summary,marker]
+  assert.equal(inspect().completedReview,true)
+  assert.equal(inspect().findings[0].body,summary.body)
+  comments=[summary,{...marker,body:marker.body.replace(head,'b'.repeat(40))}]
+  assert.equal(inspect().completedReview,false,'stale head')
+  comments=[summary,marker]
+  runs=[detachedRun({run_attempt:2})]
+  assert.equal(inspect().completedReview,false,'stale run attempt')
+  runs=[detachedRun({conclusion:'skipped'})]
+  assert.equal(inspect().completedReview,false,'skipped run')
+  runs=[detachedRun()]
+  comments=[summary,{...marker,author:{login:'someone'}}]
+  assert.equal(inspect().completedReview,false,'untrusted marker')
 })

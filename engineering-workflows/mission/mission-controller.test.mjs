@@ -308,6 +308,8 @@ test('planner questions survive restart and resume with the linked operator answ
 test('builder records identical CI evidence after fresh review and deduplicates later refreshes', async t => {
   const { deliver: builderDelivery } = await import('../builder/mission-role.mjs')
   const f = fixture(t)
+  const initialized = spawnSync('git',['init','-q',f.target],{encoding:'utf8'})
+  assert.equal(initialized.status,0,initialized.stderr)
   const pending = filename(f.record('plan', prepare(f), 'approval'), 'Pending plan')
   const approved = filename(f.accept(['approve', pending], 'implementation'), 'Approved plan')
   f.record('candidate', implementation(f, approved, commits[0]), 'review')

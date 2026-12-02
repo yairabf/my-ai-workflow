@@ -292,7 +292,7 @@ the investigation brief identifies `node cli.mjs --help` as the check.
    failing step. "Verify (project CI or setup required)" means the installed
    Verify job is disabled. Look for the repository's own check or report the
    missing verification.
-3. Read the OpenCodeReview summary and unresolved inline findings on the PR.
+3. When OpenCodeReview is enabled, read its summary and unresolved inline findings on the PR. Report advisory findings without blocking; require a current disposition in blocking mode.
    The advisory review runs from the trusted default branch, and its workflow
    run can appear separately from PR checks. Use
    `gh run list --event pull_request_target` to find the target repository’s
@@ -320,7 +320,7 @@ the investigation brief identifies `node cli.mjs --help` as the check.
    Compare the combined set of completed files with the original selection
    and inspect the findings. Give the human the latest SHA, check results,
    findings, and any accepted limitation.
-6. When the required checks pass and the OpenCodeReview findings are resolved,
+6. When the configured blocking checks pass and applicable blocking OpenCodeReview findings are resolved,
    ask the human directly: “Approve merging PR #<number> at `<reviewed SHA>`?”
    Wait for explicit approval. Use the approved head as the merge precondition
    (for example, `gh pr merge --match-head-commit <full-reviewed-SHA>` with the
@@ -374,3 +374,13 @@ explicitly assigned disposable clone, including experiments on an empty
 project. When a material decision is missing, the operator answers the saved
 question before investigation resumes. The separate ticket-planning command
 continues to use read-only sessions.
+
+### Project delivery policy
+
+Use the selected destination and account from Initiate. Confirm any change
+before publication. When automation is unavailable, return the reviewed SHA,
+destination, base, test and review evidence, and remaining operator actions.
+Use the project's confirmed CI and OpenCodeReview policies for both PR and
+Complete; record observed status independently of whether a check is blocking.
+Skipped review does not require a disposition. Preserve host protections and
+exact-head merge approval in every mode.

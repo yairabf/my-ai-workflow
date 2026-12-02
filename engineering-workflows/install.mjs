@@ -22,7 +22,7 @@ const pack = fileURLToPath(new URL('.', import.meta.url))
 export const sourceRoot = dirname(resolve(pack))
 const roles = ['workflow-initiate', 'workflow-investigate', 'workflow-plan', 'workflow-implement', 'workflow-review', 'workflow-pr', 'workflow-complete']
 const roots = ['.agents/skills', '.claude/skills']
-const prerequisites = ['.agents/skills/grill-me', '.agents/skills/grilling']
+const prerequisites = ['grill-me', 'grilling'].map(name => 'engineering-workflows/bundled-prerequisites/' + name)
 
 export const rolePaths = roots.flatMap((root) => roles.map((role) => {
   const target = `${root}/${role}`
@@ -30,6 +30,7 @@ export const rolePaths = roots.flatMap((root) => roles.map((role) => {
 }))
 export const bundledPaths = prerequisites.map((source) => ({
   source,
+  legacySource: '.agents/skills/' + basename(source),
   target: `.engineering-workflows/prerequisites/${basename(source)}`,
 }))
 export const ciPath = {

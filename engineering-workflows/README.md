@@ -139,9 +139,10 @@ In a prepared checkout, follow the [role pre-launch model procedure](.agents/ski
 
 The setup command installs `.github/workflows/engineering-workflows.yml`
 alongside the skills. Commit and push it to the target repository's default
-branch to activate automatic OpenCodeReview on ready PRs from branches in
-that repository. Draft, fork, and Dependabot PRs skip OpenCodeReview.
-Keep the review advisory.
+branch if authorized. Configure OpenCodeReview through Initiate, then set
+`EW_OCR` to `enabled` for automatic review of eligible ready PRs. Draft, fork,
+and Dependabot PRs skip OpenCodeReview. Existing installations with the
+model variable configured remain active unless explicitly disabled.
 
 In the target repository's GitHub Actions settings, add the
 `OCR_LLM_URL` and `OCR_LLM_AUTH_TOKEN` secrets for the approved model
@@ -328,3 +329,14 @@ to resume after a restart or look up a previous ticket.
 
 For a full implementation ticket on the Windows builder, use the
 [mission execution adapter](mission/README.md#run-a-ticket-on-the-builder).
+
+### Configure delivery for a project
+
+Interactive Initiate confirms the delivery host, remote, account and CI policy
+separately from ticket intake. Reopen Initiate to change those choices. Use
+the [delivery settings instructions](.agents/skills/workflow-initiate/references/delivery.md)
+for guided account setup and optional OpenCodeReview. The settings live in the
+original checkout's Git metadata and contain only connection identifiers.
+When an automated operation is unavailable, deliver the reviewed commit using
+the reported manual handoff. A non-blocking CI policy still reports the
+observed check status, and all host merge protections remain in force.

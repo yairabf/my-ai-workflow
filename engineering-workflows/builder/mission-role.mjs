@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { hasMergeAttempt } from './merge.mjs'
 import { planDecision } from '../mission/controller.mjs'
 import { openStore } from '../mission/store.mjs'
-import { publishCandidate } from './delivery.mjs'
+import { publishCandidate, manualDelivery } from './delivery.mjs'
 import { readChoices } from '../.agents/skills/workflow-initiate/scripts/model-settings.mjs'
 import { projectDirectory } from '../builder-project.mjs'
 
@@ -300,11 +300,14 @@ export function deliver(root, key, data, publish = publishCandidate) {
     !['delivery', 'delivered'].includes(mission.stage)
   )
     throw new Error('Mission changed before delivery.')
+  const handoff = manualDelivery(mission)
+  if (handoff) return handoff.document
   if (mission.projectId !== undefined) {
     const project = resolvedApprovalProject(mission)
     if (!project.allowed) throw new Error(project.reason)
   }
   const result = publish(mission, store, join(pack, 'candidate.bundle'), data.disposition)
+  if (result.kind === 'manual') return result.document
   const last = mission.delivery.at(-1)
   if (last && !last.changed && result.kind === 'delivery' && readFileSync(store.artifact(last.file), 'utf8') === result.document)
     return execFileSync(

@@ -38,6 +38,8 @@ jobs:
     name: OpenCodeReview (advisory)
     if: >-
       github.event_name == 'pull_request_target' &&
+      vars.EW_OCR != 'disabled' &&
+      (vars.EW_OCR == 'enabled' || vars.OCR_LLM_MODEL != '') &&
       github.event.pull_request.draft == false &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login != 'dependabot[bot]'
@@ -82,9 +84,19 @@ jobs:
       - name: Record the review summary
         env:
           OCR_SUMMARY_URL: ${{ steps.ocr.outputs.summary_comment_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ -z "$OCR_SUMMARY_URL" ]; then
             echo '::error::OpenCodeReview did not return a posted summary. Inspect the review step.'
             exit 1
           fi
+          case "$OCR_SUMMARY_URL" in
+            "https://github.com/$GITHUB_REPOSITORY/pull/$PR_NUMBER#"*) ;;
+            *) echo '::error::Review summary URL does not identify this PR.'; exit 1 ;;
+          esac
           printf 'OpenCodeReview summary: %s\n' "$OCR_SUMMARY_URL" >> "$GITHUB_STEP_SUMMARY"
+          printf '<!-- ew-ocr:v1 %s %s %s -->\nOpenCodeReview summary: %s' \
+            "$PR_HEAD" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$OCR_SUMMARY_URL" |
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file -

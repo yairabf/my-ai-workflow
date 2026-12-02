@@ -1,3 +1,5 @@
+import { readDeliverySettings, confirmedConnection } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
+import { evaluateCI, ready, requiredCheckEvidence } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -6,19 +8,45 @@ import { join } from 'node:path'
 import { advisoryEvidence, isAdvisory } from './advisory.mjs'
 import { parseVerificationChecks, verificationPassed } from './verification.mjs'
 
+export function manualDelivery(m, policy = m.ready.checkout ? readDeliverySettings(m.ready.checkout) : null) {
+  if (!policy || (policy.connection === 'cli' && policy.repository.toLowerCase() === m.repository &&
+      policy.base === m.ready.base && confirmedConnection(m.ready.checkout,policy))) return null
+  const candidate = m.candidates.at(-1)
+  const review = candidate.reviews.at(-1)
+  if (review.verdict !== 'Pass') throw new Error('Delivery requires a passing review.')
+  return {kind:'manual',document:[
+    'Manual delivery required. Confirm connection and project identity in Initiate.',
+    'Destination: '+policy.host+'/'+policy.repository,
+    'Target branch: '+policy.base,
+    'Reviewed commit: '+candidate.sha,
+    'Review: '+review.file,
+    'Test evidence: '+candidate.evidence,
+    'Publish the reviewed commit, open the PR, inspect required checks and obtain merge approval.'
+  ].join('\n')}
+}
+
 export function publishCandidate(m, store, bundle, disposition) {
   if (disposition) matchesTicket(m, disposition)
   const c = m.candidates.at(-1)
   const review = c.reviews.at(-1)
   if (review.verdict !== 'Pass') throw new Error('Delivery requires a passing review.')
+  const policy = m.ready.checkout ? readDeliverySettings(m.ready.checkout) : null
+  const manual = manualDelivery(m,policy)
+  if (manual) return manual
   const cwd = mkdtempSync(join(tmpdir(), 'ew-deliver-'))
-  const exec = (bin, args) =>
-    execFileSync(bin, args, {
-      cwd,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'inherit'],
-      env: { ...process.env, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' },
-    }).trim()
+  const exec = (bin, args) => {
+    try {
+      return execFileSync(bin, args, {
+        cwd,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_HOST: 'github.com', GIT_TERMINAL_PROMPT: '0' },
+      }).trim()
+    } catch (error) {
+      if (error.status == null && error.code !== 'ENOENT') throw error
+      throw new Error(bin+' delivery command failed. Check account access and repository state before resuming.')
+    }
+  }
   const gh = (...args) => exec('gh', args)
   const git = (...args) => exec('git', args)
   const repo = m.repository
@@ -121,7 +149,7 @@ export function publishCandidate(m, store, bundle, disposition) {
       }
     }
     const checks = pr.statusCheckRollup
-    const results = checks
+    const results = (checks ?? [])
       .filter(check => !isAdvisory(check))
       .map((check) => check.conclusion || check.state || check.status)
       .filter((result) => !['SKIPPED', 'NEUTRAL'].includes(result))
@@ -131,11 +159,22 @@ export function publishCandidate(m, store, bundle, disposition) {
         ? 'Passed'
         : 'Pending'
     let advisory = 'Pending'
-    let verificationChecks = previous?.head === pr.headRefOid ? previous.verificationChecks : undefined
+    let verificationChecks = policy ? policy.ci.checks : previous?.head === pr.headRefOid ? previous.verificationChecks : undefined
     const head = gh('pr', 'view', pr.url, '--json', 'headRefOid', '--jq', '.headRefOid')
     if (head !== pr.headRefOid)
       throw new Error('PR changed during status lookup. Resume to collect current evidence.')
-    const observed = head === c.sha ? advisoryEvidence(gh, repo, pr.url, head, checks) : null
+    let observed = null
+    let advisoryUnavailable = false
+    if (head === c.sha && policy?.review !== 'skip') {
+      try {
+        observed = advisoryEvidence(gh, repo, pr.url, head, checks)
+      } catch (error) {
+        if (policy?.review !== 'advisory') throw error
+        advisoryUnavailable = true
+      }
+    }
+    if (policy?.review === 'blocking' && observed && !observed.completedReview)
+      observed.ready = false
     const fingerprint = observed?.fingerprint
     const evidenceHeading = '\n\n### Operator evidence\n\n'
     let operatorEvidence
@@ -143,15 +182,15 @@ export function publishCandidate(m, store, bundle, disposition) {
       if (field(disposition, 'PR') !== pr.url || field(disposition, 'Head') !== head)
         throw new Error('Advisory disposition must identify the current ticket, PR and head.')
       advisory = field(disposition, 'Advisory review')
-      if (/^\*\*Verification checks:\*\*/m.test(disposition))
+      if (!policy && /^\*\*Verification checks:\*\*/m.test(disposition))
         verificationChecks = parseVerificationChecks(field(disposition, 'Verification checks'))
       const marker = '\n## Evidence\n'
       const offset = disposition.indexOf(marker)
       if (offset >= 0) operatorEvidence = disposition.slice(offset + marker.length).trim()
       if (!['Pending', 'Resolved'].includes(advisory) || !operatorEvidence)
         throw new Error('Missing advisory disposition or evidence.')
-      if (advisory === 'Resolved') {
-        if (!verificationChecks) throw new Error('Record the project verification checks as a JSON array of exact check names.')
+      if (advisory === 'Resolved' && (!policy || policy.review === 'blocking')) {
+        if (!policy && !verificationChecks) throw new Error('Record the project verification checks as a JSON array of exact check names.')
         if (!observed.ready) throw new Error('Advisory check is not ready. Resolve current findings before recording a disposition.')
         if (field(disposition, 'Advisory evidence') !== fingerprint)
           throw new Error('Advisory evidence changed since the disposition. Refresh delivery and inspect current findings.')
@@ -164,17 +203,27 @@ export function publishCandidate(m, store, bundle, disposition) {
         operatorEvidence = offset >= 0 ? prior.slice(offset + evidenceHeading.length).trim() : 'See saved disposition in ' + previous.file
       }
     }
-    if (ci === 'Passed' && verificationChecks && !verificationPassed(checks, verificationChecks)) ci = 'Pending'
+    if (policy) {
+      ci = evaluateCI(checks,verificationChecks)
+      if (policy.review === 'skip') advisory = 'Skipped'
+      else if (policy.review === 'advisory') advisory = 'Advisory'
+    } else if (ci === 'Passed' && verificationChecks && !verificationPassed(checks, verificationChecks)) ci = 'Pending'
     const document = [
       'https://github.com/' + repo + '/issues/' + m.number,
       '**PR:** ' + pr.url,
       '**Head:** ' + head,
       '**CI:** ' + ci,
-      ...(verificationChecks ? ['**Verification checks:** ' + JSON.stringify(verificationChecks)] : []),
+      ...(verificationChecks?.length ? ['**Verification checks:** ' + JSON.stringify(verificationChecks)] : []),
       '**Advisory review:** ' + advisory,
+      ...(policy ? ['**CI policy:** '+policy.ci.mode, '**Delivery readiness:** '+(ready(policy,ci,advisory) ? 'Pass':'Pending')] : []),
       ...(fingerprint ? ['**Advisory evidence:** ' + fingerprint] : []),
       '## Evidence',
-      ...checks.map(
+      ...(policy ? ['CI observation: '+ci,...requiredCheckEvidence(checks,verificationChecks)] : []),
+      ...(policy?.review === 'advisory' ? [
+        'Review observation: '+(advisoryUnavailable ? 'Unavailable' : observed?.completedReview ? 'Completed' : 'Pending'),
+        ...(observed?.findings ?? []).map(finding => JSON.stringify(finding)),
+      ] : []),
+      ...(checks ?? []).map(
         (x) =>
           (x.name ?? x.context) +
           ': ' +
@@ -187,7 +236,7 @@ export function publishCandidate(m, store, bundle, disposition) {
       kind: head !== c.sha && previous ? 'head-changed' : 'delivery',
       document: document + (operatorEvidence
         ? evidenceHeading + operatorEvidence
-        : '\n\nReview advisory findings for this head and record their disposition with the current advisory evidence fingerprint before merging.'),
+        : policy?.review === 'skip' || policy?.review === 'advisory' ? '' : '\n\nReview advisory findings for this head and record their disposition with the current advisory evidence fingerprint before merging.'),
     }
   } finally {
     rmSync(cwd, { recursive: true, force: true })

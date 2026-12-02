@@ -1,3 +1,5 @@
+import { readDeliverySettings, confirmedConnection } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
+import { ready } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { digest } from '../mission/store.mjs'
@@ -8,7 +10,7 @@ import { verificationPassed } from './verification.mjs'
 
 const fields = 'url,state,baseRefName,headRefName,headRefOid,headRepositoryOwner,headRepository,isCrossRepository,isDraft,mergeStateStatus,statusCheckRollup,mergedAt,mergeCommit'
 const host = (...args) => execFileSync('gh', args, {
-  encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: {...process.env, GH_PROMPT_DISABLED: '1'},
+  encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: {...process.env, GH_PROMPT_DISABLED: '1', GH_HOST: 'github.com'},
 }).trim()
 
 function identity(mission, delivery, candidate, live) {
@@ -38,12 +40,12 @@ function confirmed(live) {
 }
 
 const result = check => check.conclusion || check.state || check.status
-function passing(live, required, verificationChecks) {
+function passing(live, required, verificationChecks, configured = false) {
   const checks = live.statusCheckRollup?.filter(c => !isAdvisory(c))
   return live.state === 'OPEN' && !live.isDraft && live.mergeStateStatus === 'CLEAN' &&
     verificationPassed(checks, verificationChecks) &&
     checks.every(c => ['SUCCESS','SKIPPED','NEUTRAL'].includes(result(c))) &&
-    Array.isArray(required) && required.length > 0 && required.every(c => c.bucket === 'pass' && c.state === 'SUCCESS')
+    Array.isArray(required) && (configured || required.length > 0) && required.every(c => c.bucket === 'pass' && c.state === 'SUCCESS')
 }
 
 function attemptPath(store, mission, delivery) {
@@ -61,8 +63,12 @@ export function mergeReviewedPR(store, saved, gh = host) {
   const {mission, revision} = saved
   const delivery = mission.delivery.at(-1)
   const candidate = mission.candidates.at(-1)
+  const policy = mission.ready.checkout ? readDeliverySettings(mission.ready.checkout) : null
+  if (policy && (policy.connection !== 'cli' || policy.repository.toLowerCase() !== mission.repository ||
+      policy.base !== mission.ready.base || !confirmedConnection(mission.ready.checkout,policy)))
+    throw new Error('Manual delivery required. Confirm connection and destination in Initiate.')
   if (mission.stage !== 'delivered' || !delivery || delivery.changed ||
-      delivery.ci !== 'Passed' || delivery.advisory !== 'Resolved' ||
+      !ready(policy,delivery.ci,delivery.advisory) ||
       candidate?.sha !== delivery.head || candidate.reviews.at(-1)?.verdict !== 'Pass')
     throw new Error('Waiting for a passing delivery of the independently reviewed head.')
   const observe = () => JSON.parse(gh('pr', 'view', delivery.pr, '--repo', mission.repository, '--json', fields))
@@ -94,17 +100,25 @@ export function mergeReviewedPR(store, saved, gh = host) {
     if (!decision.allowed) throw new Error(decision.reason + ' Waiting for confirmed human merge.')
     if (mission.failedRepairs >= 2) throw new Error('Automatic repair budget exhausted. Human merge decision required.')
     if (readAttempt()) throw new Error('Prior merge request is not confirmed. Inspect the live PR before proceeding manually.')
-    const required = JSON.parse(gh('pr', 'checks', delivery.pr, '--repo', mission.repository, '--required', '--json', 'name,state,bucket'))
+    const required = policy?.ci.mode === 'non-blocking' ? null : JSON.parse(gh('pr', 'checks', delivery.pr, '--repo', mission.repository, '--required', '--json', 'name,state,bucket'))
     live = observe()
     requireIdentity(mission, delivery, candidate, live)
-    if (!delivery.verificationChecks?.length) throw new Error('Project verification check names are missing. Record the expected verification jobs before advance merge.')
-    if (!passing(live, required, delivery.verificationChecks)) throw new Error('Live required checks, review or branch protections are not ready for merge.')
-    if (!delivery.advisoryEvidence) throw new Error('Advisory disposition has no live evidence fingerprint. Refresh delivery and record a current disposition.')
-    const advisory = advisoryEvidence(gh, mission.repository, delivery.pr, candidate.sha, live.statusCheckRollup)
-    if (!advisory.ready || advisory.fingerprint !== delivery.advisoryEvidence)
-      throw new Error('Advisory evidence changed. Refresh delivery and record a current disposition.')
+    if (!policy && !delivery.verificationChecks?.length) throw new Error('Project verification check names are missing. Record the expected verification jobs before advance merge.')
+    const checksReady = policy?.ci.mode === 'non-blocking'
+      ? live.state === 'OPEN' && !live.isDraft
+      : passing(live, required, policy ? policy.ci.checks : delivery.verificationChecks, Boolean(policy))
+    if (!checksReady) throw new Error('Live required checks, review or branch protections are not ready for merge.')
+    if (!policy || policy.review === 'blocking') {
+      if (!delivery.advisoryEvidence) throw new Error('Advisory disposition has no live evidence fingerprint. Refresh delivery and record a current disposition.')
+      const advisory = advisoryEvidence(gh, mission.repository, delivery.pr, candidate.sha, live.statusCheckRollup)
+      if (!advisory.ready || advisory.fingerprint !== delivery.advisoryEvidence ||
+          (policy && !advisory.completedReview))
+        throw new Error('Advisory evidence changed. Refresh delivery and record a current disposition.')
+    }
     const project = resolvedApprovalProject(mission, gh)
     if (!project.allowed) throw new Error(project.reason)
+    if (policy && (JSON.stringify(readDeliverySettings(mission.ready.checkout)) !== JSON.stringify(policy) || !confirmedConnection(mission.ready.checkout,policy)))
+      throw new Error('Delivery settings changed. Refresh before merging.')
     if (store.revisions()[0] !== revision) throw new Error('Mission revision changed before merge. Resume first.')
     const authority = 'Advance project grant ' + decision.grant
     writeFileSync(path, JSON.stringify({authority, revision, mission: mission.file, repository: mission.repository,

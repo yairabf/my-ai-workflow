@@ -80,3 +80,13 @@ test('source observations reject untracked and ignored inputs but permit externa
   }
   assert.doesNotThrow(assess)
 })
+
+test('silent success requires exact empty trusted output and successful execution', () => {
+  const silent = {...evidence, results:[{...result, observed:''}]}
+  const observed = {...receipt, commands:[{...receipt.commands[0], output:''}]}
+  assert.doesNotThrow(() => validateRegressionEvidence(recipe,head,'Pass',silent,observed))
+  for (const [change, mismatch] of [[{output:'ready'}, 'output excerpt'], [{exit:1}, 'exit status'], [{command:'other'}, 'command mismatch'], [{sessionId:'other'}, 'execution identity']]) {
+    assert.throws(() => validateRegressionEvidence(recipe,head,'Pass',silent,{...observed,commands:[{...observed.commands[0],...change}]}), new RegExp('requirement "smoke":.*'+mismatch))
+  }
+  assert.throws(() => validateRegressionEvidence(recipe,head,'Pass',silent), /receipt identity/)
+})

@@ -1,7 +1,8 @@
 import { fileURLToPath } from 'node:url'
-import { readFileSync, realpathSync } from 'node:fs'
+import { readFileSync, realpathSync, lstatSync } from 'node:fs'
 import { changeMission, findMission, identity } from './controller.mjs'
 import { InputError, normalizeMarkdown, openStore } from './store.mjs'
+import { join } from 'node:path'
 import { nextAction } from './status.mjs'
 
 const pack = realpathSync(fileURLToPath(new URL('../../', import.meta.url)))
@@ -25,7 +26,7 @@ export const tools = [
   },
 ]
 
-export function callTool(state, tool, args) {
+export function callTool(state, tool, args, scope = null) {
   const submit = tool.name === 'submit_mission'
   if (!args || typeof args !== 'object' || Array.isArray(args) ||
       Object.keys(args).some(key => !Object.hasOwn(tool.inputSchema.properties, key)))
@@ -36,6 +37,8 @@ export function callTool(state, tool, args) {
       throw new InputError('Supply repository and a positive integer issue together.', 'invalid_input')
     key = identity(args.repository, args.issue)
   }
+  if (scope && (submit || (key && key.repository !== scope)))
+    throw new InputError('Request is outside the configured repository scope.', 'invalid_input')
   if (submit) {
     const text = normalizeMarkdown(args.markdown)
     const store = openStore(state, pack, true)
@@ -45,10 +48,22 @@ export function callTool(state, tool, args) {
   }
   const store = openStore(state, pack, false)
   const { saved: { mission, revision }, current } = findMission(store, key)
+  if (scope && mission.repository !== scope)
+    throw new InputError('Request is outside the configured repository scope.', 'invalid_input')
+  const failure = join(store.root, 'failure-' + revision + '.md')
+  const plan = mission.plans.at(-1)
+  const candidate = mission.candidates.at(-1)
+  const delivery = mission.delivery.at(-1)
   return {
     repository: mission.repository, issue: mission.number, revision, stage: mission.stage,
     nextAction: nextAction(mission, current),
     pendingPlan: mission.stage === 'approval' ? readFileSync(store.artifact(mission.plans.at(-1).file), 'utf8') : null,
-    prUrl: mission.delivery.at(-1)?.pr ?? null,
+    prUrl: delivery?.pr ?? null,
+    planFile: plan?.file ?? null,
+    approvedPlan: plan?.approved ?? null,
+    candidateHead: candidate?.sha ?? null,
+    reviewFile: candidate?.reviews.at(-1)?.file ?? null,
+    deliveryFile: delivery?.file ?? null,
+    lastFailure: lstatSync(failure, {throwIfNoEntry: false})?.isFile() ? readFileSync(failure, 'utf8') : null,
   }
 }

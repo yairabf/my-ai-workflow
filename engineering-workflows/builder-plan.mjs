@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process'
-import { posix, resolve } from 'node:path'
+import { posix, resolve, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { operatorFile } from './mission/store.mjs'
 import { dispatchDeliveryRole } from './builder/delivery-role.mjs'
@@ -10,6 +10,14 @@ import { ticketIdentity } from './builder-project.mjs'
 const writer = process.env.EW_BUILDER_WRITER || 'openhands-canvas'
 const reader = process.env.EW_BUILDER_READER || 'ew-pilot-reader'
 const pack = fileURLToPath(new URL('./', import.meta.url))
+function packRevision() {
+  if (process.env.EW_PACK_REVISION) return process.env.EW_PACK_REVISION
+  try {
+    const git = (...args) => execFileSync('git',['-C',pack,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim()
+    if (git('rev-parse','--show-toplevel') === dirname(resolve(pack))) return git('rev-parse','HEAD')
+  } catch { /* Installed packages can use the operator-supplied release pin. */ }
+}
+
 const usage = `Usage: node engineering-workflows/builder-plan.mjs COMMAND OWNER/REPO ISSUE [OPERANDS]
   plan | get | run | regression | complete | status
   models-show | models-save CHOICES.json
@@ -60,8 +68,11 @@ function sharedRoot() {
       'Configure one matching writable/reader read-only project bind at the same container path.',
     )
   const mount = matches[0]
-  const root = posix.join(mount.Destination, 'ew-remote')
-  const source = posix.join(hostPath(mount.Source), 'ew-remote')
+  const namespace = process.env.EW_BUILDER_NAMESPACE ?? 'ew-remote'
+  if (!/^ew-[a-z0-9-]+$/.test(namespace)) throw new Error('Invalid registered workspace namespace.')
+  const root = posix.join(mount.Destination, namespace)
+  if (process.env.EW_SERVICE_STATE && posix.join(root,'mission-state') !== process.env.EW_SERVICE_STATE) throw new Error('Runner mount differs from registered state.')
+  const source = posix.join(hostPath(mount.Source), namespace)
   const overlaps = (a, b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/')
   if (
     review.some(
@@ -85,6 +96,7 @@ async function main(args) {
   if ((!operator && !modelSettings && !['get', 'plan', 'run', 'regression', 'complete'].includes(op)) || extra.length !== count) throw new Error(usage)
   ticketIdentity(repo, number)
   const {root, source} = sharedRoot()
+  const revisionPin = packRevision()
   const stages = new Map()
   function staging(container) {
     if (!stages.has(container)) {
@@ -101,6 +113,7 @@ async function main(args) {
       [
         'exec',
         '-i',
+        ...(revisionPin ? ['-e','EW_PACK_REVISION='+revisionPin] : []),
         container,
         'node',
         stages.get(container) + '/builder/stage.mjs',

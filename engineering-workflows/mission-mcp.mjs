@@ -1,17 +1,46 @@
 import { createInterface } from 'node:readline'
 import { once } from 'node:events'
 import { InputError } from './mission/store.mjs'
-import { callTool, tools } from './mission/tools.mjs'
+import { identity } from './mission/controller.mjs'
+import { callTool, tools as localTools } from './mission/tools.mjs'
 
-const [flag, state, ...extra] = process.argv.slice(2)
-if (flag !== '--state' || !state || extra.length) {
-  console.error('Usage: node engineering-workflows/mission-mcp.mjs --state DIR')
+import {configuration,serviceCall,serviceTools} from './mission/service.mjs'
+const [flag, input, ...extra] = process.argv.slice(2)
+const service = flag === '--service' ? configuration(input) : null
+const state = service?.state ?? input
+if ((!service && flag !== '--state') || !state || (service && extra.length) || (extra.length && (extra.length !== 2 || extra[0] !== '--status-repository'))) {
+  console.error('Usage: node engineering-workflows/mission-mcp.mjs --state DIR [--status-repository OWNER/REPO]')
   process.exit(1)
 }
+
+const scope = extra.length ? identity(extra[1], 1).repository : null
+const tools = service ? serviceTools : scope ? localTools.filter(tool => tool.name === 'mission_status') : localTools
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const error = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } })
 let phase = 'new'
+const resource = {uri:'ew://mission/status',name:'Current project mission',mimeType:'application/json'}
+let subscribed = false
+let observed = null
+function readStatus() {
+  try { return serviceCall(service, localTools[1], {}) }
+  catch(error) {
+    if(error.code === 'missing_mission') return {stage:'idle'}
+    throw error
+  }
+}
+const timer = service && setInterval(() => {
+  if (!subscribed || phase !== 'ready' || process.stdout.writableNeedDrain) return
+  try {
+    const status=readStatus()
+    const revision=JSON.stringify([status.revision,status.pendingNotification])
+    if (observed !== revision) {
+      process.stdout.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/resources/updated',params:{uri:resource.uri}})+'\n')
+      observed=revision
+    }
+  } catch(error) { console.error('Status notification unavailable:',error.message) }
+}, 2000)
+timer?.unref?.()
 
 function dispatch(line) {
   let message
@@ -35,9 +64,21 @@ function dispatch(line) {
         typeof params.clientInfo?.name !== 'string' || typeof params.clientInfo?.version !== 'string')
       return error(id, -32602, 'Invalid initialization parameters.')
     phase = 'initializing'
-    result = { protocolVersion: '2025-06-18', capabilities: { tools: {} },
+    result = { protocolVersion: '2025-06-18', capabilities: service ? { tools: {}, resources:{subscribe:true} } : { tools: {} },
       serverInfo: { name: 'engineering-workflows-missions', version: '1' } }
   } else if (phase !== 'ready') return error(id, -32600, 'Initialize the session first.')
+  else if (service && method === 'resources/list') result = {resources:[resource]}
+  else if (service && ['resources/read','resources/subscribe','resources/unsubscribe'].includes(method)) {
+    if (params?.uri !== resource.uri) return error(id,-32602,'Unknown project resource.')
+    if (method === 'resources/read') {
+      try { result={contents:[{uri:resource.uri,mimeType:resource.mimeType,text:JSON.stringify(readStatus())}]} }
+      catch { return error(id,-32603,'Cannot read project status.') }
+    } else {
+      subscribed=method==='resources/subscribe'
+      observed=null
+      result={}
+    }
+  }
   else if (method === 'tools/list') {
     if (params?.cursor !== undefined && typeof params.cursor !== 'string')
       return error(id, -32602, 'Expected a string cursor.')
@@ -48,7 +89,7 @@ function dispatch(line) {
     const tool = tools.find(entry => entry.name === params?.name)
     if (!tool) return error(id, -32602, 'Unknown tool.')
     let value
-    try { value = callTool(state, tool, params.arguments === undefined ? {} : params.arguments) }
+    try { value = service ? serviceCall(service,tool,params.arguments ?? {}) : callTool(state, tool, params.arguments === undefined ? {} : params.arguments, scope) }
     catch (cause) {
       const known = cause instanceof InputError && cause.code
       value = { code: known ? cause.code : 'internal_failure',

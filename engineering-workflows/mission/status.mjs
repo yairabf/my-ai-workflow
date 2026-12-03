@@ -50,7 +50,7 @@ function displayDelivery(mission, show, candidate) {
   if (result?.head === candidate.sha && !result.changed) {
     console.log('PR: ' + result.pr)
     console.log('CI: ' + result.ci + ' · Advisory review: ' + result.advisory)
-    console.log('Verification checks: ' + (result.verificationChecks ? JSON.stringify(result.verificationChecks) : 'not recorded; identify the expected project verification jobs before advance merge'))
+    console.log('Verification checks: ' + (result.verificationChecks ? JSON.stringify(result.verificationChecks) : 'not recorded; consult the configured CI policy'))
     if (result.advisoryEvidence) console.log('Advisory evidence: ' + result.advisoryEvidence)
     show('Delivery evidence', result.file)
   }
@@ -127,8 +127,9 @@ export function nextAction(mission, current) {
   if (stage === 'delivered' && !currentRegression(mission)) return next.regression
   if (stage === 'delivery' && mission.delivery.at(-1)?.head === candidate.sha && !mission.delivery.at(-1).changed) {
     const { ci, advisory } = mission.delivery.at(-1)
-    if (ci === 'Failed') action = 'Investigate the failed CI checks. Submit any new PR head as a candidate for review.'
-    else if (ci === 'Pending') action = 'Wait for the required CI checks and record their results.'
+    const blocking = mission.delivery.at(-1).ciPolicy !== 'non-blocking'
+    if (blocking && ci === 'Failed') action = 'Investigate the failed CI checks. Submit any new PR head as a candidate for review.'
+    else if (blocking && ['Pending', 'Unavailable'].includes(ci)) action = 'Wait for the required CI checks and record their results.'
     else if (advisory === 'Pending') action = 'Review the advisory findings and record their disposition.'
   }
   return action

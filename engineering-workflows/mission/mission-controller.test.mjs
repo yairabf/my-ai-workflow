@@ -234,7 +234,7 @@ test('requires approval of the current revision and fresh review when the PR hea
   f.record('candidate', implementation(f, approved, commits[0]), 'review')
   f.record('head-changed', deliver(commits[1], 'Pending', 'Pending'), 'delivery-head-changed')
   f.record('candidate', implementation(f, approved, commits[1]), 'review')
-  const blocked = f.record('review', review(approved, commits[1], 'Blocked — need verification'), 'review-blocked')
+  const blocked = f.record('review', review(approved, commits[1], '**Blocked** — need verification'), 'review-blocked')
   assert.match(blocked, /Unsuccessful repairs: 0/)
   f.record('head-changed', deliver(commits[0], 'Pending', 'Pending'), 'delivery-head-changed')
   f.reject('review', review(approved, commits[1], 'Pass — superseded head'), /during delivery-head-changed/)
@@ -258,7 +258,7 @@ test('preserves blocked reviews and counts only completed unsuccessful repairs',
   const pending = filename(f.record('plan', prepare(f), 'approval'), 'Pending plan')
   const approved = filename(f.accept(['approve', pending], 'implementation'), 'Approved plan')
   f.record('candidate', implementation(f, approved, commits[0]), 'review')
-  let output = f.record('review', review(approved, commits[0], 'Changes requested — add an example'), 'repair')
+  let output = f.record('review', review(approved, commits[0], '**Changes requested** — add the confirmed missing example; coverage evidence is also missing'), 'repair')
   assert.match(output, /Unsuccessful repairs: 0/)
   for (const round of [1, 2]) {
     const requested = filename(output, 'Outstanding findings')

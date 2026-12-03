@@ -167,7 +167,7 @@ function review(mission, text, store) {
     references(details, candidate.file, 'repair handoff')
     references(details, candidate.requestedBy.file, 'review requesting changes')
   }
-  const verdictLine = field(text, 'Verdict')
+  const verdictLine = field(text, 'Verdict').replace(/^\*\*(Pass|Changes requested|Blocked)\*\*(?=\s+[—-]\s+)/, '$1')
   const match = /^(Pass|Changes requested|Blocked)\s+[—-]\s+(\S.*)$/.exec(verdictLine)
   requireInput(match, 'Expected a review verdict of Pass, Changes requested, or Blocked followed by the reason.')
   const [, verdict] = match
@@ -226,7 +226,7 @@ function delivery(mission, text, store, observedChange = false) {
       'Delivery evidence refers to a superseded candidate SHA. Use record head-changed if you verified the actual PR head changed.')
   }
   const file = store.saveArtifact('delivery', text)
-  mission.delivery.push({ file, pr, head, ci, verificationChecks, advisory, advisoryEvidence, changed })
+  mission.delivery.push({ file, pr, head, ci, ciPolicy: policy?.ci.mode, verificationChecks, advisory, advisoryEvidence, changed })
   if (changed) mission.stage = 'delivery-head-changed'
   else if (mission.stage !== 'regression-blocked') mission.stage = deliveryReady(policy,ci,advisory) ? (currentRegression(mission) ? 'delivered' : 'regression') : 'delivery'
 }

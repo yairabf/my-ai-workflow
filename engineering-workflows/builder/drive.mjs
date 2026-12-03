@@ -34,7 +34,7 @@ function startWorkspace(docker, image, root, source, p) {
     '--cap-drop=ALL',
     '--security-opt=no-new-privileges',
     '--tmpfs',
-    '/tmp:mode=1777',
+    '/tmp:mode=1777,exec',
     '-e',
     'HOME=/tmp',
     ...identity,
@@ -53,6 +53,24 @@ function startWorkspace(docker, image, root, source, p) {
     image,
     '900',
   ])
+}
+
+// Use a builder-owned fixture, not a candidate command or its exit code.
+export const scratchProbe = `set -eu
+scratch=$(mktemp -d "$1/ew-probe.XXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+printf '#!/bin/sh\\nexit 0\\n' > "$scratch/check"
+chmod 700 "$scratch/check"
+"$scratch/check"
+`
+
+function verifyExecutableScratch(docker, box) {
+  try {
+    docker(['exec', box, 'sh', '-c', scratchProbe, 'scratch-probe', '/tmp'])
+  } catch (error) {
+    const detail = typeof error.status === 'number' ? 'exit ' + error.status : 'execution unavailable'
+    throw new Error('Verification environment unavailable: executable /tmp fixture probe failed (' + detail + '). Candidate checks not run.')
+  }
 }
 
 function copyBundle(docker, box, writer, writerStaging) {
@@ -81,10 +99,12 @@ export function checkoutReview(git, workspace, bundle, sha) {
 }
 
 function verifyStartingPoint(p, git) {
-  if (['review', 'repair', 'regression'].includes(p.stage) && git('rev-parse', 'HEAD') !== p.candidate)
+  if (['review', 'repair', 'regression'].includes(p.stage) && !p.partial && git('rev-parse', 'HEAD') !== p.candidate)
     throw new Error('Workspace HEAD differs from the recorded candidate. Reconcile it before resuming.')
   if (['implementation', 'repair'].includes(p.stage)) {
-    const expected = p.stage === 'repair' ? p.candidate : p.base
+    const start = p.stage === 'repair' ? p.candidate : p.base
+    const expected = p.partial ?? start
+    if (p.partial && start !== 'unborn') git('merge-base','--is-ancestor',start,p.partial)
     if (
       git('branch', '--show-current') !== p.branch ||
       git('status', '--porcelain') ||
@@ -182,6 +202,7 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
       }
       if (!document) {
         verifyStartingPoint(p, git)
+        verifyExecutableScratch(docker, box)
         const sessionId = randomUUID()
         let execution
         if (p.kind === 'regression') {
@@ -204,6 +225,8 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
         }
         stage(writer, 'capture', { revision: p.revision, document, sessionId, modelEvidence: handoff.modelEvidence, execution })
       }
+      if (['candidate','repair'].includes(p.kind) && /^\*\*Partial commit:\*\* /m.test(document))
+        throw new Error('Incomplete implementation checkpoint. Resume the same issue for a fresh session.')
       const kind = validatedKind(p, git, document, p.url)
       console.error(stage(writer, 'result', { kind, revision: p.revision, document }))
     } catch (error) {

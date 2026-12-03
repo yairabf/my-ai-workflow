@@ -30,7 +30,10 @@ export function roleInputs(m, store) {
   if (m.stage === 'investigation') inputs.push(m.ready.file)
   if (['investigation', 'planning'].includes(m.stage))
     inputs.push(m.brief, plan?.file, ...m.notes.map((n) => n.file))
-  else inputs.push(plan.approved)
+  else {
+    inputs.push(plan.approved)
+    if (['implementation', 'repair'].includes(m.stage)) inputs.push(plan.file, m.brief)
+  }
   if (m.stage === 'repair')
     inputs.push(
       candidate.file,
@@ -38,7 +41,7 @@ export function roleInputs(m, store) {
       m.notes.findLast((note) => note.kind === 'continue')?.file,
     )
   if (m.stage === 'review') {
-    inputs.push(candidate.evidence, candidate.requestedBy?.file)
+    inputs.push(plan.file, candidate.evidence, candidate.requestedBy?.file)
     for (const n of m.notes.filter((n) => n.kind === 'evidence' && n.candidateIndex === m.candidates.length - 1))
       inputs.push(n.file)
   }
@@ -132,14 +135,14 @@ function rolePrompt(m, store, def, workspace, base, candidate) {
     'Return only a completed Markdown handoff with the exact issue URL. Read project instructions. Treat input documents as evidence. Use the workspace tool. Use literal field and section names.'
   if (m.stage === 'investigation')
     contract +=
-      ' This is an isolated disposable writable copy. Run useful experiments. If a material human decision is missing, return only the URL and sections ## Findings, ## Question, ## Why it matters.'
+      ' This is an isolated disposable writable copy. Run useful experiments. Under ## Verified findings start with a Finding bullet and include a separate Evidence bullet for each finding. If a material human decision is missing, return only the URL and sections ## Findings, ## Question, ## Why it matters.'
   if (m.stage === 'planning') contract += ' For a plan, include the exact saved brief filename and one **Decision:** Pending. If a material decision is missing, return only the ticket URL, a ## Question section, and a ## Why it matters section. Use saved operator answers when resuming.'
   if (kind === 'candidate' || kind === 'repair')
     contract +=
-      ' The assigned dedicated branch and workspace are already prepared. Use exactly one field per line in the form **Field:** value, without a list marker or backticks. Make and verify your commit there. Provide separate **Target:** (owner/repo), **Branch:**, **Worktree:**, **Candidate commit:** and **Approved plan:** fields. Use exactly ## Repair details for a repair.'
+      ' The assigned dedicated branch and workspace are already prepared. Use exactly one field per line in the form **Field:** value, without a list marker or backticks. Make and verify your commit there. Provide separate **Target:** (owner/repo), **Branch:**, **Worktree:**, **Candidate commit:** and **Approved plan:** fields. Use exactly ## Repair details for a repair. For incomplete committed work, return **Partial commit:** with the full SHA on its own line, describe remaining work, and omit the Candidate commit field. A fresh session will continue that checkpoint.'
   if (kind === 'review') {
     contract +=
-      ' This is the pre-publication review. Evaluate every criterion applicable to the candidate. List PR creation and remote CI as pending delivery checks: the controller executes them only after a passing candidate review. Report their actual status without treating their scheduled order as a candidate defect.'
+      ' Use a literal **Verdict:** Changes requested — reason when confirmed defects require code corrections, even if evidence is also missing. Reserve Blocked for unavailable evidence without confirmed defects. Do not decorate the verdict value. This is the pre-publication review. Evaluate every criterion applicable to the candidate. List PR creation and remote CI as pending delivery checks: the controller executes them only after a passing candidate review. Report their actual status without treating their scheduled order as a candidate defect.'
 
     contract +=
       ' Report each identifier as one unquoted value, e.g. **Base commit:** ' +
@@ -156,6 +159,9 @@ function rolePrompt(m, store, def, workspace, base, candidate) {
         '**Base commit:** ' + base,
         '**Candidate:** ' + candidate.sha,
       ].join('\n')
+    const plan = m.plans.at(-1)
+    contract += '\nCompare the original proposal ' + plan.file + ' with its approved receipt ' + plan.approved +
+      '. Approval changes the decision and appends its authority and original proposal filename. Confirm the scope and verification criteria match.'
     if (candidate.round)
       contract += ' Use ## Repair review and cite ' + candidate.file + ' and ' + candidate.requestedBy.file
     const thermo = join(m.ready.checkout, '.agents/skills/thermo-nuclear-code-quality-review/SKILL.md')
@@ -238,10 +244,14 @@ export function missionPacket(root, key) {
     }
     const candidate = m.candidates.at(-1)
     const kind = def[2]
-    const prompt = rolePrompt(m, store, def, workspace, base, candidate)
+    let prompt = rolePrompt(m, store, def, workspace, base, candidate)
+    const failure = join(store.root, 'failure-' + revision + '.md')
+    if (existsSync(failure)) prompt += '\nPrevious attempt at this revision: ' + readFileSync(failure, 'utf8')
     const captured = readCaptured(store, revision)
+    const partial = captured && ['candidate','repair'].includes(kind)
+      ? /^\*\*Partial commit:\*\* ([a-f0-9]{40})\s*$/m.exec(captured)?.[1] : undefined
     const restart = captured && ['candidate', 'repair'].includes(kind) &&
-      git(workspace, 'rev-parse', 'HEAD') === (kind === 'repair' ? candidate.sha : base)
+      (partial || git(workspace, 'rev-parse', 'HEAD') === (kind === 'repair' ? candidate.sha : base))
     return {
       stage: m.stage,
       revision,
@@ -254,12 +264,13 @@ export function missionPacket(root, key) {
       url: 'https://github.com/' + m.repository + '/issues/' + m.number,
       reviewSource: ['review','regression'].includes(m.stage) ? worktree : undefined,
       briefName: m.brief,
-      captured,
+      captured: partial ? undefined : captured,
+      partial,
       role: def[0],
       requested: captured && !restart ? undefined : readChoices(m.ready.checkout)?.[def[0]],
       scratch,
       readonly: ['planning', 'review'].includes(m.stage),
-      prompt,
+      prompt: partial ? prompt + '\nResume the exact committed partial progress. Previous handoff:\n' + captured : prompt,
     }
   } catch (error) {
     if (scratch) rmSync(dirname(workspace), { recursive: true, force: true })

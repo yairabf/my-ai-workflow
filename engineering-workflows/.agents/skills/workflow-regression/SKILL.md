@@ -18,7 +18,7 @@ Use exactly one outcome: **Pass** only for complete passing coverage and success
 
 For builder execution, use the measured source SHA as artifact identity and the
 measured environment string exactly as supplied. Execute each recipe command
-verbatim and cite literal output excerpts. The builder retains command results
+verbatim and cite one literal output line per command. For a genuinely silent successful local command, use an empty `observed` string; the trusted receipt must contain empty output and exit zero. The builder retains command results
 and independently removes its container and disposable checkout before accepting
 the handoff. Do not delete or attest to removal of builder-owned resources.
 `cleanup` describes only additional resources you created. If none require

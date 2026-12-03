@@ -11,6 +11,18 @@ export function currentRegression(mission) {
   } catch { return false }
 }
 
+export function parseRegressionEvidence(document) {
+  const sections = document.split(/^## Evidence[ \t]*\r?$/m)
+  if (sections.length !== 2) throw new Error('Regression handoff requires exactly one Evidence heading.')
+  try {
+    const evidence = JSON.parse(sections[1].trim())
+    if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) throw new Error()
+    return evidence
+  } catch {
+    throw new Error('Regression Evidence must be one raw JSON object, without prose or code fences.')
+  }
+}
+
 const nonempty = value => typeof value === 'string' && Boolean(value.trim())
 
 export function validateRegressionEvidence(recipe, head, outcome, evidence, receipt) {

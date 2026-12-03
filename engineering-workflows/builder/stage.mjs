@@ -1,3 +1,4 @@
+import { parseRegressionEvidence } from '../mission/regression.mjs'
 import { observeCI } from './regression-ci.mjs'
 import { readRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import { readDeliverySettings, saveDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
@@ -240,8 +241,10 @@ function capture(saved, revision, document, sessionId, modelEvidence, execution)
   const store = openStore(join(root, 'mission-state'), dirname(here), false)
   const file = store.saveArtifact('stage-output', document)
   if (sessionId) {
-    if (['regression','delivered'].includes(saved.mission.stage) && execution) {
-      const evidence = JSON.parse(document.split(/^## Evidence\s*$/m)[1].trim())
+    if (['regression','delivered'].includes(saved.mission.stage)) {
+      if (execution?.cleaned !== true || execution.sessionId !== sessionId)
+        throw new Error('Regression requires completed builder-owned cleanup before capture.')
+      const evidence = parseRegressionEvidence(document)
       execution.ci = observeCI(repository, saved.mission.candidates.at(-1).sha, readRecipe(saved.mission.ready.checkout).recipe, evidence)
     }
     const receipt = {sessionId, repository, number: key.number, revision, stage: saved.mission.stage, file, modelEvidence, execution}

@@ -1,4 +1,4 @@
-import { validateRegressionEvidence, currentRegression } from './regression.mjs'
+import { validateRegressionEvidence, currentRegression, parseRegressionEvidence } from './regression.mjs'
 import { readRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import { readDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { ready as deliveryReady } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
@@ -247,8 +247,8 @@ function regression(mission, text, store) {
     receipt.stage === mission.stage && receipt.revision === store.revisions()[0] &&
     receipt.modelEvidence?.selected?.model && receipt.modelEvidence?.selected?.provider &&
     readFileSync(store.artifact(receipt.file), 'utf8').trim() === text.trim(), 'Regression requires the current trusted launch receipt.')
-  const evidence = JSON.parse(populatedSection(text, 'Evidence'))
-  requireInput(outcome === 'Blocked' || receipt.execution?.sessionId === session, 'Regression execution must match the dispatched session.')
+  const evidence = parseRegressionEvidence(text)
+  requireInput(receipt.execution?.cleaned === true && receipt.execution.sessionId === session, 'Regression execution must match the dispatched session.')
   validateRegressionEvidence(recipe, candidate.sha, outcome, evidence, receipt.execution)
   const file = store.saveArtifact('regression', text)
   ;(candidate.regression ??= []).push({file, outcome, session, validated: true, corroborated: true, executionVersion: 3, recipe: revision, head: candidate.sha, pr: delivery.pr})

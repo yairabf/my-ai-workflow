@@ -14,12 +14,17 @@ Equivalent CI or preview evidence may cover a requirement only when it establish
 
 Return a handoff identifying the mission, PR, full candidate SHA, recipe revision, role session and launcher identity, environment, artifact, commands and results, scenario coverage, any reused CI evidence and equivalence assessment, and cleanup actions and results. Do not include credentials.
 
-Use exactly one outcome: **Pass** only for complete passing coverage and successful cleanup; **Product failure** only for a reproducible product defect, with reproduction evidence; or **Blocked** for unavailable, incomplete or inconclusive verification, including failed cleanup. Regression is not independent Review or merge authorization. Never implement fixes in this role. A changed head or recipe requires a fresh assessment.
+Use exactly one outcome: **Pass** only for complete passing coverage and successful role-owned cleanup; **Product failure** only for a reproducible product defect, with reproduction evidence; or **Blocked** for unavailable, incomplete or inconclusive verification, including failed cleanup. Regression is not independent Review or merge authorization. Never implement fixes in this role. A changed head or recipe requires a fresh assessment.
 
 For builder execution, use the measured source SHA as artifact identity and the
 measured environment string exactly as supplied. Execute each recipe command
 verbatim and cite literal output excerpts. The builder retains command results
-and removes the disposable workspace before accepting the handoff. Do not print
+and independently removes its container and disposable checkout before accepting
+the handoff. Do not delete or attest to removal of builder-owned resources.
+`cleanup` describes only additional resources you created. If none require
+separate cleanup, report status `Passed` and actions `No role-owned resources
+require separate cleanup`. Builder cleanup is pending when you return and is
+not a reason to report Blocked. Manual runs must clean up their own checkout. Do not print
 credentials. For CI reuse, Initiate must configure `ciWorkflow` (the exact GitHub
 Actions workflow name). That workflow must emit `EW_REGRESSION ` followed by a
 JSON result object for each covered requirement. The writer independently reads

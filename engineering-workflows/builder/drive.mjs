@@ -137,6 +137,7 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
     if (!p.kind) return stage(writer, 'resume')
     if (p.kind === 'complete') return dispatchDeliveryRole({stage, writer, reader, staging, runRole}, 'complete')
     let box
+    let scratch = p.scratch
     let revision = p.revision
     let role = p.stage
     try {
@@ -196,7 +197,10 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
           docker(['rm', '-f', box])
           box = undefined
           docker(['exec', writer, 'rm', '-rf', '--', posix.dirname(p.workspace)])
+          docker(['exec', writer, 'test', '!', '-e', posix.dirname(p.workspace)])
+          scratch = false
           execution.cleaned = true
+          execution.cleanup = {container: 'Removed', workspace: 'Removed and absence verified'}
         }
         stage(writer, 'capture', { revision: p.revision, document, sessionId, modelEvidence: handoff.modelEvidence, execution })
       }
@@ -209,7 +213,7 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
       throw new Error(role + ' at revision ' + revision + ': ' + reason)
     } finally {
       if (box) docker(['rm', '-f', box])
-      if (p.scratch) docker(['exec', writer, 'rm', '-rf', '--', posix.dirname(p.workspace)])
+      if (scratch) docker(['exec', writer, 'rm', '-rf', '--', posix.dirname(p.workspace)])
     }
   }
 }

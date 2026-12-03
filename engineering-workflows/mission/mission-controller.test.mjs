@@ -519,9 +519,9 @@ test('builder regression demonstrations through packet, capture and controller r
   const stagePath = fileURLToPath(new URL('../builder/stage.mjs',import.meta.url))
   const stage = (op,data) => execFileSync(process.execPath,[stagePath,op,f.dir,'example/demo','7'],{encoding:'utf8',input:JSON.stringify(data ?? {} )}).trim()
   const sessions = new Set()
-  async function regress(outcome, expectedStage) {
+  async function regress(outcome, expectedStage, fault) {
     let packet, removed = false
-    await drive({root:f.dir,source:f.dir,writer:'writer',reader:'reader',
+    const attempt = drive({root:f.dir,source:f.dir,writer:'writer',reader:'reader',
       stage(_writer,op,data) {
         if (op === 'packet') {
           if (packet) return '{}'
@@ -537,10 +537,14 @@ test('builder regression demonstrations through packet, capture and controller r
       },
       docker(args) {
         if (args[0] === 'inspect' || args[0] === 'run') return 'fixture-box'
-        if (args[0] === 'rm') {removed = true; return ''}
+        if (args[0] === 'rm') {
+          if (fault === 'cleanup' && !removed) {removed = true; throw Error('Interrupted cleanup')}
+          removed = true; return ''
+        }
         if (args.includes('git')) return git(packet.workspace,...args.slice(args.indexOf('git')+1))
         if (args.includes('sh')) return 'fixture'
         if (args.includes('rm')) {rmSync(args.at(-1),{recursive:true,force:true}); return ''}
+        if (args.includes('test')) {assert.ok(!existsSync(args.at(-1))); return ''}
         throw Error('Unexpected fixture operation '+args)
       },
       runRole(_reader,_staging,_prompt,_box,sessionId,role,requested,observe) {
@@ -548,7 +552,7 @@ test('builder regression demonstrations through packet, capture and controller r
         assert.deepEqual(requested,choices.regression)
         assert.ok(!sessions.has(sessionId)); sessions.add(sessionId)
         const head = packet.candidate
-        const evidence = {head,artifact:head,environment:'fixture',cleanCheckout:head,cleanup:{status:'Passed',actions:'Removed disposable clone'},results:[]}
+        const evidence = {head,artifact:head,environment:'fixture',cleanCheckout:head,cleanup:{status:'Passed',actions:'No role-owned resources require separate cleanup'},results:[]}
         if (outcome === 'Blocked') evidence.reason = 'Required fixture unavailable'
         else {
           const attempts = outcome === 'Pass' ? 1 : 2
@@ -560,9 +564,17 @@ test('builder regression demonstrations through packet, capture and controller r
             if (!i) evidence.results.push({...requirement,head,artifact:head,environment:'fixture',source:'Local',status:run.status ? 'Failed':'Passed',exit:run.status,observed:output,...(run.status ? {repeatExit:1,reproduction:'Repeated same command'}:{})})
           }
         }
-        return {sessionId,modelEvidence:{selected:requested},result:[issue,'**Head:** '+head,'**PR:** https://github.com/example/demo/pull/8','**Recipe:** '+recipeId,'**Session:** '+sessionId,'**Outcome:** '+outcome,'## Evidence',JSON.stringify(evidence)].join('\n\n')}
+        return {sessionId,modelEvidence:{selected:requested},result:[issue,'**Head:** '+head,'**PR:** https://github.com/example/demo/pull/8','**Recipe:** '+recipeId,'**Session:** '+sessionId,'**Outcome:** '+outcome,'## Evidence',(fault === 'malformed' ? 'Unexpected prose\n' : '')+JSON.stringify(evidence)].join('\n\n')}
       },
     })
+    if (fault) {
+      await assert.rejects(attempt, /Interrupted cleanup|Builder operation failed/)
+      assert.equal(saved().mission.stage,'regression')
+      assert.ok(!existsSync(join(f.state,'role-result-'+saved().revision)))
+      assert.ok(!existsSync(packet.workspace))
+      return packet.workspace
+    }
+    await attempt
     assert.ok(removed && !existsSync(packet.workspace) && existsSync(f.worktree))
     assert.equal(saved().mission.stage,expectedStage)
     f.syncRevision(saved().revision)
@@ -570,6 +582,10 @@ test('builder regression demonstrations through packet, capture and controller r
   f.record('candidate',implementation(f,approved,a),'review')
   f.record('review',review(approved,a,'Pass - verified'),'delivery')
   f.record('delivery',deliver(a,'Passed','Resolved'),'regression')
+  const interrupted = await regress('Pass','regression','cleanup')
+  const malformed = await regress('Pass','regression','malformed')
+  assert.notEqual(interrupted,malformed)
+  sessions.clear()
   await regress('Pass','delivered')
   assert.ok(currentRegression(saved().mission))
   saveRecipe(f.target,{...recipe,cleanup:'changed cleanup requirement'})

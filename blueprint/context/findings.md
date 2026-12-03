@@ -87,3 +87,92 @@
 **Why it matters:** Discovery maps any failed classic branch-protection lookup to unavailable, even for an accessible branch without classic protection (an absent protection resource). Even when the accessible ruleset response is empty, the helper cannot establish that there are no configured required checks on this branch. The operator can still supply known check names or select non-blocking CI.
 **Suggested fix:** Use read-only branch metadata and distinguish confirmed absence of protection from inaccessible protection; preserve unavailable for ambiguity. Add an accessible unprotected branch fixture.
 **Resolution:**
+
+### F-27 [P2] open - Remote launcher pins an obsolete workflow pack revision
+
+**File:** engineering-workflows/builder/stage.mjs:39
+**Found:** 2026-12-02 during the first self-hosted OpenHands mission (GitHub issue #4, Feature 21)
+**Why it matters:** The shipped launcher expects b8730d0845328e88ea34b83a487b735cf54c9253 while the target checkout and installed pack are at b6cea5fbe6b0069152860476d3dcd5c6472e2bec. The readiness stamp check rejects a current installation. The operator had to use a temporary launcher copy with the verified current pin.
+**Suggested fix:** Resolve and record an explicit usable pack revision for each project/runner, and exercise first setup, upgrade, and reuse against a current pack on OpenHands.
+**Resolution:**
+
+### F-28 [P2] open - Initiate fails to receive the selected harness
+
+**File:** engineering-workflows/builder/stage.mjs:445-451
+**Found:** 2026-12-02 during the first self-hosted OpenHands mission (GitHub issue #4)
+**Why it matters:** Actual Pi readiness succeeded, but the Initiate agent returned BLOCKED because its prompt omitted the selected harness. Retrying with an explicit Pi selection produced a completed readiness handoff.
+**Suggested fix:** Pass the verified selected harness and saved configuration through the normal Initiate handoff and test a fresh remote project.
+**Resolution:**
+
+### F-29 [P2] open - A substantively complete investigation can fail handoff formatting
+
+**File:** engineering-workflows/builder/handoff.mjs:23-30; engineering-workflows/builder/mission-role.mjs:133-137
+**Found:** 2026-12-02 during the first self-hosted OpenHands mission (GitHub issue #4, revision 24)
+**Why it matters:** A remote Investigator supplied findings and evidence but included a subsection heading before the first finding bullet. The validator rejected the brief and stopped the run. A fresh session with an explicit literal formatting instruction passed.
+**Suggested fix:** Align the role prompt and parser contract, retain semantic evidence, and automatically retry a recoverable handoff-format failure within a bounded budget. Test the actual reported shape and a truly missing evidence case.
+**Resolution:**
+
+### F-30 [P1] open - Approved original plan is omitted from the Developer handoff
+
+**File:** engineering-workflows/builder/mission-role.mjs:23-30
+**Found:** 2026-12-02 during the first self-hosted OpenHands mission (GitHub issue #4, revision 27)
+**Why it matters:** After human approval at revision 26, the Developer received the approved copy but not the original pending plan identified by its approval metadata. It stopped before editing because it could not verify the exact approved revision. The temporary launcher supplied both artifacts and the investigation brief; the next session explicitly confirmed approval.
+**Suggested fix:** Supply the original plan, approved copy and investigation evidence in the normal Developer and repair handoffs. Add a real approval-to-candidate test that requires no operator intervention for these existing artifacts.
+**Resolution:**
+
+### F-31 [P1] open - Restricted role environment prevents executable test fixtures from running
+
+**File:** engineering-workflows/builder/drive.mjs:36-38; engineering-workflows/builder/drive.test.mjs; engineering-workflows/builder/delivery.test.mjs
+**Found:** 2026-12-02 during the first self-hosted OpenHands mission (GitHub issue #4, revision 27)
+**Why it matters:** The Developer reproduced 34 passing and eight failing baseline tests, then stopped with no candidate. The actual isolated role container mounts /tmp with noexec; a harmless executable fixture was refused with exit 126. Tests use executable GitHub and Docker stubs there. The identical 42-test baseline passed on the actual OpenHands writer. The system did not distinguish the runner constraint from a product defect or arrange a compatible verification environment.
+**Suggested fix:** Provide a disposable verification environment compatible with the project's actual regression recipe, without exposing host credentials or Docker control to developer code. Classify infrastructure constraints separately from product failures and exercise a fixture that needs executable temporary files.
+**Resolution:**
+
+### F-32 [P2] open - Approved missions require repeated operator-driven execution and recovery
+
+**File:** engineering-workflows/builder-plan.mjs:120-164; engineering-workflows/builder/drive.mjs:137-205; engineering-workflows/mission/README.md:248-271
+**Found:** 2026-12-02 during the first self-hosted OpenHands mission (GitHub issue #4, revision 27)
+**Why it matters:** Approve records the human decision but does not schedule execution. The separate run invocation failed on a transient SSH Docker staging timeout, and later ended on the recoverable handoff and test-environment failures above. The operator had to diagnose, alter temporary launcher prompts and restart the same mission. Pending PR checks also require repeat run invocations under the documented interface.
+**Suggested fix:** After plan approval, keep execution scheduled on the configured server until a merge-ready PR or a genuine human decision. Persist progress, retry bounded transient infrastructure and handoff failures, refresh CI automatically, and surface status or notification without repeated manual invocations. Demonstrate the actual remote path from one explicit plan approval to merge readiness.
+**Agreed operator experience (2026-12-02):** In human-in-the-loop mode, task submission starts the workflow; the operator approves the plan and later the merge. The server owns intervening implementation, verification, independent review, bounded repairs, PR publication and readiness monitoring. Interrupt the operator earlier only for a genuine decision or an unrecoverable blocker. Preserve the existing separately authorized autonomous mode.
+**Connection-loss requirement (2026-12-02):** A mission must have a durable server-side execution identity independent of the SSH or MCP connection that submitted it. Disconnecting the client must not terminate an accepted job. Reconnect and retrieve the current stage, role, evidence, progress and decision state without creating a duplicate job. Distinguish transport timeouts from configured role/job deadlines; reconcile actual server state before retrying an interrupted request. Verify with a forced client disconnect during execution followed by reconnection and completion, including controller restart recovery.
+**Resolution:**
+
+### F-33 [P2] open - MCP interface does not yet expose remote execution or approval
+
+**File:** engineering-workflows/mission/tools.mjs:14-22; engineering-workflows/mission/README.md:25-50
+**Found:** 2026-12-02 during the self-hosting operator review
+**Why it matters:** Feature 12 explicitly shipped a builder-local stdio server with submit_mission and mission_status. Execution and approval still require a separate builder CLI invocation; remote transport was out of scope. This conversation has no configured OpenHands mission MCP connection. Repeated SSH/Docker operations are therefore needed for the current operator workflow.
+**Suggested fix:** Plan a separate remote operator-interface feature to connect once to the server, expose project configuration, exact-revision decisions, mission scheduling and status/notification through the existing controller, and verify reconnect/recovery without repeated remote shell access. Preserve human plan and merge decisions.
+**Agreed operator experience (2026-12-02):** After one authenticated connection, a client can request the current status at any stage of a mission, including the active role or wait reason, latest revision, pending human decision, available evidence and PR link where applicable. Status queries are read-only and work while execution is running; they do not require starting or resuming a job. Manual mode preserves exact-revision plan approval and exact-head merge approval. Notify the operator when a human decision is needed or the PR becomes merge-ready.
+**Resolution:**
+
+### F-34 [P2] open - Developer partial commits cannot resume implementation normally
+
+**File:** engineering-workflows/builder/drive.mjs:84-96, 175-193
+**Found:** 2026-12-02 during the first self-hosted OpenHands mission (GitHub issue #4, revision 27)
+**Why it matters:** The Developer committed only the Regression skill at 7540679cae57c889c61e7d2ea91cf4d3e8c87b87, then returned a factual incomplete handoff. The controller correctly rejected it as a finished candidate, but the ordinary starting-point guard expects the original base and cannot restart implementation from the preserved committed partial progress. A separate session can also end without a concrete blocker or complete work.
+**Suggested fix:** Give the Developer a resumable incomplete-work outcome distinct from a final candidate, preserve committed progress and exact approval, and automatically continue in the same clean dedicated worktree within a bounded execution policy. Verify a partial commit followed by successful continuation and a full independent review without treating partial work as ready.
+**Resolution:**
+
+### F-35 [P2] open - Review verdict formatting and classification can stall confirmed repairs
+
+**File:** engineering-workflows/builder/mission-role.mjs:141-156; engineering-workflows/mission/transitions.mjs:157-184
+**Found:** 2026-12-02 during the first self-hosted OpenHands mission (GitHub issue #4, revision 30)
+**Why it matters:** The independent Reviewer confirmed candidate defects and five failing tests, but returned a Markdown-decorated Blocked verdict. The controller rejected the literal value; even a normalized Blocked would require more operator evidence instead of dispatching the identified code repairs.
+**Suggested fix:** Align the prompt, validator and retry policy to preserve an exact structured verdict. When confirmed candidate defects require code changes, automatically route Changes requested to repair; reserve Blocked for genuinely unavailable evidence. Verify malformed formatting and mixed missing-evidence/confirmed-defect cases without granting a false Pass.
+**Resolution:**
+
+### F-36 [P2] open - Regression evidence mismatches hide the reason a completed check was rejected
+
+**Found:** 2026-12-03 during the live Feature 21 demonstration and PR verification on OpenHands.
+
+In the disposable mission, the role prefixed a confirmed command with `cd`. On PR #5, the independent role executed every confirmed command successfully, but quoted several test summary lines as one excerpt and omitted an intervening line. Both receipts correctly failed exact corroboration. The controller reported an unexpected failure without identifying the mismatched command or excerpt. The operator had to compare the saved handoff with the actual session observations. The failure handler preserves the receipt and clears the replay pointer for a fresh independent attempt.
+
+Report the requirement and mismatch from validation, include that diagnostic in a bounded retry, and have the role quote one literal output line for each command. Verify that a failed receipt remains available, the retry uses a fresh session and no uncorroborated result can pass.
+
+### F-37 [P2] open - Silent successful commands need an observable result in the regression recipe
+
+**Found:** 2026-12-03 by the advisory reviewer on [Feature 21 PR #5](https://github.com/yairabf/my-ai-workflow/pull/5). The project configures this review as advisory.
+
+The example recipe lists `bash .github/scripts/engineering-verify`, which prints nothing on success. Regression validation requires a nonempty output excerpt. The verified project recipe uses `&& echo repository-verification-passed` so a successful invocation has a corroborated output line. Align the documentation with a working recipe and support a genuinely silent command using its trusted exit status. Cover empty output, nonempty output and mismatched exit status.

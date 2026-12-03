@@ -180,3 +180,9 @@ Report the requirement and mismatch from validation, include that diagnostic in 
 The example recipe lists `bash .github/scripts/engineering-verify`, which prints nothing on success. Regression validation requires a nonempty output excerpt. The verified project recipe uses `&& echo repository-verification-passed` so a successful invocation has a corroborated output line. Align the documentation with a working recipe and support a genuinely silent command using its trusted exit status. Cover empty output, nonempty output and mismatched exit status.
 
 **Resolution:** Partial: regression.test.mjs verifies trusted empty output with zero exit, rejects nonempty output, missing receipt and mismatched exit or execution identity. Live receipt collection not verified.
+
+### Feature 23 OpenHands acceptance evidence
+
+Issue #7 exercised the server-side worker using pack 661e3afe0206134707df7cced4d0b9737ea70434. Two independent SSH-authenticated MCP submissions returned job 1464359380-7-1 and revision 1. The second response reported replay. The client retrieved the pending plan at revision 4. After approval, the client disconnected and the controller restarted during implementation. Reconnection returned the same job, revision 5 and approved plan. The surviving runner produced candidate bb40b796d1936864e8e184cef0fa89f165e4a667. This exercises F-32 and F-33 on the actual server.
+
+For F-30 the first independent review of that candidate requested the original proposal. The operator verified the approval transformation byte for byte. A fresh review passed at revision 9. Review packets now include both content-addressed documents and describe how to check their relationship. The server installation also requires the state directory owner's UID and Docker socket group in both trusted containers.

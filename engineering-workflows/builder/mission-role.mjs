@@ -41,7 +41,7 @@ export function roleInputs(m, store) {
       m.notes.findLast((note) => note.kind === 'continue')?.file,
     )
   if (m.stage === 'review') {
-    inputs.push(candidate.evidence, candidate.requestedBy?.file)
+    inputs.push(plan.file, candidate.evidence, candidate.requestedBy?.file)
     for (const n of m.notes.filter((n) => n.kind === 'evidence' && n.candidateIndex === m.candidates.length - 1))
       inputs.push(n.file)
   }
@@ -159,6 +159,9 @@ function rolePrompt(m, store, def, workspace, base, candidate) {
         '**Base commit:** ' + base,
         '**Candidate:** ' + candidate.sha,
       ].join('\n')
+    const plan = m.plans.at(-1)
+    contract += '\nCompare the original proposal ' + plan.file + ' with its approved receipt ' + plan.approved +
+      '. Approval changes the decision and appends its authority and original proposal filename. Confirm the scope and verification criteria match.'
     if (candidate.round)
       contract += ' Use ## Repair review and cite ' + candidate.file + ' and ' + candidate.requestedBy.file
     const thermo = join(m.ready.checkout, '.agents/skills/thermo-nuclear-code-quality-review/SKILL.md')

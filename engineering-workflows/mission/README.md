@@ -379,3 +379,5 @@ work cannot enter Review as a candidate. For a packaged CLI installation set
 `EW_PACK_REVISION` to its verified Git release pin. A source checkout can
 derive the commit from its repository. Upgrade an existing installation using
 the normal conflict-preserving upgrade before selecting a different pack pin.
+
+Run both trusted service containers as the mission-state owner with access to the Docker socket group. Mount the same state directory and registration in both. Role containers receive neither the registration nor the socket.

@@ -302,6 +302,9 @@ test('delivery sessions bind PR, required regression and confirmed merge to one 
   await run('pr')
   assert.equal(deliveryRole(store, saved, 'pr', undefined, () => live).modelEvidence.actual.status, 'reported')
   await run('pr')
+  saved.mission.delivery[0].file = store.saveArtifact('delivery', 'updated advisory evidence')
+  assert.match(deliveryRole(store, saved, 'pr', undefined, () => live).prompt, /updated advisory evidence/)
+  await run('pr')
   await run('regression')
   await assert.rejects(run('complete'), /confirmed human merge/)
   live.state = 'MERGED'
@@ -312,7 +315,7 @@ test('delivery sessions bind PR, required regression and confirmed merge to one 
   live.headRefOid = sha
   await run('complete')
   await run('complete')
-  assert.equal(ids.size, 3)
+  assert.equal(ids.size, 4)
 })
 
 test('trusted merge gate checks grants, live required CI, moved heads, and host outcomes', async t => {
@@ -516,4 +519,19 @@ test('blocking review requires a posted summary for the current head and success
   runs=[detachedRun()]
   comments=[summary,{...marker,author:{login:'someone'}}]
   assert.equal(inspect().completedReview,false,'untrusted marker')
+})
+
+
+test('delivery status follows the recorded CI policy for the same head', async () => {
+  const {nextAction} = await import('../mission/status.mjs')
+  const sha = 'b'.repeat(40)
+  const delivery = {head:sha,ci:'Pending',advisory:'Pending'}
+  const mission = {stage:'delivery',candidates:[{sha}],delivery:[delivery]}
+  assert.match(nextAction(mission,true), /required CI/)
+  delivery.ciPolicy = 'non-blocking'
+  assert.match(nextAction(mission,true), /advisory/)
+  delivery.ci = 'Failed'
+  assert.match(nextAction(mission,true), /advisory/)
+  delivery.ciPolicy = 'blocking'
+  assert.match(nextAction(mission,true), /failed CI/)
 })

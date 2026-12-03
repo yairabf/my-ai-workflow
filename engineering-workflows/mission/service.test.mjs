@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {mkdtempSync,rmSync} from 'node:fs'
+import {mkdtempSync,rmSync,readFileSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {serviceTools,serviceCall,tick} from './service.mjs'
@@ -25,4 +25,21 @@ test('server submissions replay once and bounded failures remain visible after r
   assert.equal(observed.jobId,first.jobId)
   assert.equal(observed.worker.failures,1)
   assert.match(observed.worker.error,/environment unavailable/)
+  const path = join(config.state,'job-'+first.jobId+'.json')
+  for (let i=0;i<2;i++) {
+    const worker = JSON.parse(readFileSync(path,'utf8'))
+    writeFileSync(path,JSON.stringify({...worker,nextAttempt:0}))
+    tick(config,()=>{throw new Error('Fixture remains unavailable')})
+  }
+  const {worker} = serviceCall(config,status,{repository:config.repository,issue:7})
+  assert.equal(worker.failures,3)
+  tick(config,()=>assert.fail('exhausted job ran'))
+  const retry = serviceTools.find(tool=>tool.name==='retry_mission')
+  const grant = {repository:config.repository,issue:7,expectedRevision:1,failureId:worker.failureId}
+  assert.throws(()=>serviceCall(config,retry,{...grant,failureId:'stale'}))
+  serviceCall(config,retry,grant)
+  serviceCall(config,retry,grant)
+  tick(config,()=>{called++})
+  assert.equal(called,2)
+  assert.throws(()=>serviceCall(config,retry,grant))
 })

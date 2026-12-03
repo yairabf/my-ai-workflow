@@ -336,7 +336,10 @@ async function run() {
     try {
       return JSON.stringify(deliveryRole(store, saved, role, handoff))
     } catch (error) {
-      if (!(error instanceof ChangedMergeHead)) throw error
+      if (!(error instanceof ChangedMergeHead)) {
+        if (role === 'regression' || role === 'complete') saveFailure(saved, role + ': ' + error.message)
+        throw error
+      }
       const document = [
         'https://github.com/' + saved.mission.repository + '/issues/' + saved.mission.number,
         '**PR:** ' + saved.mission.delivery.at(-1).pr,

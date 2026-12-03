@@ -1,6 +1,6 @@
 # My AI Workflow - Project Overview
 
-<!-- blueprint:source-hash 82366284b79319c19b0e5e74ecbb08dd04563f55cbdbc615249368679f2efeaf -->
+<!-- blueprint:source-hash 98221d13fddc65ede2813444101ae28426b92ef9d6ea79d8ebee7a9fb383507b -->
 
 > A reusable development workflow and skills pack for Pi, OpenCode, Claude Code, and Codex.
 
@@ -61,6 +61,7 @@ Switching repositories or agent harnesses means moving skills and rewriting prom
 19. **Execution mode** - Select human-in-the-loop or fully agentic operation with explicit authorization boundaries, exact-head review and CI.
 20. **Delivery setup** - Confirm the remote and account independently of the task source. Configure CI and optional OpenCodeReview gates per project and provide a manual delivery handoff when needed.
 21. **Clean-environment regression gate** - Verify the reviewed artifact in a disposable runtime with the project suite and critical-path smoke tests. Bind evidence to the PR head before merge and route failures through repair.
+23. **Reliable remote OpenHands execution and MCP status** - Resume the same server job after disconnects, expose its current status and decisions through MCP, and carry verified role evidence through delivery.
 13. **GrokBot and Hermes integration** - Submit missions, show plans awaiting approval, and report PRs.
 14. **Trello and GitHub Issues intake** - Turn selected cards and issues into missions through the common workflow.
 22. **Jira ticket connection setup** - Guide connection setup, verify ticket access and retain the connection reference per project.

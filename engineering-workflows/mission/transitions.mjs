@@ -251,7 +251,7 @@ function regression(mission, text, store) {
   requireInput(outcome === 'Blocked' || receipt.execution?.sessionId === session, 'Regression execution must match the dispatched session.')
   validateRegressionEvidence(recipe, candidate.sha, outcome, evidence, receipt.execution)
   const file = store.saveArtifact('regression', text)
-  ;(candidate.regression ??= []).push({file, outcome, session, validated: true, corroborated: true, executionVersion: 2, recipe: revision, head: candidate.sha, pr: delivery.pr})
+  ;(candidate.regression ??= []).push({file, outcome, session, validated: true, corroborated: true, executionVersion: 3, recipe: revision, head: candidate.sha, pr: delivery.pr})
   if (outcome === 'Product failure') {
     if (candidate.round) mission.failedRepairs++
     mission.stage = mission.failedRepairs >= 2 ? 'repair-paused' : 'repair'

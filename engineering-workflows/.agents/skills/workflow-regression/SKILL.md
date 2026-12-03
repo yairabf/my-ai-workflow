@@ -25,3 +25,9 @@ Actions workflow name). That workflow must emit `EW_REGRESSION ` followed by a
 JSON result object for each covered requirement. The writer independently reads
 the completed successful run and its current attempt logs; result identity and
 observations must match. Otherwise execute locally or report Blocked.
+
+Keep dependency installations, generated files and other run-owned outputs
+outside the measured source checkout. Use recipe commands that direct outputs
+to disposable external paths. Both untracked and ignored source files invalidate
+local command observations. If the recipe cannot run with clean source before
+and after each command, report Blocked and request a revised recipe.

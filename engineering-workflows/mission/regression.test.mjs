@@ -52,3 +52,31 @@ test('local observations must belong to the current session and unchanged source
     assert.throws(() => validateRegressionEvidence(recipe,head,'Pass',evidence,{...receipt,...change}))
   }
 })
+
+test('source observations reject untracked and ignored inputs but permit external outputs', async t => {
+  const {sourceIdentityCommand} = await import('../builder/role-session.mjs')
+  const {execFileSync} = await import('node:child_process')
+  const {mkdtempSync, mkdirSync, writeFileSync, rmSync} = await import('node:fs')
+  const {tmpdir} = await import('node:os')
+  const {join} = await import('node:path')
+  const root = mkdtempSync(join(tmpdir(), 'ew-source-'))
+  t.after(() => rmSync(root, {recursive:true, force:true}))
+  const cwd = join(root, 'source')
+  mkdirSync(cwd)
+  const git = (...args) => execFileSync('git', args, {cwd, encoding:'utf8'}).trim()
+  git('init', '-q')
+  writeFileSync(join(cwd, '.gitignore'), 'ignored\n')
+  git('add', '.')
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture')
+  const sha = git('rev-parse', 'HEAD')
+  const identity = () => execFileSync('sh', ['-c', sourceIdentityCommand], {cwd, encoding:'utf8'}).trim()
+  const assess = () => validateRegressionEvidence(recipe, sha, 'Pass', {...evidence,head:sha,artifact:sha,cleanCheckout:sha,results:[{...result,head:sha,artifact:sha}]}, {...receipt,head:sha,artifact:sha,commands:[{...receipt.commands[0],sourceHead:identity(),finalHead:identity()}]})
+  writeFileSync(join(root, 'output'), 'ready')
+  assert.doesNotThrow(assess)
+  for (const name of ['untracked', 'ignored']) {
+    writeFileSync(join(cwd,name), 'contamination')
+    assert.throws(assess, /not independently corroborated/)
+    rmSync(join(cwd,name))
+  }
+  assert.doesNotThrow(assess)
+})

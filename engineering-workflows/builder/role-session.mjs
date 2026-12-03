@@ -1,6 +1,9 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
 
+// Outputs belong outside the source checkout, including ignored build products.
+export const sourceIdentityCommand = 'git rev-parse HEAD && git status --porcelain --untracked-files=all --ignored=matching'
+
 export async function roleSession(reader, staging, prompt, container, sessionId, role, requested, observe) {
   const args = ['exec', '-i', reader]
   const path = staging + '/role-prompt-' + sessionId + '.md'
@@ -25,7 +28,7 @@ export async function roleSession(reader, staging, prompt, container, sessionId,
         continue
       }
       if (!container || typeof message.command !== 'string' || result !== undefined) throw new Error('Invalid Pi tool request.')
-      const identity = () => role === 'regression' ? spawnSync('docker', ['exec', container, 'sh', '-c', 'git rev-parse HEAD && git status --porcelain --untracked-files=no'], {encoding:'utf8'}) : null
+      const identity = () => role === 'regression' ? spawnSync('docker', ['exec', container, 'sh', '-c', sourceIdentityCommand], {encoding:'utf8'}) : null
       const before = identity()
       const run = spawnSync('docker', ['exec', container, 'sh', '-c', message.command], {
         encoding: 'utf8',

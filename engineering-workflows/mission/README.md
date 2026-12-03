@@ -341,3 +341,41 @@ review and delivery references, and latest recorded failure for that revision.
 Reopening the stdio session reads the same persisted records. It does not start,
 resume or approve execution. This is a status-only interface, not a durable job
 service or live notification channel.
+
+### Run a registered project on the OpenHands server
+
+Keep the server controller and its trusted runner separate from the role
+containers. Install the same verified workflow pack and registration file at
+the same path on the controller and runner. Mount the registered state at the
+same absolute Linux path as the existing writer and reader. The trusted
+control processes need Docker access; role workspaces receive only their
+assigned checkout. Install Node, Docker CLI and util-linux flock on the runner.
+
+The operator-owned JSON registration contains `repository`, numeric GitHub
+`projectId`, absolute `state`, `runner`, `writer`, `reader` and the verified
+40-character `packRevision`. Use a separate `ew-<project>/mission-state`
+under the shared builder mount for each registration. The runner remains up
+independently of each SSH client and of the controller process. Start
+`node engineering-workflows/mission-service.mjs serve /etc/ew/project.json`
+under the server process supervisor. The controller requests a tick through
+Docker; a kernel file lock serializes ticks. Each tick reads the saved mission
+revision before dispatch, preserves failures and bounds retries at a revision.
+Restarting the controller leaves an in-flight runner and its lock intact.
+
+Configure the MCP client's stdio command to use the existing authenticated
+SSH host and run `docker exec -i CONTROL node /opt/ew/engineering-workflows/mission-mcp.mjs --service /etc/ew/project.json`.
+The SSH identity and trusted project registration establish scope. Submit the
+ticket's repository, issue and Markdown using `submit_mission`. Retrieve the
+exact pending plan with `mission_status`, then send its filename and observed
+revision to `approve_plan`. Reconnecting to the same registration returns the
+same job identifier. Read status for the active stage, stored diagnostics and
+pending decision. Manual merge remains an operator decision for the reviewed PR
+head. Reuse server-owned settings for verification and delivery.
+
+For a partial implementation, the Developer returns a `**Partial commit:**`
+field with the exact clean branch head. The next session checks the starting
+ancestry, branch, worktree cleanliness and head before continuing. Incomplete
+work cannot enter Review as a candidate. For a packaged CLI installation set
+`EW_PACK_REVISION` to its verified Git release pin. A source checkout can
+derive the commit from its repository. Upgrade an existing installation using
+the normal conflict-preserving upgrade before selecting a different pack pin.

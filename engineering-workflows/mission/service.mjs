@@ -1,0 +1,108 @@
+import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { changeMission, findMission, identity } from './controller.mjs'
+import { InputError, normalizeMarkdown, openStore } from './store.mjs'
+import { callTool, tools } from './tools.mjs'
+
+const pack = fileURLToPath(new URL('../../', import.meta.url))
+const builder = fileURLToPath(new URL('../builder-plan.mjs', import.meta.url))
+const automatic = new Set(['preparation','investigation','planning','implementation','repair','review','delivery','delivery-head-changed','regression'])
+const invalid = message => new InputError(message, 'invalid_input')
+const sha = /^[0-9a-f]{40}$/
+
+export function configuration(path) {
+  const config = JSON.parse(readFileSync(path, 'utf8'))
+  config.repository = identity(config.repository, 1).repository
+  if (!Number.isSafeInteger(config.projectId) || config.projectId < 1 ||
+      typeof config.state !== 'string' || resolve(config.state) !== config.state ||
+      basename(config.state) !== 'mission-state' || !/^ew-[a-z0-9-]+$/.test(basename(dirname(config.state))) ||
+      ![config.runner, config.writer, config.reader].every(name => typeof name === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name)) ||
+      !sha.test(config.packRevision)) throw invalid('Invalid server project registration.')
+  return config
+}
+
+const approval = {
+  name:'approve_plan', description:'Approve the exact pending plan for this registered project.',
+  inputSchema:{type:'object', additionalProperties:false, required:['repository','issue','plan','expectedRevision'],
+    properties:{...tools[0].inputSchema.properties, plan:{type:'string'}}},
+}
+delete approval.inputSchema.properties.markdown
+export const serviceTools = [...tools, approval]
+
+function current(config) {
+  const store = openStore(config.state, pack, true)
+  const revision = store.revisions()[0]
+  if (!revision) return {store}
+  const saved = store.read(revision)
+  if (saved.mission.repository !== config.repository || saved.mission.projectId !== config.projectId)
+    throw invalid('The active mission belongs to another registration.')
+  return {store, ...saved}
+}
+
+export function jobId(mission) {
+  return [mission.projectId,mission.number,mission.startedRevision].join('-')
+}
+
+function checkpoint(config, mission) {
+  const path = join(config.state,'job-'+jobId(mission)+'.json')
+  return {path, data:existsSync(path) ? JSON.parse(readFileSync(path,'utf8')) : {}}
+}
+
+function save(path, data) {
+  const temp = path+'.'+randomUUID()
+  writeFileSync(temp, JSON.stringify(data), {flag:'wx', mode:0o600})
+  renameSync(temp,path)
+}
+
+export function serviceCall(config, tool, args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args) ||
+      Object.keys(args).some(k=>!Object.hasOwn(tool.inputSchema.properties,k)) ||
+      tool.inputSchema.required?.some(k=>!Object.hasOwn(args,k))) throw invalid('Expected the advertised arguments.')
+  if (args.repository !== undefined && args.repository !== config.repository) throw invalid('Outside the registered repository.')
+  const {store,mission} = current(config)
+  if (tool.name === 'mission_status') {
+    const status = callTool(config.state,tool,args,config.repository)
+    const found = findMission(store,identity(status.repository,status.issue)).saved
+    const job = checkpoint(config,found.mission).data
+    const paused = job.revision === found.revision && job.failures >= 3
+    const pending = paused ? job.error : automatic.has(status.stage) ? null : status.nextAction
+    return {...status,jobId:jobId(found.mission),activeRole:automatic.has(status.stage) && !paused ? status.stage : null,
+      pendingNotification:pending, worker:job}
+  }
+  const key = identity(config.repository,args.issue,config.projectId)
+  const previous = args.expectedRevision ?? 0
+  if (tool.name === 'submit_mission') {
+    const result = changeMission(store,'submit',[key,normalizeMarkdown(args.markdown)],previous,true)
+    return {...result,jobId:jobId(store.read(result.revision).mission)}
+  }
+  if (!mission || mission.number !== key.number || !/^plan-[0-9a-f]{64}\.md$/.test(args.plan))
+    throw invalid('Specify the pending plan for the current ticket.')
+  return changeMission(store,'approve',[args.plan],previous,true)
+}
+
+// Invoked only inside the project's server-owned runner under an OS flock.
+// The controller can restart independently while an active invocation keeps the lock.
+export function tick(config, execute=execFileSync) {
+  const {mission,revision}=current(config)
+  if (!mission || !automatic.has(mission.stage)) return
+  const {path,data}=checkpoint(config,mission)
+  if (data.nextAttempt > Date.now() || (data.revision===revision && data.failures>=3)) return
+  const failures=data.revision===revision ? data.failures ?? 0 : 0
+  const run={revision,failures,stage:mission.stage,approvedPlan:mission.plans.at(-1)?.approved ?? null}
+  save(path,run)
+  try {
+    execute(process.execPath,[builder,'run',config.repository,String(mission.number)],{
+      stdio:'inherit',env:{...process.env,EW_BUILDER_WRITER:config.writer,EW_BUILDER_READER:config.reader,
+        EW_BUILDER_NAMESPACE:basename(dirname(config.state)),EW_SERVICE_STATE:config.state,EW_PACK_REVISION:config.packRevision},
+    })
+    save(path,{...run,failures:0,nextAttempt:Date.now()+10000})
+  } catch(error) {
+    const latest=current(config)
+    const failure=join(config.state,'failure-'+latest.revision+'.md')
+    save(path,{revision:latest.revision,stage:latest.mission.stage,failures:(latest.revision===revision?failures:0)+1,
+      error:existsSync(failure)?readFileSync(failure,'utf8'):String(error.message),nextAttempt:Date.now()+10000})
+  }
+}

@@ -139,7 +139,7 @@ function rolePrompt(m, store, def, workspace, base, candidate) {
   if (m.stage === 'planning') contract += ' For a plan, include the exact saved brief filename and one **Decision:** Pending. If a material decision is missing, return only the ticket URL, a ## Question section, and a ## Why it matters section. Use saved operator answers when resuming.'
   if (kind === 'candidate' || kind === 'repair')
     contract +=
-      ' The assigned dedicated branch and workspace are already prepared. Use exactly one field per line in the form **Field:** value, without a list marker or backticks. Make and verify your commit there. Provide separate **Target:** (owner/repo), **Branch:**, **Worktree:**, **Candidate commit:** and **Approved plan:** fields. Use exactly ## Repair details for a repair.'
+      ' The assigned dedicated branch and workspace are already prepared. Use exactly one field per line in the form **Field:** value, without a list marker or backticks. Make and verify your commit there. Provide separate **Target:** (owner/repo), **Branch:**, **Worktree:**, **Candidate commit:** and **Approved plan:** fields. Use exactly ## Repair details for a repair. For incomplete committed work, return **Partial commit:** with the full SHA on its own line, describe remaining work, and omit the Candidate commit field. A fresh session will continue that checkpoint.'
   if (kind === 'review') {
     contract +=
       ' Use a literal **Verdict:** Changes requested — reason when confirmed defects require code corrections, even if evidence is also missing. Reserve Blocked for unavailable evidence without confirmed defects. Do not decorate the verdict value. This is the pre-publication review. Evaluate every criterion applicable to the candidate. List PR creation and remote CI as pending delivery checks: the controller executes them only after a passing candidate review. Report their actual status without treating their scheduled order as a candidate defect.'
@@ -243,8 +243,10 @@ export function missionPacket(root, key) {
     const kind = def[2]
     const prompt = rolePrompt(m, store, def, workspace, base, candidate)
     const captured = readCaptured(store, revision)
+    const partial = captured && ['candidate','repair'].includes(kind)
+      ? /^\*\*Partial commit:\*\* ([a-f0-9]{40})\s*$/m.exec(captured)?.[1] : undefined
     const restart = captured && ['candidate', 'repair'].includes(kind) &&
-      git(workspace, 'rev-parse', 'HEAD') === (kind === 'repair' ? candidate.sha : base)
+      (partial || git(workspace, 'rev-parse', 'HEAD') === (kind === 'repair' ? candidate.sha : base))
     return {
       stage: m.stage,
       revision,
@@ -257,12 +259,13 @@ export function missionPacket(root, key) {
       url: 'https://github.com/' + m.repository + '/issues/' + m.number,
       reviewSource: ['review','regression'].includes(m.stage) ? worktree : undefined,
       briefName: m.brief,
-      captured,
+      captured: partial ? undefined : captured,
+      partial,
       role: def[0],
       requested: captured && !restart ? undefined : readChoices(m.ready.checkout)?.[def[0]],
       scratch,
       readonly: ['planning', 'review'].includes(m.stage),
-      prompt,
+      prompt: partial ? prompt + '\nResume the exact committed partial progress. Previous handoff:\n' + captured : prompt,
     }
   } catch (error) {
     if (scratch) rmSync(dirname(workspace), { recursive: true, force: true })

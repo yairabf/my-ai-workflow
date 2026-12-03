@@ -48,7 +48,7 @@ process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.
 `,{mode:0o700})
   const builder=fileURLToPath(new URL('../builder-plan.mjs',import.meta.url))
   const run=()=>spawnSync(process.execPath,[builder,'plan','example/demo','7'],{
-    encoding:'utf8',env:{...process.env,PATH:dir+':'+process.env.PATH,EW_BUILDER_WRITER:'writer',EW_BUILDER_READER:'reader'}})
+    encoding:'utf8',env:{...process.env,PATH:dir+':'+process.env.PATH,EW_PACK_REVISION:'b8730d0845328e88ea34b83a487b735cf54c9253',EW_BUILDER_WRITER:'writer',EW_BUILDER_READER:'reader'}})
   const first=run()
   assert.equal(first.status,1,first.stderr)
   const ticket=join(root,'tickets','42','7')

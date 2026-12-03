@@ -19,6 +19,28 @@ const tools = service ? serviceTools : scope ? localTools.filter(tool => tool.na
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const error = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } })
 let phase = 'new'
+const resource = {uri:'ew://mission/status',name:'Current project mission',mimeType:'application/json'}
+let subscribed = false
+let observed = null
+function readStatus() {
+  try { return serviceCall(service, localTools[1], {}) }
+  catch(error) {
+    if(error.code === 'missing_mission') return {stage:'idle'}
+    throw error
+  }
+}
+const timer = service && setInterval(() => {
+  if (!subscribed || phase !== 'ready' || process.stdout.writableNeedDrain) return
+  try {
+    const status=readStatus()
+    const revision=JSON.stringify([status.revision,status.pendingNotification])
+    if (observed !== revision) {
+      process.stdout.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/resources/updated',params:{uri:resource.uri}})+'\n')
+      observed=revision
+    }
+  } catch(error) { console.error('Status notification unavailable:',error.message) }
+}, 2000)
+timer?.unref?.()
 
 function dispatch(line) {
   let message
@@ -42,9 +64,21 @@ function dispatch(line) {
         typeof params.clientInfo?.name !== 'string' || typeof params.clientInfo?.version !== 'string')
       return error(id, -32602, 'Invalid initialization parameters.')
     phase = 'initializing'
-    result = { protocolVersion: '2025-06-18', capabilities: { tools: {} },
+    result = { protocolVersion: '2025-06-18', capabilities: service ? { tools: {}, resources:{subscribe:true} } : { tools: {} },
       serverInfo: { name: 'engineering-workflows-missions', version: '1' } }
   } else if (phase !== 'ready') return error(id, -32600, 'Initialize the session first.')
+  else if (service && method === 'resources/list') result = {resources:[resource]}
+  else if (service && ['resources/read','resources/subscribe','resources/unsubscribe'].includes(method)) {
+    if (params?.uri !== resource.uri) return error(id,-32602,'Unknown project resource.')
+    if (method === 'resources/read') {
+      try { result={contents:[{uri:resource.uri,mimeType:resource.mimeType,text:JSON.stringify(readStatus())}]} }
+      catch { return error(id,-32603,'Cannot read project status.') }
+    } else {
+      subscribed=method==='resources/subscribe'
+      observed=null
+      result={}
+    }
+  }
   else if (method === 'tools/list') {
     if (params?.cursor !== undefined && typeof params.cursor !== 'string')
       return error(id, -32602, 'Expected a string cursor.')

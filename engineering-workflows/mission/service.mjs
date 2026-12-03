@@ -102,7 +102,8 @@ export function serviceCall(config, tool, args) {
   }
   if (!mission || mission.number !== key.number || !/^plan-[0-9a-f]{64}\.md$/.test(args.plan))
     throw invalid('Specify the pending plan for the current ticket.')
-  return changeMission(store,'approve',[args.plan],previous,true)
+  const result = changeMission(store,'approve',[args.plan],previous,true)
+  return {...result,jobId:jobId(mission)}
 }
 
 // Invoked only inside the project's server-owned runner under an OS flock.

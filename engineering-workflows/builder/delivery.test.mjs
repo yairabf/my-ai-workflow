@@ -535,3 +535,17 @@ test('delivery status follows the recorded CI policy for the same head', async (
   delivery.ciPolicy = 'blocking'
   assert.match(nextAction(mission,true), /failed CI/)
 })
+
+test('standalone delivery failures retain the role, revision and failure reason', async () => {
+  const {dispatchDeliveryRole} = await import('./delivery-role.mjs')
+  for (const role of ['regression','complete']) {
+    let failure
+    const stage = (_writer, operation, data) => {
+      if (operation === 'failure') failure = data
+      else return JSON.stringify({revision:7,prompt:'Review the current delivered head.'})
+    }
+    const runRole = async () => { throw new Error('Reader unavailable') }
+    await assert.rejects(dispatchDeliveryRole({stage,runRole},role), /Reader unavailable/)
+    assert.deepEqual(failure,{revision:7,reason:role+' session: Reader unavailable'})
+  }
+})

@@ -8,7 +8,7 @@ const recipe = {requirements:[requirement]}
 const result = {...requirement, head, artifact:head, environment:'Node 22', exit:0, status:'Passed', source:'Local', observed:'ready'}
 const evidence = {head, artifact:head, environment:'Node 22', cleanCheckout:head, cleanup:{status:'Passed', actions:'Removed fixture'}, results:[result]}
 
-const receipt = {head,artifact:head,environment:'Node 22',clean:true,cleaned:true,commands:[{command:requirement.command,sourceHead:head,exit:0,output:'ready'}]}
+const receipt = {head,artifact:head,environment:'Node 22',clean:true,cleaned:true,sessionId:'fixture-session',commands:[{command:requirement.command,sourceHead:head,finalHead:head,sessionId:'fixture-session',exit:0,output:'ready'}]}
 
 test('complete exact-head evidence is required', () => {
   assert.doesNotThrow(() => validateRegressionEvidence(recipe,head,'Pass',evidence,receipt))
@@ -21,7 +21,7 @@ test('complete exact-head evidence is required', () => {
 test('blocked and reproducible failure are distinct', () => {
   assert.doesNotThrow(() => validateRegressionEvidence(recipe,head,'Blocked',{...evidence,reason:'runtime unavailable'}))
   const failed = {...result,status:'Failed',exit:1,repeatExit:1,reproduction:'reran command, same error'}
-  assert.doesNotThrow(() => validateRegressionEvidence(recipe,head,'Product failure',{...evidence,results:[failed]}, {...receipt,commands:[{command:requirement.command,sourceHead:head,exit:1,output:'ready'},{command:requirement.command,sourceHead:head,exit:1,output:'ready'}]}))
+  assert.doesNotThrow(() => validateRegressionEvidence(recipe,head,'Product failure',{...evidence,results:[failed]}, {...receipt,commands:[{command:requirement.command,sourceHead:head,finalHead:head,sessionId:'fixture-session',exit:1,output:'ready'},{command:requirement.command,sourceHead:head,finalHead:head,sessionId:'fixture-session',exit:1,output:'ready'}]}))
   assert.throws(() => validateRegressionEvidence(recipe,head,'Product failure',evidence))
 })
 
@@ -40,4 +40,15 @@ test('trusted execution is required and CI must match every recorded field', () 
   assert.doesNotThrow(() => validateRegressionEvidence(configured,head,'Pass',assessed,observed))
   for (const change of [{head:'other'},{artifact:'other'},{environment:'other'},{status:'Skipped'},{command:'other'}])
     assert.throws(() => validateRegressionEvidence(configured,head,'Pass',assessed,{...observed,ci:[{...ci,...change}]}))
+})
+
+test('local observations must belong to the current session and unchanged source', () => {
+  for (const change of [{sessionId:'other'}, {finalHead:'other'}, {output:'different'}, {exit:1}]) {
+    assert.throws(() => validateRegressionEvidence(recipe,head,'Pass',evidence,{
+      ...receipt,commands:[{...receipt.commands[0],...change}],
+    }), /not independently corroborated/)
+  }
+  for (const change of [{commands:[]}, {cleaned:false}]) {
+    assert.throws(() => validateRegressionEvidence(recipe,head,'Pass',evidence,{...receipt,...change}))
+  }
 })

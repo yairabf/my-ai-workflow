@@ -63,7 +63,7 @@ function recordPassingRegression(f, head) {
   const document = ['**Head:** '+head,'**PR:** https://github.com/example/demo/pull/8','**Recipe:** '+revision,'**Session:** '+session,'**Outcome:** Pass','## Evidence',JSON.stringify(evidence)].join('\n\n')
   const store = fixtureStore(f.state,process.cwd(),false)
   const file = store.saveArtifact('stage-output',issue+'\n\n'+document+'\n')
-  writeFileSync(join(f.state,'session-'+session+'.json'),JSON.stringify({sessionId:session,repository:'example/demo',number:7,revision:f.revision,stage:'regression',file,execution:{head,artifact:head,environment:'fixture',clean:true,cleaned:true,commands:[{command:requirement.command,sourceHead:head,exit:0,output:'option'}]},modelEvidence:{selected:{provider:'fixture',model:'fixture'}}}))
+  writeFileSync(join(f.state,'session-'+session+'.json'),JSON.stringify({sessionId:session,repository:'example/demo',number:7,revision:f.revision,stage:'regression',file,execution:{head,artifact:head,environment:'fixture',clean:true,cleaned:true,sessionId:session,commands:[{command:requirement.command,sourceHead:head,finalHead:head,sessionId:session,exit:0,output:'option'}]},modelEvidence:{selected:{provider:'fixture',model:'fixture'}}}))
   f.record('regression',document,'delivered')
 }
 

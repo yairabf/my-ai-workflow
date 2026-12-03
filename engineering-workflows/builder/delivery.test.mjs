@@ -19,7 +19,7 @@ function acceptedRegression(mission, checkout) {
   })
   mission.ready.checkout = checkout
   const candidate = mission.candidates.at(-1)
-  candidate.regression = [{validated:true,corroborated:true,outcome:'Pass',recipe:revision,head:candidate.sha,pr:mission.delivery.at(-1).pr}]
+  candidate.regression = [{validated:true,corroborated:true,executionVersion:2,outcome:'Pass',recipe:revision,head:candidate.sha,pr:mission.delivery.at(-1).pr}]
 }
 
 const workflowPages = (key, entries) => JSON.stringify([{total_count:entries.length,[key]:entries}])

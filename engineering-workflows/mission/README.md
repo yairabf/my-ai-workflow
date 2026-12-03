@@ -381,3 +381,5 @@ derive the commit from its repository. Upgrade an existing installation using
 the normal conflict-preserving upgrade before selecting a different pack pin.
 
 Run both trusted service containers as the mission-state owner with access to the Docker socket group. Mount the same state directory and registration in both. Role containers receive neither the registration nor the socket.
+
+After three failures at one revision, inspect the stored diagnostic. Once the cause is addressed, call `retry_mission` with the repository, issue, expected revision and the worker’s failureId. An old grant cannot authorize another retry.

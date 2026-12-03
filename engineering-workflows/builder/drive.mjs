@@ -81,7 +81,7 @@ export function checkoutReview(git, workspace, bundle, sha) {
 }
 
 function verifyStartingPoint(p, git) {
-  if (['review', 'repair', 'regression'].includes(p.stage) && git('rev-parse', 'HEAD') !== p.candidate)
+  if (['review', 'repair', 'regression'].includes(p.stage) && !p.partial && git('rev-parse', 'HEAD') !== p.candidate)
     throw new Error('Workspace HEAD differs from the recorded candidate. Reconcile it before resuming.')
   if (['implementation', 'repair'].includes(p.stage)) {
     const start = p.stage === 'repair' ? p.candidate : p.base

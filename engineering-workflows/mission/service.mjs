@@ -30,7 +30,12 @@ const approval = {
     properties:{...tools[0].inputSchema.properties, plan:{type:'string'}}},
 }
 delete approval.inputSchema.properties.markdown
-export const serviceTools = [...tools, approval]
+const retry = {
+  name: 'retry_mission', description: 'Authorize a fresh attempt after diagnosing an exhausted worker failure.',
+  inputSchema: {type: 'object', additionalProperties: false, required: ['repository','issue','expectedRevision','failureId'],
+    properties: {...tools[1].inputSchema.properties, expectedRevision:{type:'integer'}, failureId:{type:'string'}}},
+}
+export const serviceTools = [...tools, approval, retry]
 
 function current(config) {
   const store = openStore(config.state, pack, true)
@@ -86,6 +91,15 @@ export function serviceCall(config, tool, args) {
     const result = changeMission(store,'submit',[key,normalizeMarkdown(args.markdown)],previous,true)
     return {...result,jobId:jobId(store.read(result.revision).mission)}
   }
+  if (tool.name === 'retry_mission') {
+    if (!mission || key.number !== mission.number || store.revisions()[0] !== previous) throw invalid('Refresh the active mission revision.')
+    const {path,data} = checkpoint(config,mission)
+    if (data.failureId !== args.failureId || data.revision !== previous || data.failures < 3) throw invalid('Refresh the exhausted failure identifier.')
+    // The worker consumes each grant once. A replay cannot reset a subsequent failure.
+    try { writeFileSync(path + '.retry-' + data.failureId, '', {flag:'wx', mode:0o600}) }
+    catch (error) { if (error.code !== 'EEXIST') throw error }
+    return {revision:previous,jobId:jobId(mission)}
+  }
   if (!mission || mission.number !== key.number || !/^plan-[0-9a-f]{64}\.md$/.test(args.plan))
     throw invalid('Specify the pending plan for the current ticket.')
   return changeMission(store,'approve',[args.plan],previous,true)
@@ -97,13 +111,14 @@ export function tick(config, execute=execFileSync) {
   const {mission,revision}=current(config)
   if (!mission || !automatic.has(mission.stage)) return
   const {path,data}=checkpoint(config,mission)
-  if (data.nextAttempt > Date.now() || (data.revision===revision && data.failures>=3)) return
-  const failures=data.revision===revision ? data.failures ?? 0 : 0
+  const granted = data.failureId && existsSync(path + '.retry-' + data.failureId)
+  if (data.revision === revision && !granted && (data.nextAttempt > Date.now() || data.failures >= 3)) return
+  const failures=data.revision===revision && !granted ? data.failures ?? 0 : 0
   const run={revision,failures,stage:mission.stage,approvedPlan:mission.plans.at(-1)?.approved ?? null}
   save(path,run)
   try {
     execute(process.execPath,[builder,'run',config.repository,String(mission.number)],{
-      stdio:'inherit',env:{...process.env,EW_BUILDER_WRITER:config.writer,EW_BUILDER_READER:config.reader,
+      encoding:'utf8',maxBuffer:8*1024*1024,stdio:['ignore','ignore','pipe'],env:{...process.env,EW_BUILDER_WRITER:config.writer,EW_BUILDER_READER:config.reader,
         EW_BUILDER_NAMESPACE:basename(dirname(config.state)),EW_SERVICE_STATE:config.state,EW_PACK_REVISION:config.packRevision},
     })
     const latest = current(config)
@@ -113,6 +128,6 @@ export function tick(config, execute=execFileSync) {
     const latest=current(config)
     const failure=join(config.state,'failure-'+latest.revision+'.md')
     save(path,{revision:latest.revision,stage:latest.mission.stage,failures:(latest.revision===revision?failures:0)+1,
-      error:existsSync(failure)?readFileSync(failure,'utf8'):String(error.message),nextAttempt:Date.now()+10000})
+      failureId:randomUUID(),error:existsSync(failure)?readFileSync(failure,'utf8'):String(error.stderr || error.message).trim().slice(-2500),nextAttempt:Date.now()+10000})
   }
 }

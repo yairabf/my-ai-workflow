@@ -244,7 +244,9 @@ export function missionPacket(root, key) {
     }
     const candidate = m.candidates.at(-1)
     const kind = def[2]
-    const prompt = rolePrompt(m, store, def, workspace, base, candidate)
+    let prompt = rolePrompt(m, store, def, workspace, base, candidate)
+    const failure = join(store.root, 'failure-' + revision + '.md')
+    if (existsSync(failure)) prompt += '\nPrevious attempt at this revision: ' + readFileSync(failure, 'utf8')
     const captured = readCaptured(store, revision)
     const partial = captured && ['candidate','repair'].includes(kind)
       ? /^\*\*Partial commit:\*\* ([a-f0-9]{40})\s*$/m.exec(captured)?.[1] : undefined

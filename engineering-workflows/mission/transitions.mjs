@@ -167,7 +167,7 @@ function review(mission, text, store) {
     references(details, candidate.file, 'repair handoff')
     references(details, candidate.requestedBy.file, 'review requesting changes')
   }
-  const verdictLine = field(text, 'Verdict')
+  const verdictLine = field(text, 'Verdict').replace(/^\*\*(Pass|Changes requested|Blocked)\*\*(?=\s+[—-]\s+)/, '$1')
   const match = /^(Pass|Changes requested|Blocked)\s+[—-]\s+(\S.*)$/.exec(verdictLine)
   requireInput(match, 'Expected a review verdict of Pass, Changes requested, or Blocked followed by the reason.')
   const [, verdict] = match

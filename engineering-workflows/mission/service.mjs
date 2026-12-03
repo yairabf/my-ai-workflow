@@ -65,7 +65,15 @@ export function serviceCall(config, tool, args) {
   const {store,mission} = current(config)
   if (tool.name === 'mission_status') {
     const status = callTool(config.state,tool,args,config.repository)
-    const found = findMission(store,identity(status.repository,status.issue)).saved
+    const record = findMission(store,identity(status.repository,status.issue))
+    const found = record.saved
+    const candidate = found.mission.candidates.at(-1)
+    const regression = candidate?.regression?.at(-1)
+    if (record.current && status.stage === 'delivered' && regression?.validated && regression.corroborated &&
+        regression.outcome === 'Pass' && regression.head === status.candidateHead && regression.pr === status.prUrl)
+      status.nextAction = 'Await the merge decision for ' + status.prUrl + ' at ' + status.candidateHead + '.'
+    status.regression = regression ?? null
+    status.ci = found.mission.delivery.at(-1)?.ci ?? null
     const job = checkpoint(config,found.mission).data
     const paused = job.revision === found.revision && job.failures >= 3
     const pending = paused ? job.error : automatic.has(status.stage) ? null : status.nextAction
@@ -98,7 +106,9 @@ export function tick(config, execute=execFileSync) {
       stdio:'inherit',env:{...process.env,EW_BUILDER_WRITER:config.writer,EW_BUILDER_READER:config.reader,
         EW_BUILDER_NAMESPACE:basename(dirname(config.state)),EW_SERVICE_STATE:config.state,EW_PACK_REVISION:config.packRevision},
     })
-    save(path,{...run,failures:0,nextAttempt:Date.now()+10000})
+    const latest = current(config)
+    save(path,{revision:latest.revision,stage:latest.mission.stage,failures:0,
+      approvedPlan:latest.mission.plans.at(-1)?.approved ?? null,nextAttempt:Date.now()+10000})
   } catch(error) {
     const latest=current(config)
     const failure=join(config.state,'failure-'+latest.revision+'.md')

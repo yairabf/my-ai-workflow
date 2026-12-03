@@ -611,7 +611,30 @@ test('builder regression demonstrations through packet, capture and controller r
   await regress('Blocked','regression-blocked')
   assert.equal(currentRegression(saved().mission),false)
   assert.equal(JSON.parse(stage('packet')).kind,undefined)
-  assert.equal(sessions.size,3)
+  const blocked = saved().mission.candidates.at(-1).regression.at(-1)
+  const beforeRetry = saved().mission
+  const paused = await drive({reader:'reader',writer:'writer',
+    docker(args) { assert.equal(args[0],'inspect'); return 'fixture-image' },
+    stage(_writer,op,data) { return stage(op,data) },
+    runRole() { assert.fail('Blocked regression dispatched without operator decision') },
+  })
+  assert.match(paused,/regression-blocked/)
+  f.record('delivery',deliver(c,'Passed','Resolved'),'regression-blocked')
+  f.reject('continue','No resolution field', /Resolution/)
+  const resolution = '**Resolution:** Required fixture restored.'
+  const stale = f.raw(['--at',String(f.revision-1),'record','continue',f.file(resolution)])
+  assert.notEqual(stale.status,0)
+  f.record('continue',resolution,'regression')
+  f.reject('continue',resolution,/during regression/)
+  assert.equal(saved().mission.round,beforeRetry.round)
+  assert.equal(saved().mission.failedRepairs,beforeRetry.failedRepairs)
+  await regress('Pass','delivered')
+  assert.ok(currentRegression(saved().mission))
+  const history = saved().mission.candidates.at(-1).regression
+  assert.deepEqual(history.at(-2),blocked)
+  assert.equal(history.at(-1).head,c)
+  assert.notEqual(history.at(-1).session,blocked.session)
+  assert.equal(sessions.size,4)
   for (const session of sessions) {
     const receipt = JSON.parse(readFileSync(join(f.state,'session-'+session+'.json'),'utf8'))
     assert.equal(receipt.execution.sessionId,session)

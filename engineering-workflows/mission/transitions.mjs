@@ -228,7 +228,7 @@ function delivery(mission, text, store, observedChange = false) {
   const file = store.saveArtifact('delivery', text)
   mission.delivery.push({ file, pr, head, ci, verificationChecks, advisory, advisoryEvidence, changed })
   if (changed) mission.stage = 'delivery-head-changed'
-  else mission.stage = deliveryReady(policy,ci,advisory) ? (currentRegression(mission) ? 'delivered' : 'regression') : 'delivery'
+  else if (mission.stage !== 'regression-blocked') mission.stage = deliveryReady(policy,ci,advisory) ? (currentRegression(mission) ? 'delivered' : 'regression') : 'delivery'
 }
 
 function regression(mission, text, store) {
@@ -303,6 +303,10 @@ export function record(mission, kind, text, store) {
     case 'review': return review(mission, text, store)
     case 'evidence': return note(mission, kind, text, store, 'review-blocked', 'review')
     case 'continue':
+      if (mission.stage === 'regression-blocked') {
+        field(text, 'Resolution')
+        return note(mission, kind, text, store, 'regression-blocked', 'regression')
+      }
       note(mission, kind, text, store, 'repair-paused', 'repair')
       mission.round++
       return

@@ -28,7 +28,7 @@ const next = {
   delivery: 'Follow GitHub delivery for the passing SHA and record the PR, CI, and advisory review results.',
   'delivery-head-changed': 'Submit the reported PR head as a candidate for fresh review before delivering it.',
   regression: 'Run independent Regression for the reviewed PR head.',
-  'regression-blocked': 'Resolve missing regression coverage before retrying.',
+  'regression-blocked': 'Resolve missing regression coverage, then use record continue with a Resolution field and the current revision to authorize one retry.',
   delivered: 'Run Complete to apply an effective merge grant or confirm an explicit human merge of the current head.',
 }
 

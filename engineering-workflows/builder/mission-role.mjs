@@ -1,3 +1,5 @@
+import { currentRegression } from '../mission/regression.mjs'
+import { readRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import { resolvedApprovalProject } from '../mission/approval-settings.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, realpathSync, readFileSync } from 'node:fs'
@@ -16,6 +18,7 @@ const definitions = {
   planning: ['plan', 'implementation-plan.md', 'plan'],
   implementation: ['implement', 'implementation-handoff.md', 'candidate'],
   repair: ['implement', 'implementation-handoff.md', 'repair'],
+  regression: ['regression', 'regression-handoff.md', 'regression'],
   review: ['review', 'independent-review.md', 'review'],
 }
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
@@ -31,7 +34,7 @@ export function roleInputs(m, store) {
   if (m.stage === 'repair')
     inputs.push(
       candidate.file,
-      candidate.reviews.at(-1).file,
+      candidate.regression?.at(-1)?.outcome === 'Product failure' ? candidate.regression.at(-1).file : candidate.reviews.at(-1).file,
       m.notes.findLast((note) => note.kind === 'continue')?.file,
     )
   if (m.stage === 'review') {
@@ -39,6 +42,7 @@ export function roleInputs(m, store) {
     for (const n of m.notes.filter((n) => n.kind === 'evidence' && n.candidateIndex === m.candidates.length - 1))
       inputs.push(n.file)
   }
+  if (m.stage === 'regression') inputs.push(candidate.reviews.at(-1).file, m.delivery.at(-1).file)
   const repairFacts =
     m.stage === 'review' && candidate.round
       ? [
@@ -160,6 +164,7 @@ function rolePrompt(m, store, def, workspace, base, candidate) {
       throw new Error('Thermo instructions resolve outside the prepared checkout.')
     contract += '\nThermo instructions:\n' + readFileSync(thermo, 'utf8')
   }
+  if (kind === 'regression') contract += '\nCurrent recipe: ' + JSON.stringify(readRecipe(m.ready.checkout)) + '\nPR: ' + m.delivery.at(-1).pr + '\nHead: ' + candidate.sha
   return [
     readFileSync(join(dir, 'SKILL.md'), 'utf8'),
     readFileSync(join(dir, 'references', template), 'utf8'),
@@ -183,6 +188,7 @@ export function missionPacket(root, key) {
   }
   if (m.stage === 'implementation' && m.plans.at(-1)?.authority?.startsWith('Advance project grant') && m.projectId === undefined)
     throw new Error('An advance-approved remote plan lacks a resolved repository ID. Revise and explicitly approve the plan before proceeding.')
+  if (m.stage === 'delivered' && !currentRegression(m)) m.stage = 'regression'
   const def = definitions[m.stage]
   if (m.stage === 'delivered' && hasMergeAttempt(store, m)) return {stage: m.stage, kind: 'complete', revision}
   if (['delivery', 'delivered'].includes(m.stage)) {
@@ -218,10 +224,10 @@ export function missionPacket(root, key) {
   const home = projectDirectory(projectDirectory(root, 'role-workspaces'), m.ready.file)
   const worktree = m.candidates.at(-1)?.worktree ?? join(home, 'implementation')
   const branch = 'workflow/issue-' + m.number
-  const scratch = ['planning', 'investigation', 'review'].includes(m.stage)
+  const scratch = ['planning', 'investigation', 'review', 'regression'].includes(m.stage)
   const workspace = scratch ? join(mkdtempSync(join(home, 'session-')), 'checkout') : worktree
   try {
-    if ((scratch && m.stage !== 'review') || (m.stage === 'implementation' && !existsSync(workspace)))
+    if ((scratch && !['review','regression'].includes(m.stage)) || (m.stage === 'implementation' && !existsSync(workspace)))
       cloneBase(m.ready.checkout, workspace, base === 'unborn' ? null : base, scratch ? m.ready.base : branch)
     let author
     if (['implementation', 'repair'].includes(m.stage)) {
@@ -246,7 +252,7 @@ export function missionPacket(root, key) {
       author,
       candidate: candidate?.sha,
       url: 'https://github.com/' + m.repository + '/issues/' + m.number,
-      reviewSource: m.stage === 'review' ? worktree : undefined,
+      reviewSource: ['review','regression'].includes(m.stage) ? worktree : undefined,
       briefName: m.brief,
       captured,
       role: def[0],

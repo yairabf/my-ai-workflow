@@ -1,8 +1,10 @@
+import { validateRegressionEvidence, currentRegression, parseRegressionEvidence } from './regression.mjs'
+import { readRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import { readDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { ready as deliveryReady } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 import { parseVerificationChecks } from '../builder/verification.mjs'
-import { lstatSync, realpathSync } from 'node:fs'
-import { isAbsolute, resolve } from 'node:path'
+import { lstatSync, realpathSync, readFileSync } from 'node:fs'
+import { isAbsolute, resolve, join } from 'node:path'
 import { containsPath, InputError, operatorFile, requireInput } from './store.mjs'
 
 const shaPattern = /^[a-f0-9]{40}$|^[a-f0-9]{64}$/i
@@ -138,7 +140,7 @@ function candidate(mission, text, store, repair) {
     'Use a dedicated implementation worktree separate from the readiness checkout.')
   let requestedBy
   if (repair) {
-    requestedBy = replacing ? previous.requestedBy : { sha: previous.sha, file: previous.reviews.at(-1).file }
+    requestedBy = replacing ? previous.requestedBy : { sha: previous.sha, file: previous.regression?.at(-1)?.outcome === 'Product failure' ? previous.regression.at(-1).file : previous.reviews.at(-1).file }
     requireInput(branch === previous.branch && worktree === previous.worktree,
       'Use the dedicated branch and worktree from the preceding candidate.')
     const details = populatedSection(text, 'Repair details')
@@ -189,7 +191,7 @@ function review(mission, text, store) {
 }
 
 function delivery(mission, text, store, observedChange = false) {
-  const deliveryStages = ['delivery', 'delivered']
+  const deliveryStages = ['delivery', 'delivered', 'regression', 'regression-blocked']
   const stages = observedChange && mission.delivery.length
     ? [...deliveryStages, 'delivery-head-changed', 'review', 'review-blocked', 'repair', 'repair-paused']
     : deliveryStages
@@ -226,7 +228,35 @@ function delivery(mission, text, store, observedChange = false) {
   const file = store.saveArtifact('delivery', text)
   mission.delivery.push({ file, pr, head, ci, verificationChecks, advisory, advisoryEvidence, changed })
   if (changed) mission.stage = 'delivery-head-changed'
-  else mission.stage = deliveryReady(policy,ci,advisory) ? 'delivered' : 'delivery'
+  else if (mission.stage !== 'regression-blocked') mission.stage = deliveryReady(policy,ci,advisory) ? (currentRegression(mission) ? 'delivered' : 'regression') : 'delivery'
+}
+
+function regression(mission, text, store) {
+  atStage(mission, 'regression', 'regression', 'regression-blocked', 'delivered')
+  const candidate = mission.candidates.at(-1), delivery = mission.delivery.at(-1)
+  const {recipe, revision} = readRecipe(mission.ready.checkout)
+  requireInput(candidate.reviews.at(-1)?.verdict === 'Pass' && !delivery.changed &&
+    field(text, 'Head') === candidate.sha && delivery.head === candidate.sha && field(text, 'PR') === delivery.pr &&
+    field(text, 'Recipe') === revision, 'Regression must match the reviewed PR and current recipe.')
+  const outcome = field(text, 'Outcome')
+  requireInput(['Pass','Product failure','Blocked'].includes(outcome), 'Invalid regression outcome.')
+  const session = field(text, 'Session')
+  requireInput(/^[a-f0-9-]{36}$/.test(session), 'Expected dispatched regression session ID.')
+  const receipt = JSON.parse(readFileSync(join(store.root, 'session-' + session + '.json'), 'utf8'))
+  requireInput(receipt.sessionId === session && receipt.repository === mission.repository && receipt.number === mission.number &&
+    receipt.stage === mission.stage && receipt.revision === store.revisions()[0] &&
+    receipt.modelEvidence?.selected?.model && receipt.modelEvidence?.selected?.provider &&
+    readFileSync(store.artifact(receipt.file), 'utf8').trim() === text.trim(), 'Regression requires the current trusted launch receipt.')
+  const evidence = parseRegressionEvidence(text)
+  requireInput(receipt.execution?.cleaned === true && receipt.execution.sessionId === session, 'Regression execution must match the dispatched session.')
+  validateRegressionEvidence(recipe, candidate.sha, outcome, evidence, receipt.execution)
+  const file = store.saveArtifact('regression', text)
+  ;(candidate.regression ??= []).push({file, outcome, session, validated: true, corroborated: true, executionVersion: 3, recipe: revision, head: candidate.sha, pr: delivery.pr})
+  if (outcome === 'Product failure') {
+    if (candidate.round) mission.failedRepairs++
+    mission.stage = mission.failedRepairs >= 2 ? 'repair-paused' : 'repair'
+    if (mission.stage === 'repair') mission.round++
+  } else mission.stage = outcome === 'Pass' ? (deliveryReady(readDeliverySettings(mission.ready.checkout), delivery.ci, delivery.advisory) ? 'delivered' : 'delivery') : 'regression-blocked'
 }
 
 function note(mission, kind, text, store, stage, next = stage) {
@@ -273,9 +303,14 @@ export function record(mission, kind, text, store) {
     case 'review': return review(mission, text, store)
     case 'evidence': return note(mission, kind, text, store, 'review-blocked', 'review')
     case 'continue':
+      if (mission.stage === 'regression-blocked') {
+        field(text, 'Resolution')
+        return note(mission, kind, text, store, 'regression-blocked', 'regression')
+      }
       note(mission, kind, text, store, 'repair-paused', 'repair')
       mission.round++
       return
+    case 'regression': return regression(mission, text, store)
     case 'delivery': return delivery(mission, text, store)
     case 'head-changed': return delivery(mission, text, store, true)
     default: throw new InputError('Unknown handoff kind. Run --help.')

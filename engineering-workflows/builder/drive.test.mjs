@@ -469,3 +469,29 @@ process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.
     assert.equal(effectiveApproval(store,mission,'merge').allowed,false)
   } finally {lock('unlock')}
 })
+
+test('regression capture uses adapter observations, not returned handoff commands', async () => {
+  const head = 'a'.repeat(40)
+  let captured
+  const packet = {kind:'regression', stage:'regression', role:'regression', revision:1,
+    workspace:'/root/role-workspaces/run/checkout', candidate:head, prompt:'verify', scratch:true}
+  await drive({root:'/root', source:'/source', writer:'writer', reader:'reader',
+    docker(args) {
+      if (args.includes('rev-parse')) return head
+      if (args.includes('status')) return ''
+      return 'fixture'
+    },
+    stage(_writer, action, data) {
+      if (action === 'packet') return JSON.stringify(captured ? {} : packet)
+      if (action === 'capture') captured = data
+      return ''
+    },
+    runRole(_reader, _staging, _prompt, _box, sessionId, _role, _requested, observe) {
+      observe({sessionId, command:'actual', sourceHead:head, finalHead:head, exit:1, output:'failure'})
+      return {sessionId, result:'handoff', commands:[{command:'fabricated',exit:0}]}
+    },
+  })
+  assert.equal(captured.execution.cleaned,true)
+  assert.equal(captured.execution.sessionId,captured.sessionId)
+  assert.deepEqual(captured.execution.commands.map(r => [r.command,r.exit]), [['actual',1]])
+})

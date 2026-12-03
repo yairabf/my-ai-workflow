@@ -1,7 +1,9 @@
+import { saveRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
+import { openStore as fixtureStore } from './store.mjs'
 import { callTool, tools } from './tools.mjs'
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -49,7 +51,20 @@ function fixture(t) {
   function saved(prefix) {
     return readdirSync(state).find((name) => name.startsWith(prefix + '-') && name.endsWith('.md'))
   }
-  return { dir, state, target, worktree, raw, accept, record, reject, setup, submit, saved, file, get revision() { return revision } }
+  return { dir, state, target, worktree, raw, accept, record, reject, setup, submit, saved, file, syncRevision(value) { revision = value }, get revision() { return revision } }
+}
+
+function recordPassingRegression(f, head) {
+  assert.equal(spawnSync('git',['init','-q',f.target]).status,0)
+  const requirement = {id:'help',command:'node cli.mjs --help',expected:'option'}
+  const {revision} = saveRecipe(f.target,{runtime:'Node 22',dependencies:'none',build:'none',environment:'fixture',readiness:'none',fixtures:'none',cleanup:'remove fixture',ci:'none',requirements:[requirement]})
+  const session = '12345678-1234-4234-8234-123456789abc'
+  const evidence = {head,artifact:head,environment:'fixture',cleanCheckout:head,cleanup:{status:'Passed',actions:'removed fixture'},results:[{...requirement,head,artifact:head,environment:'fixture',source:'Local',status:'Passed',exit:0,observed:'option'}]}
+  const document = ['**Head:** '+head,'**PR:** https://github.com/example/demo/pull/8','**Recipe:** '+revision,'**Session:** '+session,'**Outcome:** Pass','## Evidence',JSON.stringify(evidence)].join('\n\n')
+  const store = fixtureStore(f.state,process.cwd(),false)
+  const file = store.saveArtifact('stage-output',issue+'\n\n'+document+'\n')
+  writeFileSync(join(f.state,'session-'+session+'.json'),JSON.stringify({sessionId:session,repository:'example/demo',number:7,revision:f.revision,stage:'regression',file,execution:{head,artifact:head,environment:'fixture',clean:true,cleaned:true,sessionId:session,commands:[{command:requirement.command,sourceHead:head,finalHead:head,sessionId:session,exit:0,output:'option'}]},modelEvidence:{selected:{provider:'fixture',model:'fixture'}}}))
+  f.record('regression',document,'delivered')
 }
 
 function prepare(f) {
@@ -212,7 +227,7 @@ test('requires approval of the current revision and fresh review when the PR hea
   f.record('candidate', implementation(f, approved, commits[2]), 'review')
   f.record('review', review(approved, commits[2], 'Pass — reviewed the new head'), 'delivery')
   f.reject('delivery', deliver(commits[0], 'Passed', 'Resolved'), /superseded candidate SHA/)
-  f.record('delivery', deliver(commits[2], 'Passed', 'Resolved'), 'delivered')
+  f.record('delivery', deliver(commits[2], 'Passed', 'Resolved'), 'regression')
   assert.match(f.raw(['status']).stdout, /CI: Passed · Advisory review: Resolved/)
   f.record('head-changed', deliver(commits[0], 'Passed', 'Resolved'), 'delivery-head-changed')
   f.reject('delivery', deliver(commits[0], 'Passed', 'Resolved'), /during delivery-head-changed/)
@@ -228,7 +243,8 @@ test('requires approval of the current revision and fresh review when the PR hea
   assert.match(freshReview, /Unsuccessful repairs: 0/)
   const freshDelivery = f.record('review', review(approved, commits[0], 'Pass — reviewed the returning head'), 'delivery')
   assert.doesNotMatch(freshDelivery, /CI: Passed/)
-  f.record('delivery', deliver(commits[0], 'Passed', 'Resolved'), 'delivered')
+  f.record('delivery', deliver(commits[0], 'Passed', 'Resolved'), 'regression')
+  recordPassingRegression(f, commits[0])
   const delivered = status()
   assert.equal(delivered.prUrl, 'https://github.com/example/demo/pull/8')
   f.accept(['submit', 'example/new', '7', f.file('New goal.')], 'preparation')
@@ -323,8 +339,8 @@ test('builder records identical CI evidence after fresh review and deduplicates 
   const status = refresh(f.revision)
   assert.match(status, /PR: https:\/\/github.com\/example\/demo\/pull\/8/)
   assert.match(status, /CI: Passed · Advisory review: Resolved/)
-  assert.match(status, /Next: .*merge/i)
-  assert.equal(refresh(f.revision + 1), status)
+  assert.match(status, /Next: .*Regression/)
+  assert.throws(() => refresh(f.revision + 1), /Mission changed before delivery/)
 })
 
 test('resuming an approved empty repository revisits investigation and approval on its initial commit', async t => {
@@ -395,7 +411,8 @@ test('complete can verify a delivered ticket after another mission starts', asyn
   const approved = filename(f.accept(['approve', pending], 'implementation'), 'Approved plan')
   f.record('candidate', implementation(f, approved, commits[0]), 'review')
   f.record('review', review(approved, commits[0], 'Pass — verified'), 'delivery')
-  f.record('delivery', deliver(commits[0], 'Passed', 'Resolved'), 'delivered')
+  f.record('delivery', deliver(commits[0], 'Passed', 'Resolved'), 'regression')
+  recordPassingRegression(f, commits[0])
   const deliveredRevision = f.revision
   const next = join(f.dir, 'next.md')
   writeFileSync(next, 'https://github.com/example/demo/issues/8\n\nAnother mission.')
@@ -468,4 +485,161 @@ test('advance approval accepts literal markup but pauses for actual template pla
     const status = f.record('plan',plan,placeholder ? 'approval' : 'implementation')
     assert.match(status,placeholder ? /readiness must be confirmed/ : /Plan approval authority: Advance project grant/)
   }
+})
+
+test('builder regression demonstrations through packet, capture and controller result', async t => {
+  const {drive} = await import('../builder/drive.mjs')
+  const {install} = await import('../install.mjs')
+  const {saveChoices} = await import('../.agents/skills/workflow-initiate/scripts/model-settings.mjs')
+  const {proposedChoices} = await import('../.agents/skills/workflow-initiate/scripts/model-preferences.mjs')
+  const {currentRegression} = await import('./regression.mjs')
+  const {mergeReviewedPR} = await import('../builder/merge.mjs')
+  const f = fixture(t)
+  const git = (cwd,...args) => execFileSync('git',args,{cwd,encoding:'utf8'}).trim()
+  git(f.target,'init','-q','-b','main')
+  install(f.target, commits[4])
+  for (const root of ['.agents','.claude']) assert.ok(existsSync(join(f.target,root,'skills/workflow-regression/SKILL.md')))
+  const choices = proposedChoices('openai-codex',['gpt-6.2-sol','gpt-6.1-terra','gpt-6-luna'])
+  saveChoices(f.target,choices)
+  const requirement = {id:'help',command:'node cli.mjs',expected:'option'}
+  const recipe = {runtime:process.version,dependencies:'none',build:'none',environment:'fixture',readiness:'none',fixtures:'none',cleanup:'remove fixture',ci:'none',requirements:[requirement]}
+  const {revision:recipeId} = saveRecipe(f.target,recipe)
+  git(f.worktree,'init','-q','-b','feature/help')
+  const commit = text => {
+    writeFileSync(join(f.worktree,'cli.mjs'),text)
+    git(f.worktree,'add','.')
+    git(f.worktree,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture')
+    return git(f.worktree,'rev-parse','HEAD')
+  }
+  const a = commit('console.log("option")')
+  f.setup += '\n**Starting commit:** '+a
+  const approved = filename(f.accept(['approve',filename(f.record('plan',prepare(f),'approval'),'Pending plan')],'implementation'),'Approved plan')
+  const store = fixtureStore(f.state,process.cwd(),false)
+  const saved = () => store.read(store.revisions()[0])
+  const stagePath = fileURLToPath(new URL('../builder/stage.mjs',import.meta.url))
+  const stage = (op,data) => execFileSync(process.execPath,[stagePath,op,f.dir,'example/demo','7'],{encoding:'utf8',input:JSON.stringify(data ?? {} )}).trim()
+  const sessions = new Set()
+  async function regress(outcome, expectedStage, fault) {
+    let packet, removed = false
+    const attempt = drive({root:f.dir,source:f.dir,writer:'writer',reader:'reader',
+      stage(_writer,op,data) {
+        if (op === 'packet') {
+          if (packet) return '{}'
+          packet = JSON.parse(stage(op))
+          assert.equal(packet.kind,'regression')
+          assert.deepEqual(packet.requested,choices.regression)
+          // Replace Docker transport with a local detached clone of the packet source.
+          git(f.dir,'clone','-q','--no-local',packet.reviewSource,packet.workspace)
+          git(packet.workspace,'checkout','-q','--detach',packet.candidate)
+          return JSON.stringify({...packet,reviewSource:undefined})
+        }
+        return stage(op,data)
+      },
+      docker(args) {
+        if (args[0] === 'inspect' || args[0] === 'run') return 'fixture-box'
+        if (args[0] === 'rm') {
+          if (fault === 'cleanup' && !removed) {removed = true; throw Error('Interrupted cleanup')}
+          removed = true; return ''
+        }
+        if (args.includes('git')) return git(packet.workspace,...args.slice(args.indexOf('git')+1))
+        if (args.includes('sh')) return 'fixture'
+        if (args.includes('rm')) {rmSync(args.at(-1),{recursive:true,force:true}); return ''}
+        if (args.includes('test')) {assert.ok(!existsSync(args.at(-1))); return ''}
+        throw Error('Unexpected fixture operation '+args)
+      },
+      runRole(_reader,_staging,_prompt,_box,sessionId,role,requested,observe) {
+        assert.equal(role,'regression')
+        assert.deepEqual(requested,choices.regression)
+        assert.ok(!sessions.has(sessionId)); sessions.add(sessionId)
+        const head = packet.candidate
+        const evidence = {head,artifact:head,environment:'fixture',cleanCheckout:head,cleanup:{status:'Passed',actions:'No role-owned resources require separate cleanup'},results:[]}
+        if (outcome === 'Blocked') evidence.reason = 'Required fixture unavailable'
+        else {
+          const attempts = outcome === 'Pass' ? 1 : 2
+          for (let i=0;i<attempts;i++) {
+            const run = spawnSync(process.execPath,['cli.mjs'],{cwd:packet.workspace,encoding:'utf8'})
+            const output = run.stdout.trim()
+            assert.equal(run.status,outcome === 'Pass' ? 0 : 1)
+            observe({sessionId,command:requirement.command,sourceHead:git(packet.workspace,'rev-parse','HEAD'),finalHead:git(packet.workspace,'rev-parse','HEAD'),exit:run.status,output})
+            if (!i) evidence.results.push({...requirement,head,artifact:head,environment:'fixture',source:'Local',status:run.status ? 'Failed':'Passed',exit:run.status,observed:output,...(run.status ? {repeatExit:1,reproduction:'Repeated same command'}:{})})
+          }
+        }
+        return {sessionId,modelEvidence:{selected:requested},result:[issue,'**Head:** '+head,'**PR:** https://github.com/example/demo/pull/8','**Recipe:** '+recipeId,'**Session:** '+sessionId,'**Outcome:** '+outcome,'## Evidence',(fault === 'malformed' ? 'Unexpected prose\n' : '')+JSON.stringify(evidence)].join('\n\n')}
+      },
+    })
+    if (fault) {
+      await assert.rejects(attempt, /Interrupted cleanup|Builder operation failed/)
+      assert.equal(saved().mission.stage,'regression')
+      assert.ok(!existsSync(join(f.state,'role-result-'+saved().revision)))
+      assert.ok(!existsSync(packet.workspace))
+      return packet.workspace
+    }
+    await attempt
+    assert.ok(removed && !existsSync(packet.workspace) && existsSync(f.worktree))
+    assert.equal(saved().mission.stage,expectedStage)
+    f.syncRevision(saved().revision)
+  }
+  f.record('candidate',implementation(f,approved,a),'review')
+  f.record('review',review(approved,a,'Pass - verified'),'delivery')
+  f.record('delivery',deliver(a,'Passed','Resolved'),'regression')
+  const interrupted = await regress('Pass','regression','cleanup')
+  const malformed = await regress('Pass','regression','malformed')
+  assert.notEqual(interrupted,malformed)
+  sessions.clear()
+  await regress('Pass','delivered')
+  assert.ok(currentRegression(saved().mission))
+  saveRecipe(f.target,{...recipe,cleanup:'changed cleanup requirement'})
+  assert.equal(currentRegression(saved().mission),false)
+  saveRecipe(f.target,recipe)
+  assert.ok(currentRegression(saved().mission))
+  const b = commit('console.log("missing"); process.exit(1)')
+  f.record('head-changed',deliver(b,'Pending','Pending'),'delivery-head-changed')
+  f.record('candidate',implementation(f,approved,b),'review')
+  f.record('review',review(approved,b,'Pass - verified'),'delivery')
+  f.record('delivery',deliver(b,'Passed','Resolved'),'regression')
+  assert.equal(currentRegression(saved().mission),false)
+  assert.throws(()=>mergeReviewedPR(store,saved(),()=>assert.fail('host contacted')), /passing delivery/)
+  await regress('Product failure','repair')
+  const failure = saved().mission.candidates.at(-1).regression.at(-1).file
+  const c = commit('console.log("option");')
+  f.record('repair',implementation(f,approved,c,'## Repair details\n\n'+failure+' '+b),'review')
+  const repaired = saved().mission.candidates.at(-1)
+  assert.equal(repaired.requestedBy.file,failure)
+  f.record('review',review(approved,c,'Pass - verified','## Repair review\n\n'+repaired.file+' '+failure),'delivery')
+  f.record('delivery',deliver(c,'Passed','Resolved'),'regression')
+  assert.equal(currentRegression(saved().mission),false)
+  await regress('Blocked','regression-blocked')
+  assert.equal(currentRegression(saved().mission),false)
+  assert.equal(JSON.parse(stage('packet')).kind,undefined)
+  const blocked = saved().mission.candidates.at(-1).regression.at(-1)
+  const beforeRetry = saved().mission
+  const paused = await drive({reader:'reader',writer:'writer',
+    docker(args) { assert.equal(args[0],'inspect'); return 'fixture-image' },
+    stage(_writer,op,data) { return stage(op,data) },
+    runRole() { assert.fail('Blocked regression dispatched without operator decision') },
+  })
+  assert.match(paused,/regression-blocked/)
+  f.record('delivery',deliver(c,'Passed','Resolved'),'regression-blocked')
+  f.reject('continue','No resolution field', /Resolution/)
+  const resolution = '**Resolution:** Required fixture restored.'
+  const stale = f.raw(['--at',String(f.revision-1),'record','continue',f.file(resolution)])
+  assert.notEqual(stale.status,0)
+  f.record('continue',resolution,'regression')
+  f.reject('continue',resolution,/during regression/)
+  assert.equal(saved().mission.round,beforeRetry.round)
+  assert.equal(saved().mission.failedRepairs,beforeRetry.failedRepairs)
+  await regress('Pass','delivered')
+  assert.ok(currentRegression(saved().mission))
+  const history = saved().mission.candidates.at(-1).regression
+  assert.deepEqual(history.at(-2),blocked)
+  assert.equal(history.at(-1).head,c)
+  assert.notEqual(history.at(-1).session,blocked.session)
+  assert.equal(sessions.size,4)
+  for (const session of sessions) {
+    const receipt = JSON.parse(readFileSync(join(f.state,'session-'+session+'.json'),'utf8'))
+    assert.equal(receipt.execution.sessionId,session)
+    assert.equal(receipt.execution.cleaned,true)
+    assert.deepEqual(receipt.modelEvidence.selected,choices.regression)
+  }
+  assert.equal(saved().mission.candidates[0].regression[0].outcome,'Pass')
 })

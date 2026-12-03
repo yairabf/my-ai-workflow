@@ -1,3 +1,4 @@
+import { currentRegression } from '../mission/regression.mjs'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -18,12 +19,13 @@ export function deliveryRole(store, saved, role, handoff, observe = observePR) {
   const delivery = mission.delivery.at(-1)
   const candidate = mission.candidates.at(-1)
   const review = candidate?.reviews.at(-1)
-  if (!['delivery', 'delivered'].includes(mission.stage) || !delivery || delivery.changed ||
+  if (!['delivery', 'delivered', 'regression'].includes(mission.stage) || !delivery || delivery.changed ||
       candidate?.sha !== delivery.head || review?.verdict !== 'Pass')
     throw new Error('A published, independently reviewed head is required.')
   const url = delivery.pr
   const sha = candidate.sha
   let merge, authority
+  if (role === 'complete' && !currentRegression(mission)) throw new Error('Current passing regression required.')
   if (role !== 'pr') {
     const outcome = role === 'complete' && observe === observePR
       ? mergeReviewedPR(store, saved) : null

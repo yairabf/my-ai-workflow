@@ -1,3 +1,4 @@
+import { currentRegression } from '../mission/regression.mjs'
 import { readDeliverySettings, confirmedConnection } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { ready } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 import { execFileSync } from 'node:child_process'
@@ -71,6 +72,7 @@ export function mergeReviewedPR(store, saved, gh = host) {
       !ready(policy,delivery.ci,delivery.advisory) ||
       candidate?.sha !== delivery.head || candidate.reviews.at(-1)?.verdict !== 'Pass')
     throw new Error('Waiting for a passing delivery of the independently reviewed head.')
+  if (!currentRegression(mission)) throw new Error('Current passing regression evidence required before merge.')
   const observe = () => JSON.parse(gh('pr', 'view', delivery.pr, '--repo', mission.repository, '--json', fields))
   const path = attemptPath(store, mission, delivery)
   const readAttempt = () => existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null

@@ -12,12 +12,13 @@ import { checkSkill, command, prerequisites, skillRoots } from './prerequisites.
 const roles = [
   { id: 'workflow-initiate', requiredFiles: [
     'references/preparation.md', 'references/prerequisites.json', 'references/readiness.md', 'scripts/marker.mjs',
-    'references/delivery.md', 'scripts/delivery-settings.mjs',
+    'references/delivery.md', 'scripts/delivery-settings.mjs', 'scripts/regression-settings.mjs',
   ] },
   { id: 'workflow-investigate', requiredFiles: ['references/investigation-brief.md', 'references/task-source.md'] },
   { id: 'workflow-plan', requiredFiles: ['references/implementation-plan.md'] },
   { id: 'workflow-implement', requiredFiles: ['references/implementation-handoff.md'] },
   { id: 'workflow-pr', requiredFiles: ['scripts/check-pr.mjs', 'scripts/delivery-gates.mjs', 'scripts/advisory-evidence.mjs'] },
+  { id: 'workflow-regression', requiredFiles: ['references/regression-handoff.md'] },
   { id: 'workflow-complete', requiredFiles: [] },
   { id: 'workflow-review', requiredFiles: ['references/independent-review.md'] },
 ]

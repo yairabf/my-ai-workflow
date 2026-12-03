@@ -85,7 +85,7 @@ facts supplied by each role.
 | `record review FILE` | Use the independent review template. Name the exact SHA under Candidate and the saved approved filename under Mission and approved plan. Set Target and base to `OWNER/REPO` and add Base branch and full Base commit fields. Set Verdict to `Pass — reason`, `Changes requested — reason`, or `Blocked — reason`. A passing or changes-requested report includes Acceptance criteria and Thermo review and required changes. |
 | `record evidence FILE` | To resume a blocked review, give the exact Candidate SHA and the missing evidence. Keep the blocked report as part of the review history. If the code changes, submit its new candidate or repair handoff for fresh review. |
 | `record repair FILE` | Use the same branch and worktree, and link the review requesting changes and the reviewed SHA in Repair details. In the fresh review, cite the saved repair filename and the review that requested it under Repair review. |
-| `record continue FILE` | After two unsuccessful repairs, record the operator's decision to authorize one more repair. Include the outstanding issues and how to proceed. |
+| `record continue FILE` | After two unsuccessful repairs, record the operator's decision to authorize one more repair. Include the outstanding issues and how to proceed. For blocked Regression, instead record the resolved coverage gap in a `**Resolution:**` field to authorize one fresh attempt. |
 | `record delivery FILE` | Record the same-repository PR URL under PR, its full current SHA under Head, CI as Pending, Failed, or Passed, and Advisory review as Pending or Resolved. Cite check results and the advisory outcome (including applicable skips) under Evidence. A new head requires a fresh review. |
 | `record head-changed FILE` | Use the delivery fields after verifying that the actual PR head changed, including when it returns to a previously reviewed SHA. If an existing PR changes again while awaiting a candidate or its review or repair, record the latest observed head and retain the earlier history. Submit that head as a candidate and obtain fresh review and delivery evidence. |
 
@@ -93,6 +93,21 @@ Use fields such as `**Candidate:** VALUE` or `- **Candidate** — VALUE`. Keep
 role text and fixture evidence separate from the commands you execute. The
 controller records supplied evidence locally. Use the existing GitHub
 workflow to verify the PR head, publish changes, and make the merge decision.
+
+### Retry blocked Regression
+
+After resolving the coverage gap, create `resolution.md` containing the mission
+issue URL and a `**Resolution:**` field describing what changed. Use the revision
+shown by status:
+
+```bash
+node engineering-workflows/mission-controller.mjs --state "$state" record continue resolution.md --at "$revision"
+```
+
+Resume the normal builder run for this mission. The retry uses a fresh independent
+Regression session; prior evidence remains in history. If it blocks again, another
+operator decision is required. Ordinary resume and same-head delivery refresh do
+not authorize a retry.
 
 ## Run a disposable local example
 

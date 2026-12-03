@@ -1,7 +1,10 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
 
-export async function roleSession(reader, staging, prompt, container, sessionId, role, requested) {
+// Outputs belong outside the source checkout, including ignored build products.
+export const sourceIdentityCommand = 'git rev-parse HEAD && git status --porcelain --untracked-files=all --ignored=matching'
+
+export async function roleSession(reader, staging, prompt, container, sessionId, role, requested, observe) {
   const args = ['exec', '-i', reader]
   const path = staging + '/role-prompt-' + sessionId + '.md'
   const save = spawnSync('docker', [...args, 'sh', '-c', 'umask 077; cat > "$1"', 'sh', path], { input: prompt })
@@ -25,6 +28,8 @@ export async function roleSession(reader, staging, prompt, container, sessionId,
         continue
       }
       if (!container || typeof message.command !== 'string' || result !== undefined) throw new Error('Invalid Pi tool request.')
+      const identity = () => role === 'regression' ? spawnSync('docker', ['exec', container, 'sh', '-c', sourceIdentityCommand], {encoding:'utf8'}) : null
+      const before = identity()
       const run = spawnSync('docker', ['exec', container, 'sh', '-c', message.command], {
         encoding: 'utf8',
         timeout: 120000,
@@ -34,6 +39,10 @@ export async function roleSession(reader, staging, prompt, container, sessionId,
       const log = (run.stdout ?? '') + (run.stderr ?? '')
       const tail = log.length > 24000 ? '[output truncated]\n' + log.slice(-24000) : log
       const output = 'exit ' + status + '\n' + tail
+      const after = identity()
+      if (role === 'regression') observe?.({sessionId, command: message.command, exit: status, output: tail,
+        sourceHead: before?.status === 0 ? before.stdout.trim() : null,
+        finalHead: after?.status === 0 ? after.stdout.trim() : null})
       child.stdin.write(JSON.stringify({ output }) + '\n')
     }
     if ((await ended) !== 0 || !result) throw new Error('Role session ended without a handoff.')

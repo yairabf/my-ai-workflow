@@ -340,3 +340,21 @@ original checkout's Git metadata and contain only connection identifiers.
 When an automated operation is unavailable, deliver the reviewed commit using
 the reported manual handoff. A non-blocking CI policy still reports the
 observed check status, and all host merge protections remain in force.
+
+### Regression recipe for this repository
+
+Use Node.js 22 or newer in a clean detached candidate checkout. No application
+build, dependency installation, database or server is required. Record the
+candidate SHA as the source artifact and record the actual runtime. Run these
+requirements verbatim from the checkout:
+
+- `bash .github/scripts/engineering-verify` (exit zero, no diagnostics).
+- `node --test engineering-workflows/builder/*.test.mjs engineering-workflows/mission/*.test.mjs engineering-workflows/.agents/skills/workflow-initiate/scripts/*.test.mjs` (all tests pass, including mission progression and regression role installation).
+
+The controller demonstration installs the pack into a disposable Git fixture
+and checks both `.agents/skills/workflow-regression/SKILL.md` and
+`.claude/skills/workflow-regression/SKILL.md`. For live Pi discovery, run normal
+Initiate preparation on a disposable target with the candidate pack installed;
+its catalog check must include `workflow-regression`. Keep fixtures outside
+the source checkout. Remove only run-owned fixtures; the builder measures
+outer workspace cleanup after the role returns. No CI reuse is assumed.

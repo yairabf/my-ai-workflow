@@ -81,7 +81,7 @@ export function checkoutReview(git, workspace, bundle, sha) {
 }
 
 function verifyStartingPoint(p, git) {
-  if (['review', 'repair'].includes(p.stage) && git('rev-parse', 'HEAD') !== p.candidate)
+  if (['review', 'repair', 'regression'].includes(p.stage) && git('rev-parse', 'HEAD') !== p.candidate)
     throw new Error('Workspace HEAD differs from the recorded candidate. Reconcile it before resuming.')
   if (['implementation', 'repair'].includes(p.stage)) {
     const expected = p.stage === 'repair' ? p.candidate : p.base
@@ -137,6 +137,7 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
     if (!p.kind) return stage(writer, 'resume')
     if (p.kind === 'complete') return dispatchDeliveryRole({stage, writer, reader, staging, runRole}, 'complete')
     let box
+    let scratch = p.scratch
     let revision = p.revision
     let role = p.stage
     try {
@@ -167,6 +168,7 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
         if (status.startsWith('Manual delivery required.')) return status
         if (status.split('\n')[0].includes(' · delivery-head-changed · ')) continue
         await dispatchDeliveryRole({stage, writer, reader, staging, runRole}, 'pr')
+        if (status.split('\n')[0].includes(' · regression · ')) continue
         if (delivery.autoMerge) {
           role = 'complete'
           return await dispatchDeliveryRole({stage, writer, reader, staging, runRole}, 'complete')
@@ -181,11 +183,26 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
       if (!document) {
         verifyStartingPoint(p, git)
         const sessionId = randomUUID()
-        const handoff = await runRole(reader, staging, p.prompt, box, sessionId, p.role, p.requested)
+        let execution
+        if (p.kind === 'regression') {
+          if (git('status', '--porcelain')) throw new Error('Regression checkout is not clean.')
+          execution = {head:p.candidate, artifact:p.candidate, clean:true, sessionId, commands:[],
+            environment: docker(['exec', box, 'sh', '-c', 'uname -sm; node --version']).trim()}
+        }
+        const handoff = await runRole(reader, staging, p.prompt + (p.kind === 'regression' ? '\nUse Session: ' + sessionId + '\nBuilder measured source artifact and environment: ' + JSON.stringify(execution) + '\nRun each required command verbatim; report literal output excerpts.' : ''), box, sessionId, p.role, p.requested, execution ? observation => execution.commands.push(observation) : undefined)
         if (handoff?.sessionId !== sessionId || typeof handoff.result !== 'string' || !handoff.result.trim())
           throw new Error('Missing handoff from the dispatched session.')
         document = handoff.result
-        stage(writer, 'capture', { revision: p.revision, document, sessionId, modelEvidence: handoff.modelEvidence })
+        if (execution) {
+          docker(['rm', '-f', box])
+          box = undefined
+          docker(['exec', writer, 'rm', '-rf', '--', posix.dirname(p.workspace)])
+          docker(['exec', writer, 'test', '!', '-e', posix.dirname(p.workspace)])
+          scratch = false
+          execution.cleaned = true
+          execution.cleanup = {container: 'Removed', workspace: 'Removed and absence verified'}
+        }
+        stage(writer, 'capture', { revision: p.revision, document, sessionId, modelEvidence: handoff.modelEvidence, execution })
       }
       const kind = validatedKind(p, git, document, p.url)
       console.error(stage(writer, 'result', { kind, revision: p.revision, document }))
@@ -196,7 +213,7 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
       throw new Error(role + ' at revision ' + revision + ': ' + reason)
     } finally {
       if (box) docker(['rm', '-f', box])
-      if (p.scratch) docker(['exec', writer, 'rm', '-rf', '--', posix.dirname(p.workspace)])
+      if (scratch) docker(['exec', writer, 'rm', '-rf', '--', posix.dirname(p.workspace)])
     }
   }
 }

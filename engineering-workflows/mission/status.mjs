@@ -1,3 +1,4 @@
+import { currentRegression } from './regression.mjs'
 import { effectiveApproval, resolvedApprovalProject } from './approval-settings.mjs'
 import { planDecision } from './controller.mjs'
 function displayReview(mission, show, candidate) {
@@ -22,10 +23,12 @@ const next = {
   implementation: 'Run Developer in a fresh session on a dedicated branch and worktree, then record candidate.',
   review: 'Run Reviewer in a fresh read-only session for the candidate SHA, then record review.',
   'review-blocked': 'Record the missing evidence to resume this review, or submit a revised commit for fresh review.',
-  repair: 'Give Developer the latest review and approved plan in the existing worktree, then record repair.',
+  repair: 'Give Developer the outstanding findings and approved plan in the existing worktree, then record repair.',
   'repair-paused': 'Human decision required. Review the outstanding findings before using record continue to authorize one more repair.',
   delivery: 'Follow GitHub delivery for the passing SHA and record the PR, CI, and advisory review results.',
   'delivery-head-changed': 'Submit the reported PR head as a candidate for fresh review before delivering it.',
+  regression: 'Run independent Regression for the reviewed PR head.',
+  'regression-blocked': 'Resolve missing regression coverage, then use record continue with a Resolution field and the current revision to authorize one retry.',
   delivered: 'Run Complete to apply an effective merge grant or confirm an explicit human merge of the current head.',
 }
 
@@ -90,13 +93,15 @@ export function showStatus(store, { mission, revision }, current = true, remote 
   if (['review', 'review-blocked'].includes(stage)) displayReview(mission, show, candidate)
   if (['repair', 'repair-paused'].includes(stage)) {
     show('Latest implementation handoff', candidate.file)
-    show('Outstanding findings', candidate.reviews.at(-1).file)
+    show('Outstanding findings', candidate.regression?.at(-1)?.outcome === 'Product failure' ? candidate.regression.at(-1).file : candidate.reviews.at(-1).file)
     const decision = mission.notes.findLast((note) => note.kind === 'continue')
     if (stage === 'repair') show('Operator repair decision', decision?.file)
     if (stage === 'repair-paused') displayRepairs(mission, show)
   }
-  if (['delivery', 'delivered'].includes(stage)) {
+  if (['delivery', 'delivered', 'regression', 'regression-blocked'].includes(stage)) {
     displayDelivery(mission, show, candidate)
+  }
+  if (['delivery', 'delivered'].includes(stage)) {
     let decision = effectiveApproval(store, mission, 'merge')
     if (decision.allowed && (remote || mission.projectId !== undefined)) {
       const project = resolvedApprovalProject(mission)
@@ -119,6 +124,7 @@ export function nextAction(mission, current) {
   const { stage } = mission
   const candidate = mission.candidates.at(-1)
   let action = next[stage]
+  if (stage === 'delivered' && !currentRegression(mission)) return next.regression
   if (stage === 'delivery' && mission.delivery.at(-1)?.head === candidate.sha && !mission.delivery.at(-1).changed) {
     const { ci, advisory } = mission.delivery.at(-1)
     if (ci === 'Failed') action = 'Investigate the failed CI checks. Submit any new PR head as a candidate for review.'

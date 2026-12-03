@@ -27,7 +27,7 @@ export function containsPath(parent, child) {
 
 const states = new Set([
   'preparation', 'investigation', 'investigation-waiting', 'planning', 'planning-waiting', 'approval', 'implementation',
-  'review', 'review-blocked', 'repair', 'repair-paused', 'delivery', 'delivery-head-changed', 'delivered',
+  'review', 'review-blocked', 'repair', 'repair-paused', 'delivery', 'delivery-head-changed', 'delivered', 'regression', 'regression-blocked',
 ])
 
 const artifactName = /^[a-z-]+-[a-f0-9]{64}\.md$/
@@ -174,7 +174,7 @@ function handoffs(mission) {
     mission.file, mission.ready?.file, mission.brief,
     ...mission.notes.map((note) => note.file),
     ...mission.plans.flatMap((plan) => [plan.file, plan.approved]),
-    ...mission.candidates.flatMap((candidate) => [candidate.file, candidate.evidence, candidate.requestedBy?.file, ...candidate.reviews.map((review) => review.file)]),
+    ...mission.candidates.flatMap((candidate) => [candidate.file, candidate.evidence, candidate.requestedBy?.file, ...candidate.reviews.map((review) => review.file), ...(candidate.regression ?? []).map(result => result.file)]),
     ...mission.delivery.map((result) => result.file),
   ].filter((name) => name !== undefined)
 }

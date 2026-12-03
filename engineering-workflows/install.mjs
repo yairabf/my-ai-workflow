@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url'
 
 const pack = fileURLToPath(new URL('.', import.meta.url))
 export const sourceRoot = dirname(resolve(pack))
-const roles = ['workflow-initiate', 'workflow-investigate', 'workflow-plan', 'workflow-implement', 'workflow-review', 'workflow-pr', 'workflow-complete']
+const roles = ['workflow-initiate', 'workflow-investigate', 'workflow-plan', 'workflow-implement', 'workflow-review', 'workflow-pr', 'workflow-regression', 'workflow-complete']
 const roots = ['.agents/skills', '.claude/skills']
 const prerequisites = ['grill-me', 'grilling'].map(name => 'engineering-workflows/bundled-prerequisites/' + name)
 

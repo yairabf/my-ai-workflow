@@ -23,7 +23,7 @@ const next = {
   implementation: 'Run Developer in a fresh session on a dedicated branch and worktree, then record candidate.',
   review: 'Run Reviewer in a fresh read-only session for the candidate SHA, then record review.',
   'review-blocked': 'Record the missing evidence to resume this review, or submit a revised commit for fresh review.',
-  repair: 'Give Developer the latest review and approved plan in the existing worktree, then record repair.',
+  repair: 'Give Developer the outstanding findings and approved plan in the existing worktree, then record repair.',
   'repair-paused': 'Human decision required. Review the outstanding findings before using record continue to authorize one more repair.',
   delivery: 'Follow GitHub delivery for the passing SHA and record the PR, CI, and advisory review results.',
   'delivery-head-changed': 'Submit the reported PR head as a candidate for fresh review before delivering it.',
@@ -93,7 +93,7 @@ export function showStatus(store, { mission, revision }, current = true, remote 
   if (['review', 'review-blocked'].includes(stage)) displayReview(mission, show, candidate)
   if (['repair', 'repair-paused'].includes(stage)) {
     show('Latest implementation handoff', candidate.file)
-    show('Outstanding findings', candidate.reviews.at(-1).file)
+    show('Outstanding findings', candidate.regression?.at(-1)?.outcome === 'Product failure' ? candidate.regression.at(-1).file : candidate.reviews.at(-1).file)
     const decision = mission.notes.findLast((note) => note.kind === 'continue')
     if (stage === 'repair') show('Operator repair decision', decision?.file)
     if (stage === 'repair-paused') displayRepairs(mission, show)

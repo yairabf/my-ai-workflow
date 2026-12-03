@@ -382,6 +382,14 @@ console.log(args.includes('user')?'alice':args.at(-1).includes('/rules/')?'[]':a
     if (['revoked','reissued'].includes(scenario)) saveApprovalSettings(store, repository, {plan:false, merge:false},projectId)
     if (['late-grant','reissued'].includes(scenario)) saveApprovalSettings(store, repository, {plan:false, merge:true},projectId)
     const saved = {revision:1, mission}
+    const passingRegression = mission.candidates[0].regression
+    for (const regression of [[], [{...passingRegression[0],head:'f'.repeat(40)}], [{...passingRegression[0],outcome:'Blocked'}]]) {
+      mission.candidates[0].regression = regression
+      let contacted = false
+      assert.throws(() => mergeReviewedPR(store,saved,()=>{ contacted = true }), /Current passing regression evidence required/)
+      assert.equal(contacted,false)
+    }
+    mission.candidates[0].regression = passingRegression
     let calls = 0, views = 0
     const merged = () => Object.assign(live,{state:'MERGED',mergedAt:'2026-01-01',mergeCommit:{oid:'b'.repeat(40)}})
     if (scenario === 'human') merged()

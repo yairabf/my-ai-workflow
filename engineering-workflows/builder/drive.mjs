@@ -55,6 +55,24 @@ function startWorkspace(docker, image, root, source, p) {
   ])
 }
 
+// Use a builder-owned fixture, not a candidate command or its exit code.
+export const scratchProbe = `set -eu
+scratch=$(mktemp -d "$1/ew-probe.XXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+printf '#!/bin/sh\\nexit 0\\n' > "$scratch/check"
+chmod 700 "$scratch/check"
+"$scratch/check"
+`
+
+function verifyExecutableScratch(docker, box) {
+  try {
+    docker(['exec', box, 'sh', '-c', scratchProbe, 'scratch-probe', '/tmp'])
+  } catch (error) {
+    const detail = typeof error.status === 'number' ? 'exit ' + error.status : 'execution unavailable'
+    throw new Error('Verification environment unavailable: executable /tmp fixture probe failed (' + detail + '). Candidate checks not run.')
+  }
+}
+
 function copyBundle(docker, box, writer, writerStaging) {
   const temp = mkdtempSync(join(tmpdir(), 'ew-candidate-'))
   const file = join(temp, 'candidate.bundle')
@@ -184,6 +202,7 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
       }
       if (!document) {
         verifyStartingPoint(p, git)
+        verifyExecutableScratch(docker, box)
         const sessionId = randomUUID()
         let execution
         if (p.kind === 'regression') {

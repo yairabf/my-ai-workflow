@@ -495,3 +495,37 @@ test('regression capture uses adapter observations, not returned handoff command
   assert.equal(captured.execution.sessionId,captured.sessionId)
   assert.deepEqual(captured.execution.commands.map(r => [r.command,r.exit]), [['actual',1]])
 })
+
+test('scratch preflight distinguishes environment failure from a candidate check failure', async (t) => {
+  const { scratchProbe } = await import('./drive.mjs')
+  const root = temporary(t)
+  const probe = path => execFileSync('sh', ['-c', scratchProbe, 'scratch-probe', path], {stdio:'pipe'})
+  probe(root)
+  for (const restricted of [true, false]) {
+    let failure, dispatched = false
+    const head = 'a'.repeat(40)
+    await assert.rejects(drive({root:'/root', source:'/source', writer:'writer', reader:'reader',
+      docker(args) {
+        if (args.includes(scratchProbe)) {
+          if (restricted) throw Object.assign(new Error('Permission denied'), {status:126})
+          return probe(root)
+        }
+        if (args.includes('rev-parse')) return head
+        if (args.includes('status')) return ''
+        return 'fixture'
+      },
+      stage(_writer, action, data) {
+        if (action === 'packet') return JSON.stringify({kind:'regression', stage:'regression', revision:1,
+          workspace:'/root/role-workspaces/run/checkout', candidate:head, scratch:true})
+        if (action === 'failure') failure = data.reason
+        return ''
+      },
+      runRole() {
+        dispatched = true
+        execFileSync('sh', ['-c', 'exit 126'])
+      },
+    }), restricted ? /Verification environment unavailable/ : /Builder operation failed with exit 126/)
+    assert.equal(dispatched, !restricted)
+    assert.match(failure, restricted ? /fixture probe failed \(exit 126\)/ : /^Builder operation failed with exit 126$/)
+  }
+})

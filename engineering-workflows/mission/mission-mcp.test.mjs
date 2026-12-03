@@ -14,14 +14,14 @@ const call = (name, args) => request('tools/call', { name, arguments: args }, 3)
 const initialize = request('initialize', { protocolVersion: '2025-06-18', capabilities: {},
   clientInfo: { name: 'fixture', version: '1' } }, 1)
 
-function fixture(t) {
+function fixture(t, scope = []) {
   const root = mkdtempSync(join(tmpdir(), 'ew-mcp-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const state = join(root, 'mission-state')
   function session(...requests) {
     const lines = [initialize, request('notifications/initialized'), ...requests].map(msg => JSON.stringify(msg))
     return new Promise((resolve, reject) => {
-      const child = execFile(process.execPath, [script('mission-mcp.mjs'), '--state', state], (err, stdout) => {
+      const child = execFile(process.execPath, [script('mission-mcp.mjs'), '--state', state, ...scope], (err, stdout) => {
         if (err) return reject(err)
         try {
           const replies = stdout.trim().split('\n').map(line => JSON.parse(line))
@@ -115,4 +115,21 @@ test('separate builder run moves an MCP submission from preparation into the inv
   assert.ok(packet.prompt.includes(submission.markdown.replaceAll('\r\n', '\n')))
   assert.equal((await f.tool('mission_status', ticket)).structuredContent.stage, 'investigation')
   assert.deepEqual((await f.tool('submit_mission', submission)).structuredContent, { revision: 1 })
+})
+
+test('repository-scoped status session is read-only and rejects other repositories', async t => {
+  const f = fixture(t, ['--status-repository', ticket.repository])
+  const input = join(f.root, 'mission.md')
+  writeFileSync(input, submission.markdown)
+  execFileSync(process.execPath, [script('mission-controller.mjs'), '--state', f.state,
+    'submit', ticket.repository, String(ticket.issue), input, '--at', '0'])
+  const [list, denied] = await f.session(request('tools/list', {}, 2), call('submit_mission', submission))
+  assert.deepEqual(list.result.tools.map(tool => tool.name), ['mission_status'])
+  assert.equal(denied.error.code, -32602)
+  assert.equal((await f.tool('mission_status', {repository: 'other/repo', issue: 7})).structuredContent.code, 'invalid_input')
+  writeFileSync(join(f.state, 'failure-1.md'), 'Fixture failure')
+  const status = (await f.tool('mission_status', ticket)).structuredContent
+  assert.equal(status.revision, 1)
+  assert.equal(status.lastFailure, 'Fixture failure')
+  assert.deepEqual((await f.tool('mission_status', {})).structuredContent, status)
 })

@@ -321,3 +321,23 @@ blindly. Resume to reconcile the live PR. A successful request followed by confi
 mission revision, repository, base, PR and head before issuing the exact-head
 merge request. See [approval settings](../.agents/skills/workflow-initiate/references/approvals.md)
 for operator setup and revocation.
+
+### Repository-scoped remote status
+
+For an operator-managed SSH connection, the trusted server can expose only
+read-only mission status by fixing the command and its arguments on the server:
+
+```sh
+node engineering-workflows/mission-mcp.mjs --state /srv/ew-remote/mission-state --status-repository owner/repo
+```
+
+Use a dedicated SSH account or forced command with read access to the specified
+store. The operator must configure SSH authentication and disable unrelated
+shell access and forwarding separately; this stdio process does not authenticate
+clients itself. Do not allow clients to choose the state directory or repository
+scope. The scoped session advertises only `mission_status`, rejects other
+repositories, and returns the recorded revision, plan and candidate identities,
+review and delivery references, and latest recorded failure for that revision.
+Reopening the stdio session reads the same persisted records. It does not start,
+resume or approve execution. This is a status-only interface, not a durable job
+service or live notification channel.

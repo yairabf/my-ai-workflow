@@ -145,7 +145,7 @@
 **Why it matters:** Feature 12 explicitly shipped a builder-local stdio server with submit_mission and mission_status. Execution and approval still require a separate builder CLI invocation; remote transport was out of scope. This conversation has no configured OpenHands mission MCP connection. Repeated SSH/Docker operations are therefore needed for the current operator workflow.
 **Suggested fix:** Plan a separate remote operator-interface feature to connect once to the server, expose project configuration, exact-revision decisions, mission scheduling and status/notification through the existing controller, and verify reconnect/recovery without repeated remote shell access. Preserve human plan and merge decisions.
 **Agreed operator experience (2026-12-02):** After one authenticated connection, a client can request the current status at any stage of a mission, including the active role or wait reason, latest revision, pending human decision, available evidence and PR link where applicable. Status queries are read-only and work while execution is running; they do not require starting or resuming a job. Manual mode preserves exact-revision plan approval and exact-head merge approval. Notify the operator when a human decision is needed or the PR becomes merge-ready.
-**Resolution:** Open: authenticated remote MCP and reconnect not verified.
+**Resolution:** Partial: repository-scoped read-only stdio mode exposes saved evidence and failure diagnostics. mission-mcp.test.mjs verifies separate sessions, cross-repository rejection and no submission tool. SSH deployment, submission scheduling, decisions and live reconnect remain open.
 
 ### F-34 [P2] open - Developer partial commits cannot resume implementation normally
 

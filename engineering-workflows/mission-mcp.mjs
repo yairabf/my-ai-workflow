@@ -1,13 +1,17 @@
 import { createInterface } from 'node:readline'
 import { once } from 'node:events'
 import { InputError } from './mission/store.mjs'
-import { callTool, tools } from './mission/tools.mjs'
+import { identity } from './mission/controller.mjs'
+import { callTool, tools as localTools } from './mission/tools.mjs'
 
 const [flag, state, ...extra] = process.argv.slice(2)
-if (flag !== '--state' || !state || extra.length) {
-  console.error('Usage: node engineering-workflows/mission-mcp.mjs --state DIR')
+if (flag !== '--state' || !state || (extra.length && (extra.length !== 2 || extra[0] !== '--status-repository'))) {
+  console.error('Usage: node engineering-workflows/mission-mcp.mjs --state DIR [--status-repository OWNER/REPO]')
   process.exit(1)
 }
+
+const scope = extra.length ? identity(extra[1], 1).repository : null
+const tools = scope ? localTools.filter(tool => tool.name === 'mission_status') : localTools
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const error = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } })
@@ -48,7 +52,7 @@ function dispatch(line) {
     const tool = tools.find(entry => entry.name === params?.name)
     if (!tool) return error(id, -32602, 'Unknown tool.')
     let value
-    try { value = callTool(state, tool, params.arguments === undefined ? {} : params.arguments) }
+    try { value = callTool(state, tool, params.arguments === undefined ? {} : params.arguments, scope) }
     catch (cause) {
       const known = cause instanceof InputError && cause.code
       value = { code: known ? cause.code : 'internal_failure',

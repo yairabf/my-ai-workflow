@@ -22,7 +22,7 @@ export function checkHandoff(text, template, url, plan, briefName = 'brief.md') 
   if (!plan) {
     const findings = text.split('\n## Verified findings\n')[1].split('\n## ')[0].trim()
     const [preamble, ...entries] = findings.split(/^[ \t]*[-*] \*\*Finding:\*\*[ \t]*/m)
-    if (preamble.trim() || !entries.length)
+    if (preamble.split('\n').some(line => line.trim() && !/^#{3,6}\s+\S/.test(line.trim())) || !entries.length)
       throw new Error('Expected findings in the investigation template format.')
     for (const entry of entries) {
       const [finding, evidence] = entry.split(/^[ \t]*[-*] \*\*Evidence:\*\*[ \t]*/m)

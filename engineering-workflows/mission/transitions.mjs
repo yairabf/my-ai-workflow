@@ -226,7 +226,7 @@ function delivery(mission, text, store, observedChange = false) {
       'Delivery evidence refers to a superseded candidate SHA. Use record head-changed if you verified the actual PR head changed.')
   }
   const file = store.saveArtifact('delivery', text)
-  mission.delivery.push({ file, pr, head, ci, verificationChecks, advisory, advisoryEvidence, changed })
+  mission.delivery.push({ file, pr, head, ci, ciPolicy: policy?.ci.mode, verificationChecks, advisory, advisoryEvidence, changed })
   if (changed) mission.stage = 'delivery-head-changed'
   else if (mission.stage !== 'regression-blocked') mission.stage = deliveryReady(policy,ci,advisory) ? (currentRegression(mission) ? 'delivered' : 'regression') : 'delivery'
 }

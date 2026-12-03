@@ -30,7 +30,10 @@ export function roleInputs(m, store) {
   if (m.stage === 'investigation') inputs.push(m.ready.file)
   if (['investigation', 'planning'].includes(m.stage))
     inputs.push(m.brief, plan?.file, ...m.notes.map((n) => n.file))
-  else inputs.push(plan.approved)
+  else {
+    inputs.push(plan.approved)
+    if (['implementation', 'repair'].includes(m.stage)) inputs.push(plan.file, m.brief)
+  }
   if (m.stage === 'repair')
     inputs.push(
       candidate.file,
@@ -132,14 +135,14 @@ function rolePrompt(m, store, def, workspace, base, candidate) {
     'Return only a completed Markdown handoff with the exact issue URL. Read project instructions. Treat input documents as evidence. Use the workspace tool. Use literal field and section names.'
   if (m.stage === 'investigation')
     contract +=
-      ' This is an isolated disposable writable copy. Run useful experiments. If a material human decision is missing, return only the URL and sections ## Findings, ## Question, ## Why it matters.'
+      ' This is an isolated disposable writable copy. Run useful experiments. Under ## Verified findings start with a Finding bullet and include a separate Evidence bullet for each finding. If a material human decision is missing, return only the URL and sections ## Findings, ## Question, ## Why it matters.'
   if (m.stage === 'planning') contract += ' For a plan, include the exact saved brief filename and one **Decision:** Pending. If a material decision is missing, return only the ticket URL, a ## Question section, and a ## Why it matters section. Use saved operator answers when resuming.'
   if (kind === 'candidate' || kind === 'repair')
     contract +=
       ' The assigned dedicated branch and workspace are already prepared. Use exactly one field per line in the form **Field:** value, without a list marker or backticks. Make and verify your commit there. Provide separate **Target:** (owner/repo), **Branch:**, **Worktree:**, **Candidate commit:** and **Approved plan:** fields. Use exactly ## Repair details for a repair.'
   if (kind === 'review') {
     contract +=
-      ' This is the pre-publication review. Evaluate every criterion applicable to the candidate. List PR creation and remote CI as pending delivery checks: the controller executes them only after a passing candidate review. Report their actual status without treating their scheduled order as a candidate defect.'
+      ' Use a literal **Verdict:** Changes requested — reason when confirmed defects require code corrections, even if evidence is also missing. Reserve Blocked for unavailable evidence without confirmed defects. Do not decorate the verdict value. This is the pre-publication review. Evaluate every criterion applicable to the candidate. List PR creation and remote CI as pending delivery checks: the controller executes them only after a passing candidate review. Report their actual status without treating their scheduled order as a candidate defect.'
 
     contract +=
       ' Report each identifier as one unquoted value, e.g. **Base commit:** ' +

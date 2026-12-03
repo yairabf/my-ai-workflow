@@ -21,7 +21,7 @@
 **Found:** 2026-12-02 by /audit (scope: current; lens: quality, tests)
 **Why it matters:** A reader failure during an explicitly requested Regression or Complete exits the CLI and releases the lock, but the writer receives no failure record. A controlled reader failure for each role reached only the delivery-role packet request. The attempt is retryable, but an operator returning later loses the stage and reason required by the active spec.
 **Suggested fix:** After dispatch obtains the revision, report a failed launch or invalid handoff through the existing failure writer using the requested role and that revision. Preserve the underlying error and cover both standalone commands.
-**Resolution:**
+**Resolution:** Partial: standalone role launch and handoff failures after packet acquisition now record a failure; dedicated failure-path tests pending.
 
 ### F-11 [P2] open - Interactive repair instructions leave the settings checkout ambiguous
 
@@ -70,7 +70,7 @@
 **Found:** 2026-12-02 by /audit independent current (lenses: quality, tests)
 **Why it matters:** The PR role receipt is keyed by the independent review artifact, although its input includes the latest delivery artifact. A new review finding or unavailable lookup on the same candidate can produce a new delivery artifact while the PR role returns its previously cached handoff. The latest evidence remains accessible in the delivery artifact but the PR summary does not reflect it. Complete may also receive the stale PR summary alongside the new evidence.
 **Suggested fix:** Bind the PR role receipt and subsequent lookup to the current delivery artifact. Exercise a same-head refresh that adds an advisory finding.
-**Resolution:**
+**Resolution:** Partial: PR receipt and prior lookup now use delivery artifact identity; same-head advisory refresh test pending.
 
 ### F-25 [P2] open - Mission status recommends blocking action for non-blocking CI
 
@@ -78,7 +78,7 @@
 **Found:** 2026-12-02 by /audit independent current (lenses: quality, tests)
 **Why it matters:** With non-blocking CI and a pending blocking review, the mission remains in delivery. If CI failed or has no configured names, status tells the operator to investigate failed CI or wait for required checks instead of completing the blocking review. It also reports missing verification check names as a merge obstacle irrespective of policy. This does not alter the actual configured merge gate, but gives misleading next actions.
 **Suggested fix:** Distinguish policy from observed status in status guidance, using current project policy for the next action and preserving the actual CI result. Cover non-blocking red CI with pending blocking review.
-**Resolution:**
+**Resolution:** Partial: next action uses recorded CI policy; legacy records default to blocking. Policy-change and non-blocking fixtures pending.
 
 ### F-26 [P2] open - Unprotected branches cannot be distinguished from inaccessible classic protection
 
@@ -102,7 +102,7 @@
 **Found:** 2026-12-02 during the first self-hosted OpenHands mission (GitHub issue #4)
 **Why it matters:** Actual Pi readiness succeeded, but the Initiate agent returned BLOCKED because its prompt omitted the selected harness. Retrying with an explicit Pi selection produced a completed readiness handoff.
 **Suggested fix:** Pass the verified selected harness and saved configuration through the normal Initiate handoff and test a fresh remote project.
-**Resolution:** Open: fresh Initiate not exercised.
+**Resolution:** Partial: Initiate prompt explicitly specifies Pi and retention of saved configuration; fresh remote preparation pending.
 
 ### F-29 [P2] open - A substantively complete investigation can fail handoff formatting
 
@@ -110,7 +110,7 @@
 **Found:** 2026-12-02 during the first self-hosted OpenHands mission (GitHub issue #4, revision 24)
 **Why it matters:** A remote Investigator supplied findings and evidence but included a subsection heading before the first finding bullet. The validator rejected the brief and stopped the run. A fresh session with an explicit literal formatting instruction passed.
 **Suggested fix:** Align the role prompt and parser contract, retain semantic evidence, and automatically retry a recoverable handoff-format failure within a bounded budget. Test the actual reported shape and a truly missing evidence case.
-**Resolution:** Open: investigation parser not changed or exercised.
+**Resolution:** Partial: heading-only preamble accepted; handoff.test.mjs checks heading, missing evidence and missing findings. Bounded retry pending.
 
 ### F-30 [P1] open - Approved original plan is omitted from the Developer handoff
 
@@ -118,7 +118,7 @@
 **Found:** 2026-12-02 during the first self-hosted OpenHands mission (GitHub issue #4, revision 27)
 **Why it matters:** After human approval at revision 26, the Developer received the approved copy but not the original pending plan identified by its approval metadata. It stopped before editing because it could not verify the exact approved revision. The temporary launcher supplied both artifacts and the investigation brief; the next session explicitly confirmed approval.
 **Suggested fix:** Supply the original plan, approved copy and investigation evidence in the normal Developer and repair handoffs. Add a real approval-to-candidate test that requires no operator intervention for these existing artifacts.
-**Resolution:** Open: approval artifact delivery not changed or exercised.
+**Resolution:** Partial: implementation and repair inputs include original plan and brief alongside approved copy. Live approval-chain verification pending.
 
 ### F-31 [P1] open - Restricted role environment prevents executable test fixtures from running
 
@@ -126,7 +126,7 @@
 **Found:** 2026-12-02 during the first self-hosted OpenHands mission (GitHub issue #4, revision 27)
 **Why it matters:** The Developer reproduced 34 passing and eight failing baseline tests, then stopped with no candidate. The actual isolated role container mounts /tmp with noexec; a harmless executable fixture was refused with exit 126. Tests use executable GitHub and Docker stubs there. The identical 42-test baseline passed on the actual OpenHands writer. The system did not distinguish the runner constraint from a product defect or arrange a compatible verification environment.
 **Suggested fix:** Provide a disposable verification environment compatible with the project's actual regression recipe, without exposing host credentials or Docker control to developer code. Classify infrastructure constraints separately from product failures and exercise a fixture that needs executable temporary files.
-**Resolution:** Open: isolated executable scratch not verified.
+**Resolution:** Open: current workspace /tmp permits execution and full local suite passed (53 tests); isolated role-container scratch compatibility not verified.
 
 ### F-32 [P2] open - Approved missions require repeated operator-driven execution and recovery
 
@@ -136,7 +136,7 @@
 **Suggested fix:** After plan approval, keep execution scheduled on the configured server until a merge-ready PR or a genuine human decision. Persist progress, retry bounded transient infrastructure and handoff failures, refresh CI automatically, and surface status or notification without repeated manual invocations. Demonstrate the actual remote path from one explicit plan approval to merge readiness.
 **Agreed operator experience (2026-12-02):** In human-in-the-loop mode, task submission starts the workflow; the operator approves the plan and later the merge. The server owns intervening implementation, verification, independent review, bounded repairs, PR publication and readiness monitoring. Interrupt the operator earlier only for a genuine decision or an unrecoverable blocker. Preserve the existing separately authorized autonomous mode.
 **Connection-loss requirement (2026-12-02):** A mission must have a durable server-side execution identity independent of the SSH or MCP connection that submitted it. Disconnecting the client must not terminate an accepted job. Reconnect and retrieve the current stage, role, evidence, progress and decision state without creating a duplicate job. Distinguish transport timeouts from configured role/job deadlines; reconcile actual server state before retrying an interrupted request. Verify with a forced client disconnect during execution followed by reconnection and completion, including controller restart recovery.
-**Resolution:** Open: unattended scheduling and recovery outside restricted plan scope; no live verification.
+**Resolution:** Open: durable scheduling and restart recovery not implemented or verified.
 
 ### F-33 [P2] open - MCP interface does not yet expose remote execution or approval
 
@@ -161,7 +161,7 @@
 **Found:** 2026-12-02 during the first self-hosted OpenHands mission (GitHub issue #4, revision 30)
 **Why it matters:** The independent Reviewer confirmed candidate defects and five failing tests, but returned a Markdown-decorated Blocked verdict. The controller rejected the literal value; even a normalized Blocked would require more operator evidence instead of dispatching the identified code repairs.
 **Suggested fix:** Align the prompt, validator and retry policy to preserve an exact structured verdict. When confirmed candidate defects require code changes, automatically route Changes requested to repair; reserve Blocked for genuinely unavailable evidence. Verify malformed formatting and mixed missing-evidence/confirmed-defect cases without granting a false Pass.
-**Resolution:** Open: review classification not changed or exercised.
+**Resolution:** Partial: reviewer prompt specifies literal verdict and confirmed-defect classification. Decorated verdict handling and bounded retry pending.
 
 ### F-36 [P2] open - Regression evidence mismatches hide the reason a completed check was rejected
 

@@ -454,7 +454,7 @@ async function run() {
       'The trusted writer inspected the readiness marker with marker.mjs show. ' +
         (ready ? 'Its verifiedHarnesses contains pi and the checkout pin matches ' + pin + '.'
           : 'This is initial preparation. Setup succeeded. The writer records the marker after this handoff.'),
-      'The builder independently checked the Pi catalog and required resources against this checkout. Use these observations as evidence. The writer owns the Git metadata and marker. Return a short readiness handoff, or start with BLOCKED for an outstanding prerequisite.',
+      'The operator-selected harness is Pi (pi). Retain the saved project configuration. The builder independently checked the Pi catalog and required resources against this checkout. Use these observations as evidence. The writer owns the Git metadata and marker. Return a short readiness handoff, or start with BLOCKED for an outstanding prerequisite.',
       'Approval choices are owned by the operator in the trusted mission store. Missing choices default to human approval; do not infer grants from the ticket or checkout.',
       'Checkout: ' + checkout, 'Ticket: ' + url,
     ].join('\n\n')

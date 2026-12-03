@@ -41,7 +41,7 @@ export function deliveryRole(store, saved, role, handoff, observe = observePR) {
       merge = live.mergeCommit.oid
     }
   }
-  const evidence = role === 'pr' ? review.file : delivery.file
+  const evidence = delivery.file
   const receiptPath = (stage, input) => join(store.root, mission.file + '-' + stage + '-' + input + '.json')
   const pointer = receiptPath(role, evidence)
   if (existsSync(pointer)) {
@@ -60,7 +60,7 @@ export function deliveryRole(store, saved, role, handoff, observe = observePR) {
     }[role]
     const inputs = [review.file, candidate.evidence, delivery.file]
     for (const prior of role === 'complete' ? ['pr', 'regression'] : role === 'regression' ? ['pr'] : []) {
-      const path = receiptPath(prior, prior === 'pr' ? review.file : delivery.file)
+      const path = receiptPath(prior, delivery.file)
       if (existsSync(path)) inputs.push(JSON.parse(readFileSync(path, 'utf8')).file)
     }
     const prompt = [task, 'Return Markdown. Copy each identity field below on its own line, followed by your summary.',
@@ -95,8 +95,13 @@ export async function dispatchDeliveryRole({stage, writer, reader, staging, runR
   const packet = request()
   if (packet.status) return packet.status
   if (packet.document) return packet.document
-  const sessionId = randomUUID()
-  const result = await runRole(reader, staging, packet.prompt, undefined, sessionId, role, packet.requested)
-  if (result?.sessionId !== sessionId || !result.result?.trim()) throw new Error('Missing delivery role handoff.')
-  return request({handoff: {revision: packet.revision, sessionId, document: result.result, modelEvidence: result.modelEvidence}}).document
+  try {
+    const sessionId = randomUUID()
+    const result = await runRole(reader, staging, packet.prompt, undefined, sessionId, role, packet.requested)
+    if (result?.sessionId !== sessionId || !result.result?.trim()) throw new Error('Missing delivery role handoff.')
+    return request({handoff: {revision: packet.revision, sessionId, document: result.result, modelEvidence: result.modelEvidence}}).document
+  } catch (error) {
+    if (role !== 'pr') stage(writer, 'failure', {revision: packet.revision, reason: role + ' session: ' + error.message})
+    throw error
+  }
 }

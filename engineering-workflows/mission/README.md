@@ -416,3 +416,10 @@ while the operator reconciles the tracker outcome. A new request identifier is
 for a deliberately different start, not recovery of an uncertain creation.
 The writer must have issue creation and listing permissions. This integration
 requires live verification on the registered deployment.
+
+Registered status includes the candidate verification summary and saved decision
+references. CI is omitted when its delivery evidence belongs to another head.
+Regression freshness includes the configured recipe revision. A saved merge
+summary is not live merge authorization: the writer must still revalidate the
+host and authority. Resource notifications report changes in these summaries;
+they do not establish visible delivery in an idle Codex conversation.

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { changeMission, findMission, identity } from './controller.mjs'
 import { digest, InputError, normalizeMarkdown, openStore, publish } from './store.mjs'
 import { createTaskIssue, registeredTracker } from './start-issue.mjs'
+import { currentRegression } from './regression.mjs'
 import { callTool, tools } from './tools.mjs'
 
 const pack = fileURLToPath(new URL('../../', import.meta.url))
@@ -130,19 +131,31 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const found = record.saved
     const candidate = found.mission.candidates.at(-1)
     const regression = candidate?.regression?.at(-1)
-    if (record.current && status.stage === 'delivered' && regression?.validated && regression.corroborated &&
-        regression.outcome === 'Pass' && regression.head === status.candidateHead && regression.pr === status.prUrl)
-      status.nextAction = 'Await the merge decision for ' + status.prUrl + ' at ' + status.candidateHead + '.'
+    const delivery = found.mission.delivery.at(-1)
+    const review = candidate?.reviews.at(-1)
+    const currentDelivery = Boolean(candidate && delivery?.head === candidate.sha && !delivery.changed)
     status.regression = regression ?? null
     status.conversationIds = conversations(store,found.mission)
     status.pendingDecision = record.current && status.stage === 'approval' ? {
       kind:'plan', revision:found.revision, plan:status.planFile, markdown:status.pendingPlan,
     } : null
-    status.ci = found.mission.delivery.at(-1)?.ci ?? null
+    status.ci = currentDelivery ? delivery.ci : null
+    status.verification = {
+      head: candidate?.sha ?? null, review: review?.verdict ?? null,
+      ci: status.ci, deliveryCurrent: currentDelivery,
+      regressionCurrent: currentRegression(found.mission),
+    }
+    if (record.current && status.stage === 'delivered' && currentDelivery &&
+        review?.verdict === 'Pass' && status.verification.regressionCurrent) {
+      status.pendingDecision = {kind:'merge', revision:found.revision, pr:delivery.pr,
+        head:candidate.sha, review:review.file, delivery:delivery.file, ci:delivery.ci,
+        regression:regression.file}
+      status.nextAction = 'Revalidate live merge readiness for ' + delivery.pr + ' at ' + candidate.sha + '.'
+    }
     const job = checkpoint(config,found.mission).data
     const paused = job.revision === found.revision && job.failures >= 3
-    const pending = paused ? job.error : automatic.has(status.stage) ? null : status.nextAction
-    return {...status,jobId:jobId(found.mission),activeRole:automatic.has(status.stage) && !paused ? status.stage : null,
+    const pending = !record.current ? null : paused ? job.error : automatic.has(status.stage) ? null : status.nextAction
+    return {...status,jobId:jobId(found.mission),activeRole:record.current && automatic.has(status.stage) && !paused ? status.stage : null,
       pendingNotification:pending, worker:job}
   }
   const previous = args.expectedRevision ?? 0

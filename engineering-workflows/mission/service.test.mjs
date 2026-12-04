@@ -58,3 +58,39 @@ test('identified existing-ticket submission preserves its original revision acro
   assert.throws(()=>serviceCall(config,submit,{...request,markdown:'Different task'}),/Conflicting reuse/)
   assert.throws(()=>serviceCall(config,submit,{...request,conversationId:'chat-2'}),/Conflicting reuse/)
 })
+
+test('plain-language start reconciles interrupted creation without a second POST', t => {
+  const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const [submit,status]=serviceTools
+  const request={repository:config.repository,markdown:'Document installation.',requestId:'plain-1',conversationId:'chat-1'}
+  let posts=0, body, visible=false
+  const tracker={create(title,value){posts++;body=value;throw new Error('connection lost')},find(marker){assert.ok(body.includes(marker));return visible?[17]:[]}}
+  assert.throws(()=>serviceCall(config,submit,request,tracker),/outcome uncertain/)
+  assert.throws(()=>serviceCall(config,submit,request,tracker),/outcome uncertain/)
+  assert.throws(()=>serviceCall(config,submit,{...request,issue:17},tracker),/Conflicting reuse/)
+  assert.throws(()=>serviceCall(config,submit,{...request,markdown:'Different'},tracker),/Conflicting reuse/)
+  visible=true
+  const first=serviceCall(config,submit,request,tracker)
+  const replay=serviceCall(config,submit,{...request,expectedRevision:first.revision},tracker)
+  assert.equal(posts,1)
+  assert.equal(replay.jobId,first.jobId)
+  assert.equal(replay.replay,true)
+  const observed=serviceCall(config,status,{})
+  assert.equal(observed.issue,17)
+  assert.deepEqual(observed.conversationIds,['chat-1'])
+})
+
+test('overlapping plain-language starts cannot both create an issue', t => {
+  const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const [submit]=serviceTools
+  const request={repository:config.repository,markdown:'Document installation.',requestId:'plain-2'}
+  let posts=0
+  const tracker={create(){posts++;assert.throws(()=>serviceCall(config,submit,request,tracker),/outcome uncertain/);return 18},find(){return []}}
+  const first=serviceCall(config,submit,request,tracker)
+  assert.equal(serviceCall(config,submit,request,tracker).jobId,first.jobId)
+  assert.equal(posts,1)
+})

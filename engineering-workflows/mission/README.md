@@ -403,3 +403,16 @@ submission digest matches the original mission revision, and a structured
 `pendingDecision` for the current plan approval. These fields support host-side
 routing and reconnect recovery; they do not send a chat message. Older request
 records without the submission digest do not provide routing information.
+
+For a plain-language start, omit `issue` and supply a stable `requestId`,
+`repository` and task `markdown` to the registered `submit_mission` tool.
+The trusted controller uses the registered writer's GitHub CLI to create the
+issue. It publishes a creation intent before sending the request and stores the
+returned issue number. On interruption it looks for the exact request marker
+in the registered repository's issues, including closed issues. If no unique
+match can be established, the tool reports `issue_creation_uncertain`; it does
+not send a second creation request. Preserve the original identifier and marker
+while the operator reconciles the tracker outcome. A new request identifier is
+for a deliberately different start, not recovery of an uncertain creation.
+The writer must have issue creation and listing permissions. This integration
+requires live verification on the registered deployment.

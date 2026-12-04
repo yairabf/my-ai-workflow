@@ -43,3 +43,17 @@ test('server submissions replay once and bounded failures remain visible after r
   assert.equal(called,2)
   assert.throws(()=>serviceCall(config,retry,grant))
 })
+
+test('identified existing-ticket submission preserves its original revision across reconnect', t => {
+  const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const [submit]=serviceTools
+  const request={repository:config.repository,issue:7,markdown:'Document installation.',requestId:'start-1',conversationId:'chat-1'}
+  const first=serviceCall(config,submit,request)
+  const replay=serviceCall(config,submit,{...request,expectedRevision:first.revision})
+  assert.equal(replay.jobId,first.jobId)
+  assert.equal(replay.replay,true)
+  assert.throws(()=>serviceCall(config,submit,{...request,markdown:'Different task'}),/Conflicting reuse/)
+  assert.throws(()=>serviceCall(config,submit,{...request,conversationId:'chat-2'}),/Conflicting reuse/)
+})

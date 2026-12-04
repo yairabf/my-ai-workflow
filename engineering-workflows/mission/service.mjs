@@ -4,7 +4,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { changeMission, findMission, identity } from './controller.mjs'
-import { InputError, normalizeMarkdown, openStore } from './store.mjs'
+import { digest, InputError, normalizeMarkdown, openStore, publish } from './store.mjs'
 import { callTool, tools } from './tools.mjs'
 
 const pack = fileURLToPath(new URL('../../', import.meta.url))
@@ -35,7 +35,32 @@ const retry = {
   inputSchema: {type: 'object', additionalProperties: false, required: ['repository','issue','expectedRevision','failureId'],
     properties: {...tools[1].inputSchema.properties, expectedRevision:{type:'integer'}, failureId:{type:'string'}}},
 }
-export const serviceTools = [...tools, approval, retry]
+const submission = {
+  ...tools[0],
+  inputSchema: {...tools[0].inputSchema, properties: {...tools[0].inputSchema.properties,
+    requestId: {type:'string'}, conversationId: {type:'string'}}},
+}
+export const serviceTools = [submission, tools[1], approval, retry]
+
+function submitRequest(config, store, key, args, previous) {
+  const text = normalizeMarkdown(args.markdown)
+  if (args.requestId === undefined) {
+    if (args.conversationId !== undefined) throw invalid('Conversation association requires a request identifier.')
+    return changeMission(store,'submit',[key,text],previous,true)
+  }
+  if (!Number.isSafeInteger(previous) || previous < 0 || previous >= Number.MAX_SAFE_INTEGER) throw invalid('Invalid expected revision.')
+  for (const value of [args.requestId, ...(args.conversationId === undefined ? [] : [args.conversationId])]) {
+    if (typeof value !== 'string' || !value.trim() || value.length > 512) throw invalid('Invalid request or conversation identifier.')
+  }
+  const name = 'start-'+digest(JSON.stringify([config.projectId,args.requestId]))+'.json'
+  const path = join(store.root,name)
+  const fingerprint = digest(JSON.stringify([key,text,args.conversationId ?? null]))
+  const requested = {fingerprint,previous,conversationId:args.conversationId ?? null}
+  publish(store.root,name,JSON.stringify(requested))
+  const saved = JSON.parse(readFileSync(path,'utf8'))
+  if (saved.fingerprint !== fingerprint) throw invalid('Conflicting reuse of start request identifier.')
+  return changeMission(store,'submit',[key,text],saved.previous,true)
+}
 
 function current(config) {
   const store = openStore(config.state, pack, true)
@@ -88,7 +113,7 @@ export function serviceCall(config, tool, args) {
   const key = identity(config.repository,args.issue,config.projectId)
   const previous = args.expectedRevision ?? 0
   if (tool.name === 'submit_mission') {
-    const result = changeMission(store,'submit',[key,normalizeMarkdown(args.markdown)],previous,true)
+    const result = submitRequest(config,store,key,args,previous)
     return {...result,jobId:jobId(store.read(result.revision).mission)}
   }
   if (tool.name === 'retry_mission') {

@@ -383,3 +383,17 @@ the normal conflict-preserving upgrade before selecting a different pack pin.
 Run both trusted service containers as the mission-state owner with access to the Docker socket group. Mount the same state directory and registration in both. Role containers receive neither the registration nor the socket.
 
 After three failures at one revision, inspect the stored diagnostic. Once the cause is addressed, call `retry_mission` with the repository, issue, expected revision and the worker’s failureId. An old grant cannot authorize another retry.
+
+Registered existing-ticket submissions can include `requestId` and optionally
+`conversationId`. Keep the same identifiers, ticket and Markdown when retrying
+an interrupted request; changing the task or conversation under the same
+request identifier is rejected. The server retains the original expected
+revision, so replay does not resubmit against a newer mission revision. Use a
+new identifier for an intentionally new start. A request that cannot proceed
+at its original revision reports a conflict rather than silently starting a
+new mission.
+
+Conversation association is persisted but does not establish visible chat
+notification delivery. MCP resource updates alone do not demonstrate that an
+idle Codex conversation receives a message. That requires separate host
+integration and live acceptance evidence.

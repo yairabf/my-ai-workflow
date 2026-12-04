@@ -32,7 +32,7 @@ const states = new Set([
 
 const artifactName = /^[a-z-]+-[a-f0-9]{64}\.md$/
 
-function publish(directory, name, contents) {
+export function publish(directory, name, contents) {
   const temporary = join(directory, '.pending-' + randomUUID())
   try {
     writeFileSync(temporary, contents, { flag: 'wx', mode: 0o600, flush: true })

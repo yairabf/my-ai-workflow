@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { changeMission, findMission, identity } from './controller.mjs'
@@ -55,7 +55,7 @@ function submitRequest(config, store, key, args, previous) {
   const name = 'start-'+digest(JSON.stringify([config.projectId,args.requestId]))+'.json'
   const path = join(store.root,name)
   const fingerprint = digest(JSON.stringify([key,text,args.conversationId ?? null]))
-  const requested = {fingerprint,previous,conversationId:args.conversationId ?? null}
+  const requested = {fingerprint,previous,submission:digest(JSON.stringify(['submit',key,text])),conversationId:args.conversationId ?? null}
   publish(store.root,name,JSON.stringify(requested))
   const saved = JSON.parse(readFileSync(path,'utf8'))
   if (saved.fingerprint !== fingerprint) throw invalid('Conflicting reuse of start request identifier.')
@@ -87,6 +87,18 @@ function save(path, data) {
   renameSync(temp,path)
 }
 
+function conversations(store, mission) {
+  const started = store.read(mission.startedRevision)
+  const ids = new Set()
+  for (const name of readdirSync(store.root)) {
+    if (!/^start-[0-9a-f]{64}\.json$/.test(name)) continue
+    const record = JSON.parse(readFileSync(join(store.root,name),'utf8'))
+    if (record.previous + 1 === started.revision && record.submission === started.request && record.conversationId)
+      ids.add(record.conversationId)
+  }
+  return [...ids].sort()
+}
+
 export function serviceCall(config, tool, args) {
   if (!args || typeof args !== 'object' || Array.isArray(args) ||
       Object.keys(args).some(k=>!Object.hasOwn(tool.inputSchema.properties,k)) ||
@@ -103,6 +115,10 @@ export function serviceCall(config, tool, args) {
         regression.outcome === 'Pass' && regression.head === status.candidateHead && regression.pr === status.prUrl)
       status.nextAction = 'Await the merge decision for ' + status.prUrl + ' at ' + status.candidateHead + '.'
     status.regression = regression ?? null
+    status.conversationIds = conversations(store,found.mission)
+    status.pendingDecision = record.current && status.stage === 'approval' ? {
+      kind:'plan', revision:found.revision, plan:status.planFile, markdown:status.pendingPlan,
+    } : null
     status.ci = found.mission.delivery.at(-1)?.ci ?? null
     const job = checkpoint(config,found.mission).data
     const paused = job.revision === found.revision && job.failures >= 3

@@ -397,3 +397,9 @@ Conversation association is persisted but does not establish visible chat
 notification delivery. MCP resource updates alone do not demonstrate that an
 idle Codex conversation receives a message. That requires separate host
 integration and live acceptance evidence.
+
+Status includes `conversationIds` for identified submissions whose saved
+submission digest matches the original mission revision, and a structured
+`pendingDecision` for the current plan approval. These fields support host-side
+routing and reconnect recovery; they do not send a chat message. Older request
+records without the submission digest do not provide routing information.

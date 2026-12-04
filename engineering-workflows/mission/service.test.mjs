@@ -54,6 +54,7 @@ test('identified existing-ticket submission preserves its original revision acro
   const replay=serviceCall(config,submit,{...request,expectedRevision:first.revision})
   assert.equal(replay.jobId,first.jobId)
   assert.equal(replay.replay,true)
+  assert.deepEqual(serviceCall(config,serviceTools[1],{}).conversationIds,['chat-1'])
   assert.throws(()=>serviceCall(config,submit,{...request,markdown:'Different task'}),/Conflicting reuse/)
   assert.throws(()=>serviceCall(config,submit,{...request,conversationId:'chat-2'}),/Conflicting reuse/)
 })

@@ -423,3 +423,9 @@ Regression freshness includes the configured recipe revision. A saved merge
 summary is not live merge authorization: the writer must still revalidate the
 host and authority. Resource notifications report changes in these summaries;
 they do not establish visible delivery in an idle Codex conversation.
+
+Registered status includes `completion` when a builder Complete receipt confirms
+the merged candidate. The receipt identifies the original mission, delivered
+head and observed merge commit, and includes the saved completion Markdown.
+Older receipts without these identity fields require Complete to reconcile the
+host again. Reading status does not request a merge or send a chat message.

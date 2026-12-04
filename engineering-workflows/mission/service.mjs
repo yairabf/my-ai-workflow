@@ -119,6 +119,18 @@ function conversations(store, mission) {
   return [...ids].sort()
 }
 
+function completion(store, mission) {
+  const delivery = mission.delivery.at(-1), candidate = mission.candidates.at(-1)
+  if (mission.stage !== 'delivered' || !delivery || delivery.changed || delivery.head !== candidate?.sha) return null
+  const path = join(store.root, mission.file + '-complete-' + delivery.file + '.json')
+  if (!existsSync(path)) return null
+  const receipt = JSON.parse(readFileSync(path, 'utf8'))
+  if (receipt.role !== 'complete' || receipt.startedRevision !== mission.startedRevision ||
+      receipt.head !== candidate.sha || !/^[0-9a-f]{40,64}$/.test(receipt.mergeCommit ?? '')) return null
+  return {pr:delivery.pr, head:receipt.head, mergeCommit:receipt.mergeCommit,
+    authority:receipt.mergeAuthority, file:receipt.file, markdown:readFileSync(store.artifact(receipt.file),'utf8')}
+}
+
 export function serviceCall(config, tool, args, tracker = registeredTracker(config)) {
   if (!args || typeof args !== 'object' || Array.isArray(args) ||
       Object.keys(args).some(k=>!Object.hasOwn(tool.inputSchema.properties,k)) ||
@@ -151,6 +163,11 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
         head:candidate.sha, review:review.file, delivery:delivery.file, ci:delivery.ci,
         regression:regression.file}
       status.nextAction = 'Revalidate live merge readiness for ' + delivery.pr + ' at ' + candidate.sha + '.'
+    }
+    status.completion = completion(store,found.mission)
+    if (status.completion) {
+      status.pendingDecision = null
+      status.nextAction = 'Confirmed merge: ' + status.completion.mergeCommit
     }
     const job = checkpoint(config,found.mission).data
     const paused = job.revision === found.revision && job.failures >= 3

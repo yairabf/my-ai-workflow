@@ -94,3 +94,36 @@ test('overlapping plain-language starts cannot both create an issue', t => {
   assert.equal(serviceCall(config,submit,request,tracker).jobId,first.jobId)
   assert.equal(posts,1)
 })
+
+test('saved delivery evidence for an earlier head is not current verification', async t => {
+  const {openStore,digest}=await import('./store.mjs')
+  const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const [submit,status]=serviceTools
+  serviceCall(config,submit,{repository:config.repository,issue:7,markdown:'Document installation.'})
+  const store=openStore(config.state,process.cwd(),false)
+  const {mission}=store.read(1)
+  const artifact=store.saveArtifact('fixture','Saved verification fixture')
+  const head='a'.repeat(40)
+  Object.assign(mission,{stage:'delivered',ready:{file:artifact,base:head,checkout:dir},brief:artifact,
+    plans:[{file:artifact,approved:artifact}],candidates:[{file:artifact,evidence:artifact,sha:head,round:0,
+      reviews:[{file:artifact,verdict:'Pass'}]}],delivery:[{file:artifact,head:'b'.repeat(40),ci:'Passed'}]})
+  store.save(2,digest('fixture'),mission)
+  const observed=serviceCall(config,status,{})
+  assert.equal(observed.verification.head,head)
+  assert.equal(observed.verification.deliveryCurrent,false)
+  assert.equal(observed.verification.regressionCurrent,false)
+  assert.equal(observed.ci,null)
+  assert.equal(observed.pendingDecision,null)
+  mission.delivery[0].head=head
+  mission.delivery[0].changed=true
+  store.save(3,digest('changed fixture'),mission)
+  assert.equal(serviceCall(config,status,{}).verification.deliveryCurrent,false)
+  mission.delivery[0].changed=false
+  store.save(4,digest('current fixture'),mission)
+  const matching=serviceCall(config,status,{})
+  assert.equal(matching.ci,'Passed')
+  assert.equal(matching.verification.deliveryCurrent,true)
+  assert.equal(matching.pendingDecision,null)
+})

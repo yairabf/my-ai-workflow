@@ -242,3 +242,20 @@ test('a deliberately new start can reuse the same task after delivery', async t 
   assert.equal(serviceCall(config,submit,request,tracker).jobId,first.jobId)
   assert.equal(posts,2)
 })
+
+test('invalid start revisions do not reserve request identifiers or create issues', t => {
+  const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const [submit]=serviceTools
+  const request={repository:config.repository,markdown:'Invalid submission',requestId:'start'}
+  let posts=0
+  const tracker={create(){posts++;return 23},find(){assert.fail('Unexpected reconciliation')}}
+  for (const expectedRevision of [null,-1,0.5,'0',Number.MAX_SAFE_INTEGER]) {
+    assert.throws(()=>serviceCall(config,submit,{...request,expectedRevision},tracker),/Invalid expected revision/)
+  }
+  assert.equal(posts,0)
+  const result=serviceCall(config,submit,{...request,markdown:'Document installation.',expectedRevision:0},tracker)
+  assert.equal(result.revision,1)
+  assert.equal(posts,1)
+})

@@ -176,8 +176,10 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
       pendingNotification:pending, blocker:paused ? job.error : !record.current || status.completion ? null :
         ['investigation-waiting','planning-waiting','review-blocked','repair-paused','regression-blocked'].includes(status.stage) ? status.nextAction : null, worker:job}
   }
-  const previous = args.expectedRevision ?? 0
+  const previous = args.expectedRevision === undefined ? 0 : args.expectedRevision
   if (tool.name === 'submit_mission') {
+    if (!Number.isSafeInteger(previous) || previous < 0 || previous >= Number.MAX_SAFE_INTEGER)
+      throw invalid('Invalid expected revision.')
     if (args.requestId !== undefined) reserveRequest(config,store,args)
     const created = args.issue === undefined ? createTaskIssue(config,store,args,previous,tracker) : null
     const issue = created?.issue ?? args.issue

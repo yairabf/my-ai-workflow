@@ -181,3 +181,37 @@ esac
   assert.throws(()=>tracker.create('Task','Body'),/identity changed/)
   assert.throws(()=>tracker.find('marker'),/identity changed/)
 })
+
+test('reconnected controller waits for exact manual plan approval before implementation', async t => {
+  const {openStore,digest}=await import('./store.mjs')
+  const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const [submit,status,approve]=serviceTools
+  const request={repository:config.repository,issue:7,markdown:'Document installation.',requestId:'initial',conversationId:'chat-1'}
+  const first=serviceCall(config,submit,request)
+  const store=openStore(config.state,process.cwd(),false)
+  const {mission}=store.read(first.revision)
+  const artifact=store.saveArtifact('fixture','Preparation evidence')
+  const plan=store.saveArtifact('plan','# Implementation plan\n\n**Decision:** Pending\n')
+  const head='a'.repeat(40)
+  Object.assign(mission,{stage:'approval',ready:{file:artifact,base:head,checkout:dir},brief:artifact,plans:[{file:plan}]})
+  store.save(2,digest('pending plan fixture'),mission)
+  const observed=serviceCall({...config},status,{})
+  assert.equal(observed.jobId,first.jobId)
+  assert.deepEqual(observed.conversationIds,['chat-1'])
+  assert.deepEqual(observed.pendingDecision,{kind:'plan',revision:2,plan,markdown:observed.pendingPlan})
+  tick({...config},()=>assert.fail('worker ran before approval'))
+  const decision={repository:config.repository,issue:7,plan,expectedRevision:2}
+  assert.throws(()=>serviceCall(config,approve,{...decision,expectedRevision:1}),/State advanced/)
+  assert.throws(()=>serviceCall(config,approve,{...decision,plan:'plan-'+'b'.repeat(64)+'.md'}),/current pending plan/)
+  serviceCall(config,approve,decision)
+  const approved=serviceCall({...config},status,{})
+  assert.equal(approved.jobId,first.jobId)
+  assert.equal(approved.stage,'implementation')
+  assert.equal(approved.pendingDecision,null)
+  let calls=0
+  tick({...config},()=>{calls++})
+  assert.equal(calls,1)
+  assert.equal(serviceCall(config,submit,request).jobId,first.jobId)
+})

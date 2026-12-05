@@ -54,6 +54,14 @@ function fixture(t) {
   return { dir, state, target, worktree, raw, accept, record, reject, setup, submit, saved, file, syncRevision(value) { revision = value }, get revision() { return revision } }
 }
 
+function confirmCompletion(f, head) {
+  const store = fixtureStore(f.state,process.cwd(),false)
+  const {mission} = store.read(f.revision)
+  const file = store.saveArtifact('complete','Confirmed merge fixture')
+  writeFileSync(join(store.root,mission.file+'-complete-'+mission.delivery.at(-1).file+'.json'),JSON.stringify({
+    role:'complete',startedRevision:mission.startedRevision,head,mergeCommit:commits[1],mergeAuthority:'Human merge observed',file}))
+}
+
 function recordPassingRegression(f, head) {
   assert.equal(spawnSync('git',['init','-q',f.target]).status,0)
   const requirement = {id:'help',command:'node cli.mjs --help',expected:'option'}
@@ -247,6 +255,7 @@ test('requires approval of the current revision and fresh review when the PR hea
   recordPassingRegression(f, commits[0])
   const delivered = status()
   assert.equal(delivered.prUrl, 'https://github.com/example/demo/pull/8')
+  confirmCompletion(f, commits[0])
   f.accept(['submit', 'example/new', '7', f.file('New goal.')], 'preparation')
   const historical = status({ repository: 'example/demo', issue: 7 })
   assert.deepEqual(historical, { ...delivered, nextAction: 'Historical record. Run status for the current mission.' })
@@ -399,7 +408,7 @@ test('inline submission and CLI retry share the original revision', async t => {
   assert.deepEqual(store.revisions(), [1])
 })
 
-test('complete can verify a delivered ticket after another mission starts', async t => {
+test('complete can retrieve a confirmed ticket after another mission starts', async t => {
   const f = fixture(t)
   const initialized = spawnSync('git', ['init', '-q', f.target], {encoding:'utf8'})
   assert.equal(initialized.status, 0, initialized.stderr)
@@ -413,7 +422,7 @@ test('complete can verify a delivered ticket after another mission starts', asyn
   f.record('review', review(approved, commits[0], 'Pass — verified'), 'delivery')
   f.record('delivery', deliver(commits[0], 'Passed', 'Resolved'), 'regression')
   recordPassingRegression(f, commits[0])
-  const deliveredRevision = f.revision
+  confirmCompletion(f, commits[0])
   const next = join(f.dir, 'next.md')
   writeFileSync(next, 'https://github.com/example/demo/issues/8\n\nAnother mission.')
   f.accept(['submit', 'example/demo', '8', next], 'preparation')
@@ -426,9 +435,7 @@ test('complete can verify a delivered ticket after another mission starts', asyn
   })
   assert.equal(result.status, 0, result.stderr)
   const packet = JSON.parse(result.stdout)
-  assert.equal(packet.revision, deliveredRevision)
-  assert.deepEqual(packet.requested, choices.complete)
-  assert.ok(packet.prompt.includes('**Merge commit:** ' + commits[1]))
+  assert.equal(packet.document, 'Confirmed merge fixture')
 })
 
 test('advance plan decisions bind to the current plan and pause without readiness or effective authority', t => {

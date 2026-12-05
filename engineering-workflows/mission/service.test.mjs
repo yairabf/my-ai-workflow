@@ -216,7 +216,7 @@ test('reconnected controller waits for exact manual plan approval before impleme
   assert.equal(serviceCall(config,submit,request).jobId,first.jobId)
 })
 
-test('a deliberately new start can reuse the same task after delivery', async t => {
+test('a deliberately new start can reuse the same task after confirmed completion', async t => {
   const {openStore,digest}=await import('./store.mjs')
   const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
@@ -235,6 +235,15 @@ test('a deliberately new start can reuse the same task after delivery', async t 
       reviews:[{file:artifact,verdict:'Pass'}]}],delivery:[{file:artifact,head,pr:'https://github.com/example/project/pull/8',ci:'Passed'}]})
   store.save(2,digest('delivered fixture'),mission)
   const next={...request,requestId:'second',expectedRevision:2}
+  assert.throws(()=>serviceCall(config,submit,next,tracker),/finish the active mission/)
+  assert.throws(()=>serviceCall(config,submit,{...next,issue:99,requestId:'existing'},tracker),/already active/)
+  assert.equal(posts,1)
+  assert.equal(serviceCall(config,status,{}).jobId,first.jobId)
+  assert.equal(serviceCall(config,submit,request,tracker).jobId,first.jobId)
+  assert.equal(serviceCall(config,status,{}).activeRole,'delivered')
+  const report=store.saveArtifact('complete','Confirmed merge report')
+  writeFileSync(join(store.root,mission.file+'-complete-'+artifact+'.json'),JSON.stringify({
+    role:'complete',startedRevision:mission.startedRevision,head,mergeCommit:'b'.repeat(40),file:report}))
   const second=serviceCall(config,submit,next,tracker)
   assert.notEqual(second.jobId,first.jobId)
   assert.equal(serviceCall(config,status,{}).issue,22)

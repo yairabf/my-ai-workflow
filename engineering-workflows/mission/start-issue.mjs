@@ -1,3 +1,4 @@
+import { completion } from './lifecycle.mjs'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, existsSync } from 'node:fs'
 import { changeMission, identity } from './controller.mjs'
@@ -33,7 +34,7 @@ function createTaskIssue(store, args, previous, tracker, id, text) {
   const fingerprint = digest(JSON.stringify([text,args.conversationId ?? null]))
   if (!existsSync(path)) {
     const latest = store.revisions()[0] ?? 0
-    if (latest !== previous || (latest && store.read(latest).mission.stage !== 'delivered'))
+    if (latest !== previous || (latest && !completion(store, store.read(latest).mission)))
       throw invalid('Refresh the mission revision and finish the active mission before creating an issue.')
     if (existsSync(join(store.root,'start-'+id+'.json'))) throw invalid('Conflicting reuse of start request identifier.')
   }
@@ -74,6 +75,8 @@ function submitRequest(store, key, args, previous, id, text) {
   const path = join(store.root,name)
   const fingerprint = digest(JSON.stringify([key,text,args.conversationId ?? null]))
   const requested = {fingerprint,previous,submission:digest(JSON.stringify(['submit',key,text])),conversationId:args.conversationId ?? null}
+  if (!existsSync(path) && previous === store.revisions()[0] && !completion(store, store.read(previous).mission))
+    throw new InputError('A mission is already active. Run status to resume it.', 'active_mission')
   publish(store.root,name,JSON.stringify(requested))
   const saved = JSON.parse(readFileSync(path,'utf8'))
   if (saved.fingerprint !== fingerprint) throw invalid('Conflicting reuse of start request identifier.')

@@ -3,7 +3,10 @@
 Run the controller from the pack root with Node 22 or later. Choose a dedicated
 state directory on a local filesystem that supports hard links. Its parent
 must exist and the directory must be outside the pack and the target checkout.
-Each directory tracks one active mission and retains delivered missions. Keep
+Each directory tracks one active mission and retains completed missions. A delivered
+but unmerged mission remains active until its confirmed completion receipt is
+saved. New submissions cannot replace it or create a new tracker issue, but
+replays of accepted requests remain available. Keep
 the directory private, since it contains the original handoffs. Leave
 credentials in the role or GitHub runtime's credential store.
 

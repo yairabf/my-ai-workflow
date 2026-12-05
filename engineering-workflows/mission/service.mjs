@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { changeMission, findMission, identity } from './controller.mjs'
 import { InputError, openStore } from './store.mjs'
 import { startMission, registeredTracker } from './start-issue.mjs'
+import { completion } from './lifecycle.mjs'
 import { mergeSummary, approveMerge } from './merge-decision.mjs'
 import { currentRegression } from './regression.mjs'
 import { effectiveApproval } from './approval-settings.mjs'
@@ -88,19 +89,7 @@ function conversations(store, mission) {
   return [...ids].sort()
 }
 
-function completion(store, mission) {
-  const delivery = mission.delivery.at(-1), candidate = mission.candidates.at(-1)
-  if (mission.stage !== 'delivered' || !delivery || delivery.changed || delivery.head !== candidate?.sha) return null
-  const path = join(store.root, mission.file + '-complete-' + delivery.file + '.json')
-  if (!existsSync(path)) return null
-  const receipt = JSON.parse(readFileSync(path, 'utf8'))
-  if (receipt.role !== 'complete' || receipt.startedRevision !== mission.startedRevision ||
-      receipt.head !== candidate.sha || !/^[0-9a-f]{40,64}$/.test(receipt.mergeCommit ?? '')) return null
-  return {pr:delivery.pr, head:receipt.head, mergeCommit:receipt.mergeCommit,
-    authority:receipt.mergeAuthority, file:receipt.file, markdown:readFileSync(store.artifact(receipt.file),'utf8')}
-}
-
-function runnable(store, mission, revision) {
+function runnable(store, mission) {
   if (automatic.has(mission.stage)) return true
   if (mission.stage === 'approval') return effectiveApproval(store, mission, 'plan').allowed
   if (mission.stage === 'delivered' && !completion(store, mission))
@@ -149,7 +138,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const job = checkpoint(config,found.mission).data
     const paused = !status.completion && job.revision === found.revision && job.failures >= 3
     const pending = !record.current ? null : paused ? job.error : automatic.has(status.stage) ? null : status.nextAction
-    return {...status,jobId:jobId(found.mission),activeRole:record.current && runnable(store,found.mission,found.revision) && !paused ? status.stage : null,
+    return {...status,jobId:jobId(found.mission),activeRole:record.current && runnable(store,found.mission) && !paused ? status.stage : null,
       pendingNotification:pending, blocker:paused ? job.error : !record.current || status.completion ? null :
         ['investigation-waiting','planning-waiting','review-blocked','repair-paused','regression-blocked'].includes(status.stage) ? status.nextAction : null, worker:job}
   }
@@ -183,7 +172,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
 // The controller can restart independently while an active invocation keeps the lock.
 export function tick(config, execute=execFileSync) {
   const {store,mission,revision}=current(config)
-  if (!mission || !runnable(store,mission,revision)) return
+  if (!mission || !runnable(store,mission)) return
   const {path,data}=checkpoint(config,mission)
   const granted = data.failureId && existsSync(path + '.retry-' + data.failureId)
   if (data.revision === revision && !granted && (data.nextAttempt > Date.now() || data.failures >= 3)) return

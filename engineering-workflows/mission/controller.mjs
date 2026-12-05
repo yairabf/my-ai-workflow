@@ -1,3 +1,4 @@
+import { completion } from './lifecycle.mjs'
 import { readFileSync } from 'node:fs'
 import { hasTemplatePlaceholders } from '../builder/handoff.mjs'
 import { captureApprovalSettings, effectiveApproval, withApprovalLock, resolvedApprovalProject } from './approval-settings.mjs'
@@ -66,7 +67,7 @@ function change(store, command, payload, previous, remote) {
   requireInput(previous === latest, 'State advanced. Run status before trying again.', 'stale_revision')
   let mission = latest ? store.read(latest).mission : null
   if (command === 'submit') {
-    requireInput(!mission || mission.stage === 'delivered', 'A mission is already active. Run status to resume it.', 'active_mission')
+    requireInput(!mission || completion(store, mission), 'A mission is already active. Run status to resume it.', 'active_mission')
     mission = submit(store, ...payload, latest + 1)
   } else {
     requireInput(mission, 'No saved mission. Use submit first.')

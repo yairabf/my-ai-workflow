@@ -449,3 +449,15 @@ and `evidenceId` from that decision. The server preserves the decision across
 reconnects and revalidates the saved evidence and live merge gates before any
 merge request. A new mission revision requires a new decision. Resource updates
 are not proof of visible idle-chat delivery.
+
+### Published candidate repairs
+
+A failed blocking CI observation or an unresolved current PR review comment
+routes the saved delivery evidence back to Developer on the existing branch and
+worktree. The repair handoff must cite that evidence and its head. A revised
+commit must pass independent review before publication to the same PR; the
+new head requires its own delivery and regression evidence. Repeated failed
+repairs consume the existing repair budget. Missing logs, findings without a
+justified in-scope correction, and blocking advisory dispositions that cannot
+be established remain operator decisions; the controller does not waive checks
+or resolve GitHub threads automatically.

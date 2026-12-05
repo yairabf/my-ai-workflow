@@ -208,6 +208,9 @@ export function publishCandidate(m, store, bundle, disposition) {
       if (policy.review === 'skip') advisory = 'Skipped'
       else if (policy.review === 'advisory') advisory = 'Advisory'
     } else if (ci === 'Passed' && verificationChecks && !verificationPassed(checks, verificationChecks)) ci = 'Pending'
+    const repairNeeded = head === c.sha && !disposition && (
+      (policy?.ci.mode !== 'non-blocking' && ci === 'Failed') ||
+      observed?.findings.some(finding => finding.kind === 'Unresolved PR review comment'))
     const document = [
       'https://github.com/' + repo + '/issues/' + m.number,
       '**PR:** ' + pr.url,
@@ -219,7 +222,7 @@ export function publishCandidate(m, store, bundle, disposition) {
       ...(fingerprint ? ['**Advisory evidence:** ' + fingerprint] : []),
       '## Evidence',
       ...(policy ? ['CI observation: '+ci,...requiredCheckEvidence(checks,verificationChecks)] : []),
-      ...(policy?.review === 'advisory' ? [
+      ...(observed || advisoryUnavailable ? [
         'Review observation: '+(advisoryUnavailable ? 'Unavailable' : observed?.completedReview ? 'Completed' : 'Pending'),
         ...(observed?.findings ?? []).map(finding => JSON.stringify(finding)),
       ] : []),
@@ -233,7 +236,7 @@ export function publishCandidate(m, store, bundle, disposition) {
       ),
     ].join('\n\n')
     return {
-      kind: head !== c.sha && previous ? 'head-changed' : 'delivery',
+      kind: head !== c.sha && previous ? 'head-changed' : repairNeeded ? 'delivery-repair' : 'delivery',
       document: document + (operatorEvidence
         ? evidenceHeading + operatorEvidence
         : policy?.review === 'skip' || policy?.review === 'advisory' ? '' : '\n\nReview advisory findings for this head and record their disposition with the current advisory evidence fingerprint before merging.'),

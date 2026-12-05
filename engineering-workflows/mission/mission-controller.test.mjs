@@ -643,3 +643,21 @@ test('builder regression demonstrations through packet, capture and controller r
   }
   assert.equal(saved().mission.candidates[0].regression[0].outcome,'Pass')
 })
+
+test('published failures request repair on the same branch and require fresh review', t => {
+  const f = fixture(t)
+  f.record('plan', prepare(f), 'approval')
+  const approved = filename(f.accept(['approve', f.saved('plan')], 'implementation'), 'Approved plan')
+  const [a,b] = commits
+  f.record('candidate', implementation(f,approved,a), 'review')
+  f.record('review', review(approved,a,'Pass - verified'), 'delivery')
+  f.record('delivery-repair', deliver(a,'Failed','Pending'), 'repair')
+  const store = fixtureStore(f.state,process.cwd(),false)
+  const evidence = store.read(f.revision).mission.delivery.at(-1).file
+  f.record('repair', implementation(f,approved,b,'## Repair details\n\n'+evidence+' '+a), 'review')
+  f.reject('delivery', deliver(b,'Passed','Resolved'), /during review/)
+  const repaired = store.read(f.revision).mission.candidates.at(-1)
+  f.record('review', review(approved,b,'Pass - verified','## Repair review\n\n'+repaired.file+' '+evidence), 'delivery')
+  f.record('delivery', deliver(b,'Passed','Resolved'), 'regression')
+  assert.equal(store.read(f.revision).mission.delivery.at(-1).pr,'https://github.com/example/demo/pull/8')
+})

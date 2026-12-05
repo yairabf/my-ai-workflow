@@ -112,6 +112,10 @@ export function approve(mission, expected, store, authority = 'Human decision') 
   mission.stage = 'implementation'
 }
 
+export function repairEvidence(candidate) {
+  return candidate.deliveryRepair ?? (candidate.regression?.at(-1)?.outcome === 'Product failure' ? candidate.regression.at(-1).file : candidate.reviews.at(-1).file)
+}
+
 function candidate(mission, text, store, repair) {
   const previous = mission.candidates.at(-1)
   const replacing = ['review', 'review-blocked'].includes(mission.stage)
@@ -140,7 +144,7 @@ function candidate(mission, text, store, repair) {
     'Use a dedicated implementation worktree separate from the readiness checkout.')
   let requestedBy
   if (repair) {
-    requestedBy = replacing ? previous.requestedBy : { sha: previous.sha, file: previous.regression?.at(-1)?.outcome === 'Product failure' ? previous.regression.at(-1).file : previous.reviews.at(-1).file }
+    requestedBy = replacing ? previous.requestedBy : { sha: previous.sha, file: repairEvidence(previous) }
     requireInput(branch === previous.branch && worktree === previous.worktree,
       'Use the dedicated branch and worktree from the preceding candidate.')
     const details = populatedSection(text, 'Repair details')
@@ -311,6 +315,16 @@ export function record(mission, kind, text, store) {
       mission.round++
       return
     case 'regression': return regression(mission, text, store)
+    case 'delivery-repair': {
+      delivery(mission, text, store)
+      const candidate = mission.candidates.at(-1), result = mission.delivery.at(-1)
+      requireInput(!result.changed && candidate.reviews.at(-1)?.verdict === 'Pass', 'Repair requires the current reviewed PR head.')
+      candidate.deliveryRepair = result.file
+      if (candidate.round) mission.failedRepairs++
+      mission.stage = mission.failedRepairs >= 2 ? 'repair-paused' : 'repair'
+      if (mission.stage === 'repair') mission.round++
+      return
+    }
     case 'delivery': return delivery(mission, text, store)
     case 'head-changed': return delivery(mission, text, store, true)
     default: throw new InputError('Unknown handoff kind. Run --help.')

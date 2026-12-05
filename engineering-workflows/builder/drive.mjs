@@ -186,7 +186,8 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
         revision = delivery.revision
         role = 'pr'
         if (status.startsWith('Manual delivery required.')) return status
-        if (status.split('\n')[0].includes(' · delivery-head-changed · ')) continue
+        if (['delivery-head-changed','repair'].some(value => status.split('\n')[0].includes(' · ' + value + ' · '))) continue
+        if (status.split('\n')[0].includes(' · repair-paused · ')) return status
         await dispatchDeliveryRole({stage, writer, reader, staging, runRole}, 'pr')
         if (status.split('\n')[0].includes(' · regression · ')) continue
         if (delivery.autoMerge) {

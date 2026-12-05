@@ -422,9 +422,11 @@ retained for restart compatibility. The project-scoped request digest binds
 both submission modes; `request-*.json` reserves the input fingerprint before
 any external side effect. `create-*.json` is the exclusive POST intent and
 its `.issue` receipt records the tracker outcome independently of mission
-revision publication. `start-*.json` binds the resolved issue and original
-revision to the submission digest and conversation, including starts that
-never need a POST. The mission revision is the authoritative job outcome.
+revision publication. `start-<id>-<revision>.json` records a revision-specific submission attempt
+and conversation. Legacy `start-<id>.json` records remain readable. Only a
+matching committed mission revision establishes acceptance; a rejected attempt
+can be retried with the same identifier and refreshed revision. The mission
+revision is the authoritative job outcome.
 The intent and receipt must remain independently publishable because a crash
 between POST and receipt must never authorize another POST. Keeping the
 original record layout avoids rewriting existing immutable request evidence.

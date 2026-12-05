@@ -1,6 +1,6 @@
 import { completion } from './lifecycle.mjs'
 import { execFileSync } from 'node:child_process'
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync, readdirSync } from 'node:fs'
 import { changeMission, identity } from './controller.mjs'
 import { join } from 'node:path'
 import { digest, InputError, normalizeMarkdown, publish } from './store.mjs'
@@ -70,17 +70,31 @@ function reserveRequest(store,args,id,text) {
     throw invalid('Conflicting reuse of start request identifier.')
 }
 
+export function startRecords(store, id) {
+  return readdirSync(store.root).filter(name => /^start-[0-9a-f]{64}(?:-\d+)?\.json$/.test(name) &&
+    (!id || name === 'start-'+id+'.json' || name.startsWith('start-'+id+'-')))
+    .map(name => JSON.parse(readFileSync(join(store.root,name),'utf8')))
+}
+
 function submitRequest(store, key, args, previous, id, text) {
-  const name = 'start-'+id+'.json'
-  const path = join(store.root,name)
   const fingerprint = digest(JSON.stringify([key,text,args.conversationId ?? null]))
   const requested = {fingerprint,previous,submission:digest(JSON.stringify(['submit',key,text])),conversationId:args.conversationId ?? null}
-  if (!existsSync(path) && previous === store.revisions()[0] && !completion(store, store.read(previous).mission))
+  const records = startRecords(store,id)
+  const revisions = store.revisions()
+  for (const saved of records) {
+    if (saved.fingerprint !== fingerprint) throw invalid('Conflicting reuse of start request identifier.')
+    const revision = saved.previous + 1
+    if (revisions.includes(revision) && store.read(revision).request === requested.submission)
+      return {revision,replay:true}
+  }
+  const latest = revisions[0] ?? 0
+  if (previous !== latest) throw new InputError('State advanced. Run status before trying again.', 'stale_revision')
+  if (latest && !completion(store, store.read(latest).mission))
     throw new InputError('A mission is already active. Run status to resume it.', 'active_mission')
-  publish(store.root,name,JSON.stringify(requested))
-  const saved = JSON.parse(readFileSync(path,'utf8'))
-  if (saved.fingerprint !== fingerprint) throw invalid('Conflicting reuse of start request identifier.')
-  return changeMission(store,'submit',[key,text],saved.previous,true)
+  // Publish an attempt before acceptance so a crash after the mission commit
+  // cannot lose the request association. Rejected attempts do not bind retries.
+  publish(store.root,'start-'+id+'-'+previous+'.json',JSON.stringify(requested))
+  return changeMission(store,'submit',[key,text],previous,true)
 }
 
 export function startMission(config, store, args, previous, tracker) {
@@ -100,5 +114,5 @@ export function startMission(config, store, args, previous, tracker) {
   reserveRequest(store,args,id,text)
   const created = args.issue === undefined ? createTaskIssue(store,args,previous,tracker,id,text) : null
   const key = identity(config.repository, created?.issue ?? args.issue, config.projectId)
-  return submitRequest(store,key,args,created?.previous ?? previous,id,text)
+  return submitRequest(store,key,args,previous,id,text)
 }

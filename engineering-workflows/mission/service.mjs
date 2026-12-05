@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { changeMission, findMission, identity } from './controller.mjs'
 import { InputError, openStore } from './store.mjs'
-import { startMission, registeredTracker } from './start-issue.mjs'
+import { startMission, registeredTracker, startRecords } from './start-issue.mjs'
 import { completion } from './lifecycle.mjs'
 import { mergeSummary, approveMerge } from './merge-decision.mjs'
 import { currentRegression } from './regression.mjs'
@@ -80,9 +80,7 @@ function save(path, data) {
 function conversations(store, mission) {
   const started = store.read(mission.startedRevision)
   const ids = new Set()
-  for (const name of readdirSync(store.root)) {
-    if (!/^start-[0-9a-f]{64}\.json$/.test(name)) continue
-    const record = JSON.parse(readFileSync(join(store.root,name),'utf8'))
+  for (const record of startRecords(store)) {
     if (record.previous + 1 === started.revision && record.submission === started.request && record.conversationId)
       ids.add(record.conversationId)
   }

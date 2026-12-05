@@ -1,3 +1,4 @@
+import { manualMergeAllowed } from '../mission/merge-decision.mjs'
 import { currentRegression } from '../mission/regression.mjs'
 import { readDeliverySettings, confirmedConnection } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { ready } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
@@ -98,9 +99,10 @@ export function mergeReviewedPR(store, saved, gh = host) {
   requireIdentity(mission, delivery, candidate, live)
   if (confirmed(live)) return finish(live)
   return withApprovalLock(store, mission.repository, () => {
+    const manual = manualMergeAllowed(store, mission, revision)
     const decision = effectiveApproval(store, mission, 'merge')
-    if (!decision.allowed) throw new Error(decision.reason + ' Waiting for confirmed human merge.')
-    if (mission.failedRepairs >= 2) throw new Error('Automatic repair budget exhausted. Human merge decision required.')
+    if (!manual && !decision.allowed) throw new Error(decision.reason + ' Waiting for confirmed human merge.')
+    if (!manual && mission.failedRepairs >= 2) throw new Error('Automatic repair budget exhausted. Human merge decision required.')
     if (readAttempt()) throw new Error('Prior merge request is not confirmed. Inspect the live PR before proceeding manually.')
     const required = policy?.ci.mode === 'non-blocking' ? null : JSON.parse(gh('pr', 'checks', delivery.pr, '--repo', mission.repository, '--required', '--json', 'name,state,bucket'))
     live = observe()
@@ -122,7 +124,8 @@ export function mergeReviewedPR(store, saved, gh = host) {
     if (policy && (JSON.stringify(readDeliverySettings(mission.ready.checkout)) !== JSON.stringify(policy) || !confirmedConnection(mission.ready.checkout,policy)))
       throw new Error('Delivery settings changed. Refresh before merging.')
     if (store.revisions()[0] !== revision) throw new Error('Mission revision changed before merge. Resume first.')
-    const authority = 'Advance project grant ' + decision.grant
+    if (manual && !manualMergeAllowed(store, mission, revision)) throw new Error('Manual merge decision is stale.')
+    const authority = manual ? 'Human exact-head decision' : 'Advance project grant ' + decision.grant
     writeFileSync(path, JSON.stringify({authority, revision, mission: mission.file, repository: mission.repository,
       base: mission.ready.base, projectId: mission.projectId, pr: delivery.pr, head: candidate.sha}), {flag: 'wx', mode: 0o600, flush: true})
     try {

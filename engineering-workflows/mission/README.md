@@ -442,3 +442,10 @@ corresponding captured project grant is still effective. Dispatch is not
 approval: the builder still evaluates plan readiness, live repository identity,
 current verification, and merge authorization. A revoked grant stops automatic
 resumption. A confirmed completion receipt stops further automatic dispatch.
+
+For a manual merge, use the `pendingDecision` returned by `mission_status`.
+Call `approve_merge` with the repository, issue, `expectedRevision`, `head`
+and `evidenceId` from that decision. The server preserves the decision across
+reconnects and revalidates the saved evidence and live merge gates before any
+merge request. A new mission revision requires a new decision. Resource updates
+are not proof of visible idle-chat delivery.

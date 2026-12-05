@@ -283,3 +283,40 @@ test('controller resumes a delivered mission with a captured merge grant but sto
   store.save(3,digest('later revision'),mission)
   tick(config,()=>assert.fail('revoked grant dispatched'))
 })
+
+test('manual merge decision is bound to the saved verification revision', async t => {
+  const {openStore,digest}=await import('./store.mjs')
+  const {saveRecipe}=await import('../.agents/skills/workflow-initiate/scripts/regression-settings.mjs')
+  const {execFileSync}=await import('node:child_process')
+  const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  execFileSync('git',['init','-q',dir])
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const [submit,status]=serviceTools
+  const approve=serviceTools.find(tool=>tool.name==='approve_merge')
+  serviceCall(config,submit,{repository:config.repository,issue:7,markdown:'Document installation.'})
+  const store=openStore(config.state,process.cwd(),false)
+  const {mission}=store.read(1)
+  const artifact=store.saveArtifact('fixture','Saved verification fixture')
+  const head='a'.repeat(40), pr='https://github.com/example/project/pull/8'
+  const {revision}=saveRecipe(dir,{runtime:'Node 22',dependencies:'none',build:'none',environment:'fixture',
+    readiness:'none',fixtures:'isolated',cleanup:'remove fixture',ci:'none',requirements:[{id:'smoke',command:'node smoke.mjs',expected:'ready'}]})
+  Object.assign(mission,{stage:'delivered',ready:{file:artifact,base:'main',checkout:dir},brief:artifact,
+    plans:[{file:artifact,approved:artifact}],candidates:[{file:artifact,evidence:artifact,sha:head,round:0,
+      reviews:[{file:artifact,verdict:'Pass'}],regression:[{file:artifact,validated:true,corroborated:true,executionVersion:3,outcome:'Pass',recipe:revision,head,pr}]}],
+    delivery:[{file:artifact,head,pr,ci:'Passed',advisory:'Resolved'}]})
+  store.save(2,digest('delivered fixture'),mission)
+  tick(config,()=>assert.fail('unauthorized merge'))
+  const decision=serviceCall(config,status,{}).pendingDecision
+  const args={repository:config.repository,issue:7,expectedRevision:2,head,evidenceId:decision.evidenceId}
+  assert.throws(()=>serviceCall(config,approve,{...args,head:'b'.repeat(40)}),/Refresh/)
+  assert.throws(()=>serviceCall(config,approve,{...args,evidenceId:'stale'}),/Refresh/)
+  serviceCall(config,approve,args)
+  serviceCall(config,approve,args)
+  let calls=0
+  tick(config,(_command,argv)=>{assert.equal(argv[1],'complete');calls++})
+  assert.equal(calls,1)
+  store.save(3,digest('new evidence'),mission)
+  assert.throws(()=>serviceCall(config,approve,args),/Refresh/)
+  tick(config,()=>assert.fail('stale decision dispatched'))
+})

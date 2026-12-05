@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { changeMission, findMission, identity } from './controller.mjs'
 import { digest, InputError, normalizeMarkdown, openStore, publish } from './store.mjs'
 import { createTaskIssue, registeredTracker } from './start-issue.mjs'
+import { mergeSummary, manualMergeAllowed, approveMerge } from './merge-decision.mjs'
 import { currentRegression } from './regression.mjs'
 import { effectiveApproval } from './approval-settings.mjs'
 import { callTool, tools } from './tools.mjs'
@@ -43,7 +44,12 @@ const submission = {
   inputSchema: {...tools[0].inputSchema, required:['repository','markdown'], properties: {...tools[0].inputSchema.properties,
     requestId: {type:'string'}, conversationId: {type:'string'}}},
 }
-export const serviceTools = [submission, tools[1], approval, retry]
+const mergeApproval = {
+  name:'approve_merge', description:'Authorize the current verified PR head using its decision evidence ID.',
+  inputSchema:{type:'object', additionalProperties:false, required:['repository','issue','expectedRevision','head','evidenceId'],
+    properties:{...tools[1].inputSchema.properties, expectedRevision:{type:'integer'}, head:{type:'string'}, evidenceId:{type:'string'}}},
+}
+export const serviceTools = [submission, tools[1], approval, retry, mergeApproval]
 
 function reserveRequest(config,store,args) {
   const text = normalizeMarkdown(args.markdown)
@@ -132,11 +138,11 @@ function completion(store, mission) {
     authority:receipt.mergeAuthority, file:receipt.file, markdown:readFileSync(store.artifact(receipt.file),'utf8')}
 }
 
-function runnable(store, mission) {
+function runnable(store, mission, revision) {
   if (automatic.has(mission.stage)) return true
   if (mission.stage === 'approval') return effectiveApproval(store, mission, 'plan').allowed
   if (mission.stage === 'delivered' && !completion(store, mission))
-    return mission.failedRepairs < 2 && effectiveApproval(store, mission, 'merge').allowed
+    return manualMergeAllowed(store, mission, revision) || (mission.failedRepairs < 2 && effectiveApproval(store, mission, 'merge').allowed)
   return false
 }
 
@@ -166,12 +172,12 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
       ci: status.ci, deliveryCurrent: currentDelivery,
       regressionCurrent: currentRegression(found.mission),
     }
-    if (record.current && status.stage === 'delivered' && currentDelivery &&
-        review?.verdict === 'Pass' && status.verification.regressionCurrent) {
-      status.pendingDecision = {kind:'merge', revision:found.revision, pr:delivery.pr,
-        head:candidate.sha, review:review.file, delivery:delivery.file, ci:delivery.ci,
-        regression:regression.file}
-      status.nextAction = 'Revalidate live merge readiness for ' + delivery.pr + ' at ' + candidate.sha + '.'
+    if (record.current) {
+      const summary = mergeSummary(found.mission, found.revision)
+      if (summary) {
+        status.pendingDecision = summary
+        status.nextAction = 'Revalidate live merge readiness for ' + summary.pr + ' at ' + summary.head + '.'
+      }
     }
     status.completion = completion(store,found.mission)
     if (status.completion) {
@@ -181,7 +187,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const job = checkpoint(config,found.mission).data
     const paused = job.revision === found.revision && job.failures >= 3
     const pending = !record.current ? null : paused ? job.error : automatic.has(status.stage) ? null : status.nextAction
-    return {...status,jobId:jobId(found.mission),activeRole:record.current && runnable(store,found.mission) && !paused ? status.stage : null,
+    return {...status,jobId:jobId(found.mission),activeRole:record.current && runnable(store,found.mission,found.revision) && !paused ? status.stage : null,
       pendingNotification:pending, blocker:paused ? job.error : !record.current || status.completion ? null :
         ['investigation-waiting','planning-waiting','review-blocked','repair-paused','regression-blocked'].includes(status.stage) ? status.nextAction : null, worker:job}
   }
@@ -197,6 +203,11 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     return {...result,jobId:jobId(store.read(result.revision).mission)}
   }
   const key = identity(config.repository,args.issue,config.projectId)
+  if (tool.name === 'approve_merge') {
+    if (!mission || mission.number !== key.number || completion(store, mission)) throw invalid('Specify the active unmerged ticket.')
+    approveMerge(store, mission, store.revisions()[0], args)
+    return {revision:previous,jobId:jobId(mission)}
+  }
   if (tool.name === 'retry_mission') {
     if (!mission || key.number !== mission.number || store.revisions()[0] !== previous) throw invalid('Refresh the active mission revision.')
     const {path,data} = checkpoint(config,mission)
@@ -216,7 +227,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
 // The controller can restart independently while an active invocation keeps the lock.
 export function tick(config, execute=execFileSync) {
   const {store,mission,revision}=current(config)
-  if (!mission || !runnable(store,mission)) return
+  if (!mission || !runnable(store,mission,revision)) return
   const {path,data}=checkpoint(config,mission)
   const granted = data.failureId && existsSync(path + '.retry-' + data.failureId)
   if (data.revision === revision && !granted && (data.nextAttempt > Date.now() || data.failures >= 3)) return
@@ -224,7 +235,7 @@ export function tick(config, execute=execFileSync) {
   const run={revision,failures,stage:mission.stage,approvedPlan:mission.plans.at(-1)?.approved ?? null}
   save(path,run)
   try {
-    execute(process.execPath,[builder,'run',config.repository,String(mission.number)],{
+    execute(process.execPath,[builder,manualMergeAllowed(store,mission,revision) ? 'complete' : 'run',config.repository,String(mission.number)],{
       encoding:'utf8',maxBuffer:8*1024*1024,stdio:['ignore','ignore','pipe'],env:{...process.env,EW_BUILDER_WRITER:config.writer,EW_BUILDER_READER:config.reader,
         EW_BUILDER_NAMESPACE:basename(dirname(config.state)),EW_SERVICE_STATE:config.state,EW_PACK_REVISION:config.packRevision},
     })

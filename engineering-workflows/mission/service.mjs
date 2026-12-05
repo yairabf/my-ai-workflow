@@ -7,6 +7,7 @@ import { changeMission, findMission, identity } from './controller.mjs'
 import { digest, InputError, normalizeMarkdown, openStore, publish } from './store.mjs'
 import { createTaskIssue, registeredTracker } from './start-issue.mjs'
 import { currentRegression } from './regression.mjs'
+import { effectiveApproval } from './approval-settings.mjs'
 import { callTool, tools } from './tools.mjs'
 
 const pack = fileURLToPath(new URL('../../', import.meta.url))
@@ -131,6 +132,14 @@ function completion(store, mission) {
     authority:receipt.mergeAuthority, file:receipt.file, markdown:readFileSync(store.artifact(receipt.file),'utf8')}
 }
 
+function runnable(store, mission) {
+  if (automatic.has(mission.stage)) return true
+  if (mission.stage === 'approval') return effectiveApproval(store, mission, 'plan').allowed
+  if (mission.stage === 'delivered' && !completion(store, mission))
+    return mission.failedRepairs < 2 && effectiveApproval(store, mission, 'merge').allowed
+  return false
+}
+
 export function serviceCall(config, tool, args, tracker = registeredTracker(config)) {
   if (!args || typeof args !== 'object' || Array.isArray(args) ||
       Object.keys(args).some(k=>!Object.hasOwn(tool.inputSchema.properties,k)) ||
@@ -172,7 +181,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const job = checkpoint(config,found.mission).data
     const paused = job.revision === found.revision && job.failures >= 3
     const pending = !record.current ? null : paused ? job.error : automatic.has(status.stage) ? null : status.nextAction
-    return {...status,jobId:jobId(found.mission),activeRole:record.current && automatic.has(status.stage) && !paused ? status.stage : null,
+    return {...status,jobId:jobId(found.mission),activeRole:record.current && runnable(store,found.mission) && !paused ? status.stage : null,
       pendingNotification:pending, blocker:paused ? job.error : !record.current || status.completion ? null :
         ['investigation-waiting','planning-waiting','review-blocked','repair-paused','regression-blocked'].includes(status.stage) ? status.nextAction : null, worker:job}
   }
@@ -206,8 +215,8 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
 // Invoked only inside the project's server-owned runner under an OS flock.
 // The controller can restart independently while an active invocation keeps the lock.
 export function tick(config, execute=execFileSync) {
-  const {mission,revision}=current(config)
-  if (!mission || !automatic.has(mission.stage)) return
+  const {store,mission,revision}=current(config)
+  if (!mission || !runnable(store,mission)) return
   const {path,data}=checkpoint(config,mission)
   const granted = data.failureId && existsSync(path + '.retry-' + data.failureId)
   if (data.revision === revision && !granted && (data.nextAttempt > Date.now() || data.failures >= 3)) return

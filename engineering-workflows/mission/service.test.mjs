@@ -259,3 +259,27 @@ test('invalid start revisions do not reserve request identifiers or create issue
   assert.equal(result.revision,1)
   assert.equal(posts,1)
 })
+
+test('controller resumes a delivered mission with a captured merge grant but stops after revocation', async t => {
+  const {openStore,digest}=await import('./store.mjs')
+  const {saveApprovalSettings}=await import('./approval-settings.mjs')
+  const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const store=openStore(config.state,process.cwd(),true)
+  saveApprovalSettings(store,config.repository,{plan:false,merge:true},config.projectId)
+  serviceCall(config,serviceTools[0],{repository:config.repository,issue:7,markdown:'Document installation.'})
+  const {mission}=store.read(1)
+  const artifact=store.saveArtifact('fixture','Saved verification fixture')
+  const head='a'.repeat(40)
+  Object.assign(mission,{stage:'delivered',ready:{file:artifact,base:head,checkout:dir},brief:artifact,
+    plans:[{file:artifact,approved:artifact}],candidates:[{file:artifact,evidence:artifact,sha:head,round:0,
+      reviews:[{file:artifact,verdict:'Pass'}]}],delivery:[{file:artifact,head,pr:'https://github.com/example/project/pull/8',ci:'Passed'}]})
+  store.save(2,digest('delivered fixture'),mission)
+  let calls=0
+  tick(config,(_command,args)=>{assert.equal(args[1],'run');calls++})
+  assert.equal(calls,1)
+  saveApprovalSettings(store,config.repository,{plan:false,merge:false},config.projectId)
+  store.save(3,digest('later revision'),mission)
+  tick(config,()=>assert.fail('revoked grant dispatched'))
+})

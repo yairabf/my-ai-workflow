@@ -436,3 +436,9 @@ blocker. Resource subscribers receive updates when the saved completion or
 worker status changes even if the mission revision stays unchanged. This is
 transport-level evidence only; the chat host remains responsible for routing
 and presenting a visible message to the originating conversation.
+
+The controller also resumes saved approval and delivered stages when the
+corresponding captured project grant is still effective. Dispatch is not
+approval: the builder still evaluates plan readiness, live repository identity,
+current verification, and merge authorization. A revoked grant stops automatic
+resumption. A confirmed completion receipt stops further automatic dispatch.

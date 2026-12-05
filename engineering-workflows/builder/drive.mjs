@@ -185,6 +185,8 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
         const {status} = delivery
         revision = delivery.revision
         role = 'pr'
+        if (status === 'Confirmed merge requires completion reconciliation.')
+          return await dispatchDeliveryRole({stage, writer, reader, staging, runRole}, 'complete')
         if (status.startsWith('Manual delivery required.')) return status
         if (['delivery-head-changed','repair'].some(value => status.split('\n')[0].includes(' · ' + value + ' · '))) continue
         if (status.split('\n')[0].includes(' · repair-paused · ')) return status

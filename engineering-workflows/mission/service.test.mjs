@@ -260,7 +260,7 @@ test('invalid start revisions do not reserve request identifiers or create issue
   assert.equal(posts,1)
 })
 
-test('controller resumes a delivered mission with a captured merge grant but stops after revocation', async t => {
+test('controller resumes a delivered mission for observation even after merge grant revocation', async t => {
   const {openStore,digest}=await import('./store.mjs')
   const {saveApprovalSettings}=await import('./approval-settings.mjs')
   const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
@@ -281,7 +281,7 @@ test('controller resumes a delivered mission with a captured merge grant but sto
   assert.equal(calls,1)
   saveApprovalSettings(store,config.repository,{plan:false,merge:false},config.projectId)
   store.save(3,digest('later revision'),mission)
-  tick(config,()=>assert.fail('revoked grant dispatched'))
+  tick(config,(_command,args)=>assert.equal(args[1],'run'))
 })
 
 test('manual merge decision is bound to the saved verification revision', async t => {
@@ -306,7 +306,9 @@ test('manual merge decision is bound to the saved verification revision', async 
       reviews:[{file:artifact,verdict:'Pass'}],regression:[{file:artifact,validated:true,corroborated:true,executionVersion:3,outcome:'Pass',recipe:revision,head,pr}]}],
     delivery:[{file:artifact,head,pr,ci:'Passed',advisory:'Resolved'}]})
   store.save(2,digest('delivered fixture'),mission)
-  tick(config,()=>assert.fail('unauthorized merge'))
+  tick(config,(_command,argv)=>assert.equal(argv[1],'run'))
+  // Refresh the worker checkpoint interval before the next simulated tick.
+  rmSync(join(store.root,'job-'+serviceCall(config,status,{}).jobId+'.json'))
   const decision=serviceCall(config,status,{}).pendingDecision
   const args={repository:config.repository,issue:7,expectedRevision:2,head,evidenceId:decision.evidenceId}
   assert.throws(()=>serviceCall(config,approve,{...args,head:'b'.repeat(40)}),/Refresh/)
@@ -314,11 +316,11 @@ test('manual merge decision is bound to the saved verification revision', async 
   serviceCall(config,approve,args)
   serviceCall(config,approve,args)
   let calls=0
-  tick(config,(_command,argv)=>{assert.equal(argv[1],'complete');calls++})
+  tick(config,(_command,argv)=>{assert.equal(argv[1],'run');calls++})
   assert.equal(calls,1)
   store.save(3,digest('new evidence'),mission)
   assert.throws(()=>serviceCall(config,approve,args),/Refresh/)
-  tick(config,()=>assert.fail('stale decision dispatched'))
+  tick(config,(_command,argv)=>assert.equal(argv[1],'run'))
   // A completion receipt left by a successful merge survives controller restart,
   // even when the last worker checkpoint recorded an exhausted failure.
   const mergeCommit='c'.repeat(40)

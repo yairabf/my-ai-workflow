@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { changeMission, findMission, identity } from './controller.mjs'
 import { digest, InputError, normalizeMarkdown, openStore, publish } from './store.mjs'
 import { createTaskIssue, registeredTracker } from './start-issue.mjs'
-import { mergeSummary, manualMergeAllowed, approveMerge } from './merge-decision.mjs'
+import { mergeSummary, approveMerge } from './merge-decision.mjs'
 import { currentRegression } from './regression.mjs'
 import { effectiveApproval } from './approval-settings.mjs'
 import { callTool, tools } from './tools.mjs'
@@ -142,7 +142,7 @@ function runnable(store, mission, revision) {
   if (automatic.has(mission.stage)) return true
   if (mission.stage === 'approval') return effectiveApproval(store, mission, 'plan').allowed
   if (mission.stage === 'delivered' && !completion(store, mission))
-    return manualMergeAllowed(store, mission, revision) || (mission.failedRepairs < 2 && effectiveApproval(store, mission, 'merge').allowed)
+    return true
   return false
 }
 
@@ -235,7 +235,7 @@ export function tick(config, execute=execFileSync) {
   const run={revision,failures,stage:mission.stage,approvedPlan:mission.plans.at(-1)?.approved ?? null}
   save(path,run)
   try {
-    execute(process.execPath,[builder,manualMergeAllowed(store,mission,revision) ? 'complete' : 'run',config.repository,String(mission.number)],{
+    execute(process.execPath,[builder,'run',config.repository,String(mission.number)],{
       encoding:'utf8',maxBuffer:8*1024*1024,stdio:['ignore','ignore','pipe'],env:{...process.env,EW_BUILDER_WRITER:config.writer,EW_BUILDER_READER:config.reader,
         EW_BUILDER_NAMESPACE:basename(dirname(config.state)),EW_SERVICE_STATE:config.state,EW_PACK_REVISION:config.packRevision},
     })

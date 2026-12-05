@@ -327,6 +327,7 @@ export function deliver(root, key, data, publish = publishCandidate) {
   }
   const result = publish(mission, store, join(pack, 'candidate.bundle'), data.disposition)
   if (result.kind === 'manual') return result.document
+  if (result.kind === 'merged') return 'Confirmed merge requires completion reconciliation.'
   const last = mission.delivery.at(-1)
   if (last && !last.changed && result.kind === 'delivery' && readFileSync(store.artifact(last.file), 'utf8') === result.document)
     return execFileSync(

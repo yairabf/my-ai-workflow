@@ -1,3 +1,4 @@
+import { manualMergeAllowed } from '../mission/merge-decision.mjs'
 import { parseRegressionEvidence } from '../mission/regression.mjs'
 import { observeCI } from './regression-ci.mjs'
 import { readRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
@@ -353,7 +354,7 @@ async function run() {
     const status = deliver(root, key, JSON.parse(readFileSync(0, 'utf8')))
     const store = openStore(join(root, 'mission-state'), dirname(here), false)
     const {saved} = findMission(store, key)
-    const autoMerge = saved.mission.stage === 'delivered' && Number.isSafeInteger(saved.mission.projectId) && effectiveApproval(store, saved.mission, 'merge').allowed && saved.mission.failedRepairs < 2
+    const autoMerge = saved.mission.stage === 'delivered' && (manualMergeAllowed(store, saved.mission, saved.revision) || (Number.isSafeInteger(saved.mission.projectId) && effectiveApproval(store, saved.mission, 'merge').allowed && saved.mission.failedRepairs < 2))
     return JSON.stringify({status, revision: saved.revision, autoMerge})
   }
   if (operation === 'operator') {

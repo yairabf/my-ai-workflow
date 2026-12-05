@@ -75,6 +75,8 @@ export function publishCandidate(m, store, bundle, disposition) {
         pr.url.toLowerCase().startsWith('https://github.com/' + repo + '/pull/'),
     )
     let pr = previous ? matches.find((p) => p.url === previous.pr) : matches[0]
+    if (m.stage === 'delivered' && pr?.state === 'MERGED' && pr.headRefOid === c.sha)
+      return {kind:'merged'}
     if ((previous && !pr) || matches.length > 1 || (pr && pr.state !== 'OPEN'))
       throw new Error('Reconcile the existing PR before continuing.')
     if (!previous && pr && pr.headRefOid !== c.sha)

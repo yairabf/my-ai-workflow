@@ -363,6 +363,33 @@ test('manual merge decision is bound to the saved verification revision', async 
   assert.throws(()=>serviceCall(config,approve,{...args,evidenceId:'stale'}),/Refresh/)
   serviceCall(config,approve,args)
   serviceCall(config,approve,args)
+  const {manualMergeAllowed}=await import('./merge-decision.mjs')
+  const {saveDeliverySettings}=await import('../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs')
+  const prefix=`merge-decision-${mission.startedRevision}-2`
+  const original=join(store.root,`${prefix}-${decision.evidenceId}.json`)
+  const legacy=join(store.root,`${prefix}.json`)
+  assert.equal(readFileSync(original,'utf8'),decision.evidenceId)
+  assert.ok(manualMergeAllowed(store,mission,2))
+  // Simulate a decision saved before evidence-specific filenames were introduced.
+  writeFileSync(legacy,decision.evidenceId)
+  rmSync(original)
+  assert.ok(manualMergeAllowed(store,mission,2))
+  serviceCall(config,approve,args)
+  saveDeliverySettings(dir,{remote:'origin',host:'github.com',repository:config.repository,
+    account:'owner',connection:'cli',base:'main',ci:{mode:'blocking',checks:['Verify']},review:'blocking'})
+  const refreshed=serviceCall(config,status,{}).pendingDecision
+  assert.equal(refreshed.revision,2)
+  assert.equal(refreshed.head,head)
+  assert.notEqual(refreshed.evidenceId,decision.evidenceId)
+  assert.equal(manualMergeAllowed(store,mission,2),false)
+  assert.throws(()=>serviceCall(config,approve,args),/Refresh/)
+  const renewed={...args,evidenceId:refreshed.evidenceId}
+  serviceCall(config,approve,renewed)
+  serviceCall(config,approve,renewed)
+  assert.ok(manualMergeAllowed(store,mission,2))
+  assert.equal(readFileSync(legacy,'utf8'),decision.evidenceId)
+  assert.equal(readFileSync(original,'utf8'),decision.evidenceId)
+  assert.equal(readFileSync(join(store.root,`${prefix}-${refreshed.evidenceId}.json`),'utf8'),refreshed.evidenceId)
   let calls=0
   tick(config,(_command,argv)=>{
     assert.equal(argv[1],'run');calls++

@@ -464,7 +464,10 @@ For a manual merge, use the `pendingDecision` returned by `mission_status`.
 Call `approve_merge` with the repository, issue, `expectedRevision`, `head`
 and `evidenceId` from that decision. The server preserves the decision across
 reconnects and revalidates the saved evidence and live merge gates before any
-merge request. A new mission revision requires a new decision. Resource updates
+merge request. A new mission revision or changed evidence identity requires a new
+decision, even when the candidate head stays the same. Decisions are immutable
+and stored by evidence identity; older revision-only records authorize only
+matching evidence. Resource updates
 are not proof of visible idle-chat delivery.
 
 ### Published candidate repairs

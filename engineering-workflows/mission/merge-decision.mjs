@@ -17,20 +17,24 @@ export function mergeSummary(mission, revision) {
     evidenceId:digest(JSON.stringify([mission.startedRevision, revision, candidate, delivery, policy]))}
 }
 
-function path(store, mission, revision) {
-  return join(store.root, `merge-decision-${mission.startedRevision}-${revision}.json`)
+function decisionName(mission, revision, evidenceId) {
+  const identity = `merge-decision-${mission.startedRevision}-${revision}`
+  return `${identity}${evidenceId ? '-'+evidenceId : ''}.json`
 }
 
 export function manualMergeAllowed(store, mission, revision) {
   const summary = mergeSummary(mission, revision)
-  const file = path(store, mission, revision)
-  return Boolean(summary && existsSync(file) && readFileSync(file,'utf8') === summary.evidenceId)
+  if (!summary) return false
+  return [summary.evidenceId, null].some(id => {
+    const file = join(store.root, decisionName(mission, revision, id))
+    return existsSync(file) && readFileSync(file,'utf8') === summary.evidenceId
+  })
 }
 
 export function approveMerge(store, mission, revision, args) {
   const summary = mergeSummary(mission, revision)
   if (!summary || args.expectedRevision !== revision || args.head !== summary.head || args.evidenceId !== summary.evidenceId ||
       store.revisions()[0] !== revision) throw new InputError('Refresh the current verified merge decision.', 'invalid_input')
-  publish(store.root, `merge-decision-${mission.startedRevision}-${revision}.json`, summary.evidenceId)
+  publish(store.root, decisionName(mission, revision, summary.evidenceId), summary.evidenceId)
   if (!manualMergeAllowed(store, mission, revision)) throw new InputError('Conflicting merge decision.', 'invalid_input')
 }

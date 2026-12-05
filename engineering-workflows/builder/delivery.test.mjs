@@ -322,13 +322,13 @@ test('trusted merge gate checks grants, live required CI, moved heads, and host 
   const { mergeReviewedPR } = await import('./merge.mjs')
   const { saveApprovalSettings, readApprovalSettings } = await import('../mission/approval-settings.mjs')
   const { openStore } = await import('../mission/store.mjs')
-  for (const scenario of ['pass','late-grant','revoked','reissued','pending','failed','moved','refused','lost','repair-limit','human','advisory-rerun','new-finding','reopened-thread','incomplete-review','legacy-disposition','detached-rerun','detached-queued','detached-other','skipped-verify','missing-verify','replaced-project','configured-skip','configured-nonblocking','configured-protected','configured-blocking-no-summary']) {
+  for (const scenario of ['manual-pass','manual-stale','manual-failed','pass','late-grant','revoked','reissued','pending','failed','moved','refused','lost','repair-limit','human','advisory-rerun','new-finding','reopened-thread','incomplete-review','legacy-disposition','detached-rerun','detached-queued','detached-other','skipped-verify','missing-verify','replaced-project','configured-skip','configured-nonblocking','configured-protected','configured-blocking-no-summary']) {
     const dir = mkdtempSync(join(tmpdir(), 'ew-merge-' + scenario + '-'))
     t.after(() => rmSync(dir, {recursive:true, force:true}))
     const store = openStore(join(dir,'state'), process.cwd(), true)
     const projectId = 42
     const repository = 'example/demo', sha = 'a'.repeat(40), url = 'https://github.com/example/demo/pull/1'
-    saveApprovalSettings(store, repository, {plan:false, merge: !['late-grant','human'].includes(scenario)},projectId)
+    saveApprovalSettings(store, repository, {plan:false, merge: !scenario.startsWith('manual-') && !['late-grant','human'].includes(scenario)},projectId)
     const live = {url, headRefOid:sha, headRefName:'workflow/issue-7', baseRefName:'main', isCrossRepository:false,
       headRepositoryOwner:{login:'example'}, headRepository:{name:'demo'}, state:'OPEN', isDraft:false,
       mergeStateStatus:'CLEAN', statusCheckRollup:[{name:'verify',conclusion:'SUCCESS'}]}
@@ -393,6 +393,12 @@ console.log(args.includes('user')?'alice':args.at(-1).includes('/rules/')?'[]':a
       assert.equal(contacted,false)
     }
     mission.candidates[0].regression = passingRegression
+    if (scenario.startsWith('manual-')) {
+      const {mergeSummary, approveMerge} = await import('../mission/merge-decision.mjs')
+      const summary = mergeSummary(mission, 1)
+      approveMerge(store, mission, 1, {expectedRevision:1, head:sha, evidenceId:summary.evidenceId})
+      if (scenario === 'manual-stale') mission.delivery[0].advisoryEvidence = 'changed'
+    }
     let calls = 0, views = 0
     const merged = () => Object.assign(live,{state:'MERGED',mergedAt:'2026-01-01',mergeCommit:{oid:'b'.repeat(40)}})
     if (scenario === 'human') merged()
@@ -415,7 +421,7 @@ console.log(args.includes('user')?'alice':args.at(-1).includes('/rules/')?'[]':a
         if (scenario === 'incomplete-review') evidence.data.repository.pullRequest.comments.pageInfo.hasNextPage=true
         return JSON.stringify(evidence)
       }
-      if (args[1] === 'checks') return JSON.stringify([{name:scenario === 'skipped-verify' ? 'triage-labels' : 'verify',bucket:scenario === 'pending' ? 'pending' : scenario === 'failed' ? 'fail' : 'pass',state:scenario === 'pending' ? 'PENDING' : scenario === 'failed' ? 'FAILURE' : 'SUCCESS'}])
+      if (args[1] === 'checks') return JSON.stringify([{name:scenario === 'skipped-verify' ? 'triage-labels' : 'verify',bucket:scenario === 'pending' ? 'pending' : ['failed','manual-failed'].includes(scenario) ? 'fail' : 'pass',state:scenario === 'pending' ? 'PENDING' : ['failed','manual-failed'].includes(scenario) ? 'FAILURE' : 'SUCCESS'}])
       assert.equal(args[1], 'merge')
       assert.equal(args[args.indexOf('--match-head-commit')+1],sha)
       assert.ok(!args.includes('--admin') && !args.includes('--auto'))
@@ -425,9 +431,9 @@ console.log(args.includes('user')?'alice':args.at(-1).includes('/rules/')?'[]':a
       if (scenario === 'lost') throw new Error('Lost response')
       return ''
     }
-    if (['pass','lost','human','detached-other','configured-skip','configured-nonblocking'].includes(scenario)) {
+    if (['manual-pass','pass','lost','human','detached-other','configured-skip','configured-nonblocking'].includes(scenario)) {
       const result = mergeReviewedPR(store,saved,gh)
-      assert.match(result.authority, scenario === 'human' ? /^Human merge observed$/ : scenario === 'lost' ? /^Merge observed; attribution uncertain/ : /^Advance project grant/)
+      assert.match(result.authority, scenario === 'manual-pass' ? /^Human exact-head decision$/ : scenario === 'human' ? /^Human merge observed$/ : scenario === 'lost' ? /^Merge observed; attribution uncertain/ : /^Advance project grant/)
       const resumed = mergeReviewedPR(store,saved,gh)
       assert.equal(resumed.live.state,'MERGED')
       assert.equal(resumed.authority,result.authority)

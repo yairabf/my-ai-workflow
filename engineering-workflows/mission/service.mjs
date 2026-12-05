@@ -185,7 +185,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
       status.nextAction = 'Confirmed merge: ' + status.completion.mergeCommit
     }
     const job = checkpoint(config,found.mission).data
-    const paused = job.revision === found.revision && job.failures >= 3
+    const paused = !status.completion && job.revision === found.revision && job.failures >= 3
     const pending = !record.current ? null : paused ? job.error : automatic.has(status.stage) ? null : status.nextAction
     return {...status,jobId:jobId(found.mission),activeRole:record.current && runnable(store,found.mission,found.revision) && !paused ? status.stage : null,
       pendingNotification:pending, blocker:paused ? job.error : !record.current || status.completion ? null :

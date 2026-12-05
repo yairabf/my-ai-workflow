@@ -319,4 +319,24 @@ test('manual merge decision is bound to the saved verification revision', async 
   store.save(3,digest('new evidence'),mission)
   assert.throws(()=>serviceCall(config,approve,args),/Refresh/)
   tick(config,()=>assert.fail('stale decision dispatched'))
+  // A completion receipt left by a successful merge survives controller restart,
+  // even when the last worker checkpoint recorded an exhausted failure.
+  const mergeCommit='c'.repeat(40)
+  const report=store.saveArtifact('complete',`Confirmed merge ${mergeCommit}`)
+  const pointer=join(store.root,mission.file+'-complete-'+artifact+'.json')
+  writeFileSync(pointer,JSON.stringify({role:'complete',startedRevision:mission.startedRevision,
+    head:'b'.repeat(40),mergeCommit,file:report}))
+  assert.equal(serviceCall(config,status,{}).completion,null)
+  writeFileSync(pointer,JSON.stringify({role:'complete',startedRevision:mission.startedRevision,
+    head,mergeCommit,file:report}))
+  writeFileSync(join(store.root,'job-'+serviceCall(config,status,{}).jobId+'.json'),
+    JSON.stringify({revision:3,failures:3,error:'Previous worker failure'}))
+  const completed=serviceCall({...config},status,{})
+  assert.equal(completed.completion.mergeCommit,mergeCommit)
+  assert.equal(completed.completion.head,head)
+  assert.equal(completed.pendingDecision,null)
+  assert.equal(completed.blocker,null)
+  assert.equal(completed.activeRole,null)
+  assert.match(completed.pendingNotification,/Confirmed merge/)
+  tick(config,()=>assert.fail('completed mission dispatched again'))
 })

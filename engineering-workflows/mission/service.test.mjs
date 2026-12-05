@@ -127,3 +127,35 @@ test('saved delivery evidence for an earlier head is not current verification', 
   assert.equal(matching.verification.deliveryCurrent,true)
   assert.equal(matching.pendingDecision,null)
 })
+
+test('completion status requires a receipt for the current job and candidate', async t => {
+  const {openStore,digest}=await import('./store.mjs')
+  const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const [submit,status]=serviceTools
+  serviceCall(config,submit,{repository:config.repository,issue:7,markdown:'Document installation.'})
+  const store=openStore(config.state,process.cwd(),false)
+  const {mission}=store.read(1)
+  const artifact=store.saveArtifact('fixture','Saved verification fixture')
+  const report=store.saveArtifact('complete','Confirmed merge report')
+  const head='a'.repeat(40), mergeCommit='b'.repeat(40)
+  const pr='https://github.com/example/project/pull/8'
+  Object.assign(mission,{stage:'delivered',ready:{file:artifact,base:head,checkout:dir},brief:artifact,
+    plans:[{file:artifact,approved:artifact}],candidates:[{file:artifact,evidence:artifact,sha:head,round:0,
+      reviews:[{file:artifact,verdict:'Pass'}]}],delivery:[{file:artifact,head,pr,ci:'Passed'}]})
+  store.save(2,digest('fixture'),mission)
+  const path=join(store.root,mission.file+'-complete-'+artifact+'.json')
+  const receipt={role:'complete',startedRevision:mission.startedRevision,head,mergeCommit,file:report,mergeAuthority:'Human'}
+  const observe=()=>serviceCall(config,status,{})
+  assert.equal(observe().completion,null)
+  for (const invalid of [{startedRevision:99},{head:mergeCommit},{mergeCommit:null},{role:'pr'}]) {
+    writeFileSync(path,JSON.stringify({...receipt,...invalid}))
+    assert.equal(observe().completion,null)
+  }
+  writeFileSync(path,JSON.stringify(receipt))
+  const observed=observe()
+  assert.deepEqual(observed.completion,{pr,head,mergeCommit,authority:'Human',file:report,markdown:'Confirmed merge report'})
+  assert.equal(observed.pendingDecision,null)
+  assert.deepEqual(observe().completion,observed.completion)
+})

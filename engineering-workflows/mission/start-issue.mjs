@@ -10,11 +10,18 @@ export function registeredTracker(config) {
   const api = (...args) => JSON.parse(execFileSync('docker', ['exec', config.writer, 'gh', 'api', ...args], {
     encoding:'utf8', stdio:['ignore','pipe','pipe'], maxBuffer:32*1024*1024,
   }))
-  const endpoint = 'repos/'+config.repository+'/issues'
+  const repository = 'repos/'+config.repository
+  const endpoint = repository+'/issues'
+  const verify = () => {
+    const project = api(repository,'--hostname','github.com')
+    if (project.id !== config.projectId || project.full_name?.toLowerCase() !== config.repository)
+      throw invalid('Registered GitHub repository identity changed.')
+  }
   return {
-    create(title, body) { return api(endpoint,'--method','POST','-f','title='+title,'-f','body='+body).number },
+    create(title, body) { verify(); return api(endpoint,'--hostname','github.com','--method','POST','-f','title='+title,'-f','body='+body).number },
     find(marker) {
-      return api(endpoint+'?state=all&per_page=100','--paginate','--slurp').flat()
+      verify()
+      return api(endpoint+'?state=all&per_page=100','--hostname','github.com','--paginate','--slurp').flat()
         .filter(issue=>!issue.pull_request && issue.body?.split('\n').includes(marker)).map(issue=>issue.number)
     },
   }

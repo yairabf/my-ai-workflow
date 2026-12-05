@@ -164,3 +164,20 @@ test('completion status requires a receipt for the current job and candidate', a
   assert.equal(observed.blocker,null)
   assert.deepEqual(observe().completion,observed.completion)
 })
+
+test('registered tracker refuses creation and reconciliation on a changed repository identity', async t => {
+  const {registeredTracker}=await import('./start-issue.mjs')
+  const dir=mkdtempSync(join(tmpdir(),'ew-tracker-'))
+  const previous=process.env.PATH
+  t.after(()=>{process.env.PATH=previous;rmSync(dir,{recursive:true,force:true})})
+  process.env.PATH=dir
+  writeFileSync(join(dir,'docker'),`#!/bin/sh
+case "$5" in
+  repos/example/project) printf '%s\\n' '{"id":102,"full_name":"example/project"}' ;;
+  *) exit 99 ;;
+esac
+`,{mode:0o700})
+  const tracker=registeredTracker({repository:'example/project',projectId:101,writer:'writer'})
+  assert.throws(()=>tracker.create('Task','Body'),/identity changed/)
+  assert.throws(()=>tracker.find('marker'),/identity changed/)
+})

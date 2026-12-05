@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync, existsSync } from 'node:fs'
+import { changeMission, identity } from './controller.mjs'
 import { join } from 'node:path'
 import { digest, InputError, normalizeMarkdown, publish } from './store.mjs'
 
@@ -27,13 +28,7 @@ export function registeredTracker(config) {
   }
 }
 
-export function createTaskIssue(config, store, args, previous, tracker) {
-  const text = normalizeMarkdown(args.markdown)
-  const validId = value => typeof value === 'string' && value.trim() && value.length <= 512
-  if (!validId(args.requestId) || (args.conversationId !== undefined && !validId(args.conversationId)))
-    throw invalid('Plain-language submission requires a valid request identifier and optional conversation identifier.')
-  if (!Number.isSafeInteger(previous) || previous < 0 || previous >= Number.MAX_SAFE_INTEGER) throw invalid('Invalid expected revision.')
-  const id = digest(JSON.stringify([config.projectId,args.requestId]))
+function createTaskIssue(store, args, previous, tracker, id, text) {
   const name = 'create-'+id+'.json', path = join(store.root,name)
   const fingerprint = digest(JSON.stringify([text,args.conversationId ?? null]))
   if (!existsSync(path)) {
@@ -60,4 +55,47 @@ export function createTaskIssue(config, store, args, previous, tracker) {
   publish(store.root,receipt,JSON.stringify(issue))
   if (JSON.parse(readFileSync(join(store.root,receipt),'utf8')) !== issue) throw blocked()
   return {issue,previous:saved.previous}
+}
+
+function reserveRequest(store,args,id,text) {
+  const name = 'request-'+id+'.json'
+  const fingerprint = digest(JSON.stringify([args.issue ?? null,text,args.conversationId ?? null]))
+  if (args.issue === undefined && existsSync(join(store.root,'start-'+id+'.json')) && !existsSync(join(store.root,'create-'+id+'.json')))
+    throw invalid('Conflicting reuse of start request identifier.')
+  if (args.issue !== undefined && existsSync(join(store.root,'create-'+id+'.json')))
+    throw invalid('Conflicting reuse of start request identifier.')
+  publish(store.root,name,JSON.stringify(fingerprint))
+  if (JSON.parse(readFileSync(join(store.root,name),'utf8')) !== fingerprint)
+    throw invalid('Conflicting reuse of start request identifier.')
+}
+
+function submitRequest(store, key, args, previous, id, text) {
+  const name = 'start-'+id+'.json'
+  const path = join(store.root,name)
+  const fingerprint = digest(JSON.stringify([key,text,args.conversationId ?? null]))
+  const requested = {fingerprint,previous,submission:digest(JSON.stringify(['submit',key,text])),conversationId:args.conversationId ?? null}
+  publish(store.root,name,JSON.stringify(requested))
+  const saved = JSON.parse(readFileSync(path,'utf8'))
+  if (saved.fingerprint !== fingerprint) throw invalid('Conflicting reuse of start request identifier.')
+  return changeMission(store,'submit',[key,text],saved.previous,true)
+}
+
+export function startMission(config, store, args, previous, tracker) {
+  if (!Number.isSafeInteger(previous) || previous < 0 || previous >= Number.MAX_SAFE_INTEGER)
+    throw invalid('Invalid expected revision.')
+  const text = normalizeMarkdown(args.markdown)
+  if (args.requestId === undefined) {
+    if (args.issue === undefined || args.conversationId !== undefined)
+      throw invalid('Plain-language submission and conversation association require a request identifier.')
+    return changeMission(store,'submit',[identity(config.repository,args.issue,config.projectId),text],previous,true)
+  }
+  const valid = value => typeof value === 'string' && value.trim() && value.length <= 512
+  if (!valid(args.requestId) || (args.conversationId !== undefined && !valid(args.conversationId)))
+    throw invalid('Invalid request or conversation identifier.')
+  if (args.issue !== undefined) identity(config.repository,args.issue,config.projectId)
+  const id = digest(JSON.stringify([config.projectId,args.requestId]))
+  reserveRequest(store,args,id,text)
+  const created = args.issue === undefined ? createTaskIssue(store,args,previous,tracker,id,text) : null
+  const key = identity(config.repository, created?.issue ?? args.issue, config.projectId)
+  return submitRequest(store,key,args,created?.previous ?? previous,id,text)
 }

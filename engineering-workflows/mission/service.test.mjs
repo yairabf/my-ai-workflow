@@ -342,3 +342,21 @@ test('manual merge decision is bound to the saved verification revision', async 
   assert.match(completed.pendingNotification,/Confirmed merge/)
   tick(config,()=>assert.fail('completed mission dispatched again'))
 })
+
+test('submission resumes after the issue receipt but before the mission revision is saved', async t => {
+  const {openStore,digest,publish}=await import('./store.mjs')
+  const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const request={repository:config.repository,markdown:'Document installation.',requestId:'interrupted',conversationId:'chat-1'}
+  const store=openStore(config.state,process.cwd(),true)
+  const id=digest(JSON.stringify([101,request.requestId]))
+  publish(store.root,'request-'+id+'.json',JSON.stringify(digest(JSON.stringify([null,request.markdown,'chat-1']))))
+  publish(store.root,'create-'+id+'.json',JSON.stringify({fingerprint:digest(JSON.stringify([request.markdown,'chat-1'])),previous:0}))
+  publish(store.root,'create-'+id+'.json.issue','17')
+  const tracker={create(){assert.fail('Issue already created')},find(){assert.fail('Issue receipt already saved')}}
+  const result=serviceCall(config,serviceTools[0],request,tracker)
+  assert.equal(result.revision,1)
+  assert.equal(serviceCall(config,serviceTools[0],request,tracker).jobId,result.jobId)
+  assert.deepEqual(serviceCall(config,serviceTools[1],{}).conversationIds,['chat-1'])
+})

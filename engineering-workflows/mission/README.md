@@ -414,6 +414,18 @@ match can be established, the tool reports `issue_creation_uncertain`; it does
 not send a second creation request. Preserve the original identifier and marker
 while the operator reconciles the tracker outcome. A new request identifier is
 for a deliberately different start, not recovery of an uncertain creation.
+The submission module owns the request lifecycle. Existing record names are
+retained for restart compatibility. The project-scoped request digest binds
+both submission modes; `request-*.json` reserves the input fingerprint before
+any external side effect. `create-*.json` is the exclusive POST intent and
+its `.issue` receipt records the tracker outcome independently of mission
+revision publication. `start-*.json` binds the resolved issue and original
+revision to the submission digest and conversation, including starts that
+never need a POST. The mission revision is the authoritative job outcome.
+The intent and receipt must remain independently publishable because a crash
+between POST and receipt must never authorize another POST. Keeping the
+original record layout avoids rewriting existing immutable request evidence.
+
 The writer must have issue creation and listing permissions. This integration
 requires live verification on the registered deployment.
 
@@ -437,11 +449,11 @@ worker status changes even if the mission revision stays unchanged. This is
 transport-level evidence only; the chat host remains responsible for routing
 and presenting a visible message to the originating conversation.
 
-The controller also resumes saved approval and delivered stages when the
-corresponding captured project grant is still effective. Dispatch is not
+The controller resumes saved approval stages when the captured plan grant is
+still effective, and refreshes delivered but unmerged missions regardless of
+merge authority. Dispatch is not
 approval: the builder still evaluates plan readiness, live repository identity,
-current verification, and merge authorization. A revoked grant stops automatic
-resumption. A confirmed completion receipt stops further automatic dispatch.
+current verification, and merge authorization. A revoked grant stops automatic decisions, not verification refreshes. A confirmed completion receipt stops further automatic dispatch.
 
 For a manual merge, use the `pendingDecision` returned by `mission_status`.
 Call `approve_merge` with the repository, issue, `expectedRevision`, `head`

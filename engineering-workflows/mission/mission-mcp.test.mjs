@@ -14,18 +14,22 @@ const call = (name, args) => request('tools/call', { name, arguments: args }, 3)
 const initialize = request('initialize', { protocolVersion: '2025-06-18', capabilities: {},
   clientInfo: { name: 'fixture', version: '1' } }, 1)
 
-function fixture(t, scope = []) {
+function fixture(t, scope = [], registered = false) {
   const root = mkdtempSync(join(tmpdir(), 'ew-mcp-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const state = join(root, 'mission-state')
+  const state = join(root, ...(registered ? ['ew-fixture'] : []), 'mission-state')
+  const config = join(root, 'registration.json')
+  if (registered) mkdirSync(join(root, 'ew-fixture'))
+  if (registered) writeFileSync(config, JSON.stringify({repository:ticket.repository, projectId:42, state,
+    runner:'runner', writer:'writer', reader:'reader', packRevision:'a'.repeat(40)}))
   function session(...requests) {
     const lines = [initialize, request('notifications/initialized'), ...requests].map(msg => JSON.stringify(msg))
     return new Promise((resolve, reject) => {
-      const child = execFile(process.execPath, [script('mission-mcp.mjs'), '--state', state, ...scope], (err, stdout) => {
+      const child = execFile(process.execPath, [script('mission-mcp.mjs'), ...(registered ? ['--service', config] : ['--state', state, ...scope])], (err, stdout) => {
         if (err) return reject(err)
         try {
           const replies = stdout.trim().split('\n').map(line => JSON.parse(line))
-          assert.deepEqual(replies.shift().result.capabilities, { tools: {} })
+          assert.deepEqual(replies.shift().result.capabilities, registered ? { tools: {}, resources:{subscribe:true} } : { tools: {} })
           resolve(replies)
         } catch (cause) { reject(cause) }
       })
@@ -132,4 +136,25 @@ test('repository-scoped status session is read-only and rejects other repositori
   assert.equal(status.revision, 1)
   assert.equal(status.lastFailure, 'Fixture failure')
   assert.deepEqual((await f.tool('mission_status', {})).structuredContent, status)
+})
+
+
+test('registered transport preserves start identity and conversation across sessions', async t => {
+  const f = fixture(t, [], true)
+  const [list, idle] = await f.session(request('tools/list', {}, 2),
+    request('resources/read', {uri:'ew://mission/status'}, 4))
+  assert.deepEqual(list.result.tools.map(tool => tool.name),
+    ['submit_mission','mission_status','approve_plan','retry_mission','approve_merge'])
+  assert.equal(JSON.parse(idle.result.contents[0].text).stage, 'idle')
+  const args = {...submission, requestId:'fixture-start', conversationId:'fixture-chat'}
+  const first = await f.tool('submit_mission', args)
+  assert.equal(first.isError, undefined)
+  assert.deepEqual((await f.tool('submit_mission', args)).structuredContent, {...first.structuredContent, replay:true})
+  const status = (await f.tool('mission_status', ticket)).structuredContent
+  assert.equal(status.jobId, first.structuredContent.jobId)
+  assert.deepEqual(status.conversationIds, ['fixture-chat'])
+  assert.equal(status.activeRole, 'preparation')
+  const [resource] = await f.session(request('resources/read', {uri:'ew://mission/status'}, 4))
+  assert.equal(JSON.parse(resource.result.contents[0].text).jobId, status.jobId)
+  assert.equal((await f.tool('submit_mission', {...args, markdown:'Different task'})).structuredContent.code, 'invalid_input')
 })

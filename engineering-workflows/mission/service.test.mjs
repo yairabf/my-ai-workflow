@@ -215,3 +215,30 @@ test('reconnected controller waits for exact manual plan approval before impleme
   assert.equal(calls,1)
   assert.equal(serviceCall(config,submit,request).jobId,first.jobId)
 })
+
+test('a deliberately new start can reuse the same task after delivery', async t => {
+  const {openStore,digest}=await import('./store.mjs')
+  const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const [submit,status]=serviceTools
+  const request={repository:config.repository,markdown:'Document installation.',requestId:'first'}
+  let posts=0
+  const tracker={create(){return 20+(++posts)},find(){assert.fail('Unexpected reconciliation')}}
+  const first=serviceCall(config,submit,request,tracker)
+  const store=openStore(config.state,process.cwd(),false)
+  const {mission}=store.read(first.revision)
+  const artifact=store.saveArtifact('fixture','Saved verification fixture')
+  const head='a'.repeat(40)
+  Object.assign(mission,{stage:'delivered',ready:{file:artifact,base:head,checkout:dir},brief:artifact,
+    plans:[{file:artifact,approved:artifact}],candidates:[{file:artifact,evidence:artifact,sha:head,round:0,
+      reviews:[{file:artifact,verdict:'Pass'}]}],delivery:[{file:artifact,head,pr:'https://github.com/example/project/pull/8',ci:'Passed'}]})
+  store.save(2,digest('delivered fixture'),mission)
+  const next={...request,requestId:'second',expectedRevision:2}
+  const second=serviceCall(config,submit,next,tracker)
+  assert.notEqual(second.jobId,first.jobId)
+  assert.equal(serviceCall(config,status,{}).issue,22)
+  assert.equal(serviceCall(config,submit,next,tracker).jobId,second.jobId)
+  assert.equal(serviceCall(config,submit,request,tracker).jobId,first.jobId)
+  assert.equal(posts,2)
+})

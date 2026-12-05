@@ -316,11 +316,23 @@ test('manual merge decision is bound to the saved verification revision', async 
   serviceCall(config,approve,args)
   serviceCall(config,approve,args)
   let calls=0
-  tick(config,(_command,argv)=>{assert.equal(argv[1],'run');calls++})
+  tick(config,(_command,argv)=>{
+    assert.equal(argv[1],'run');calls++
+    throw Error('Live required checks, review or branch protections are not ready for merge.')
+  })
   assert.equal(calls,1)
-  store.save(3,digest('new evidence'),mission)
+  // A merge-boundary rejection must resume through delivery observation, not
+  // retry Complete directly. Simulate expiry of the existing worker backoff.
+  const checkpoint=join(store.root,'job-'+serviceCall(config,status,{}).jobId+'.json')
+  const failed=JSON.parse(readFileSync(checkpoint,'utf8'))
+  assert.equal(failed.failures,1)
+  writeFileSync(checkpoint,JSON.stringify({...failed,nextAttempt:0}))
+  tick(config,(_command,argv)=>{
+    assert.equal(argv[1],'run')
+    store.save(3,digest('new evidence'),mission)
+  })
+  assert.equal(JSON.parse(readFileSync(checkpoint,'utf8')).failures,0)
   assert.throws(()=>serviceCall(config,approve,args),/Refresh/)
-  tick(config,(_command,argv)=>assert.equal(argv[1],'run'))
   // A completion receipt left by a successful merge survives controller restart,
   // even when the last worker checkpoint recorded an exhausted failure.
   const mergeCommit='c'.repeat(40)

@@ -642,6 +642,32 @@ test('builder regression demonstrations through packet, capture and controller r
     assert.deepEqual(receipt.modelEvidence.selected,choices.regression)
   }
   assert.equal(saved().mission.candidates[0].regression[0].outcome,'Pass')
+  // A late CI failure must reopen even an already approved delivered mission.
+  const {mergeSummary, approveMerge, manualMergeAllowed} = await import('./merge-decision.mjs')
+  const prior = mergeSummary(saved().mission,saved().revision)
+  approveMerge(store,saved().mission,saved().revision,{...prior,expectedRevision:prior.revision})
+  assert.ok(manualMergeAllowed(store,saved().mission,saved().revision))
+  const refresh = JSON.parse(stage('packet'))
+  assert.equal(refresh.kind,'delivery')
+  assert.equal(refresh.refresh,true)
+  f.record('delivery-repair',deliver(c,'Failed','Resolved'),'repair')
+  assert.equal(mergeSummary(saved().mission,saved().revision),null)
+  assert.equal(manualMergeAllowed(store,saved().mission,saved().revision),false)
+  const lateFailure = saved().mission.delivery.at(-1).file
+  const d = commit('console.log("option"); // late CI repair')
+  f.record('repair',implementation(f,approved,d,'## Repair details\n\n'+lateFailure+' '+c),'review')
+  const lateRepair = saved().mission.candidates.at(-1)
+  f.record('review',review(approved,d,'Pass - verified','## Repair review\n\n'+lateRepair.file+' '+lateFailure),'delivery')
+  f.record('delivery',deliver(d,'Passed','Resolved'),'regression')
+  assert.equal(currentRegression(saved().mission),false)
+  await regress('Pass','delivered')
+  const next = mergeSummary(saved().mission,saved().revision)
+  assert.equal(next.pr,prior.pr)
+  assert.equal(next.head,d)
+  assert.equal(manualMergeAllowed(store,saved().mission,saved().revision),false)
+  assert.throws(()=>approveMerge(store,saved().mission,saved().revision,{...prior,expectedRevision:prior.revision}),/Refresh/)
+  approveMerge(store,saved().mission,saved().revision,{...next,expectedRevision:next.revision})
+  assert.ok(manualMergeAllowed(store,saved().mission,saved().revision))
 })
 
 test('published failures request repair on the same branch and require fresh review', t => {

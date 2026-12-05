@@ -12,4 +12,3 @@ export function completion(store, mission) {
   return {pr:delivery.pr, head:receipt.head, mergeCommit:receipt.mergeCommit,
     authority:receipt.mergeAuthority, file:receipt.file, markdown:readFileSync(store.artifact(receipt.file),'utf8')}
 }
-

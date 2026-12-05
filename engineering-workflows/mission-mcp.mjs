@@ -33,7 +33,7 @@ const timer = service && setInterval(() => {
   if (!subscribed || phase !== 'ready' || process.stdout.writableNeedDrain) return
   try {
     const status=readStatus()
-    const revision=JSON.stringify([status.revision,status.pendingNotification,status.pendingDecision,status.verification])
+    const revision=JSON.stringify([status.revision,status.pendingNotification,status.pendingDecision,status.verification,status.completion,status.blocker,status.activeRole,status.worker])
     if (observed !== revision) {
       process.stdout.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/resources/updated',params:{uri:resource.uri}})+'\n')
       observed=revision

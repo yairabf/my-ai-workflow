@@ -429,3 +429,10 @@ the merged candidate. The receipt identifies the original mission, delivered
 head and observed merge commit, and includes the saved completion Markdown.
 Older receipts without these identity fields require Complete to reconcile the
 host again. Reading status does not request a merge or send a chat message.
+
+Status also exposes `blocker` for an exhausted worker or a stage requiring
+missing evidence or a decision to resume. A successful completion has no
+blocker. Resource subscribers receive updates when the saved completion or
+worker status changes even if the mission revision stays unchanged. This is
+transport-level evidence only; the chat host remains responsible for routing
+and presenting a visible message to the originating conversation.

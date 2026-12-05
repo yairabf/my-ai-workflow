@@ -33,6 +33,10 @@ test('server submissions replay once and bounded failures remain visible after r
   }
   const {worker} = serviceCall(config,status,{repository:config.repository,issue:7})
   assert.equal(worker.failures,3)
+  const paused = serviceCall(config,status,{})
+  assert.equal(paused.activeRole,null)
+  assert.equal(paused.blocker,worker.error)
+  assert.equal(paused.pendingNotification,worker.error)
   tick(config,()=>assert.fail('exhausted job ran'))
   const retry = serviceTools.find(tool=>tool.name==='retry_mission')
   const grant = {repository:config.repository,issue:7,expectedRevision:1,failureId:worker.failureId}
@@ -157,5 +161,6 @@ test('completion status requires a receipt for the current job and candidate', a
   const observed=observe()
   assert.deepEqual(observed.completion,{pr,head,mergeCommit,authority:'Human',file:report,markdown:'Confirmed merge report'})
   assert.equal(observed.pendingDecision,null)
+  assert.equal(observed.blocker,null)
   assert.deepEqual(observe().completion,observed.completion)
 })

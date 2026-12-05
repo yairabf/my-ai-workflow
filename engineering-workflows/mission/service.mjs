@@ -173,7 +173,8 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const paused = job.revision === found.revision && job.failures >= 3
     const pending = !record.current ? null : paused ? job.error : automatic.has(status.stage) ? null : status.nextAction
     return {...status,jobId:jobId(found.mission),activeRole:record.current && automatic.has(status.stage) && !paused ? status.stage : null,
-      pendingNotification:pending, worker:job}
+      pendingNotification:pending, blocker:paused ? job.error : !record.current || status.completion ? null :
+        ['investigation-waiting','planning-waiting','review-blocked','repair-paused','regression-blocked'].includes(status.stage) ? status.nextAction : null, worker:job}
   }
   const previous = args.expectedRevision ?? 0
   if (tool.name === 'submit_mission') {

@@ -355,7 +355,7 @@ async function run() {
     const store = openStore(join(root, 'mission-state'), dirname(here), false)
     const {saved} = findMission(store, key)
     const autoMerge = saved.mission.stage === 'delivered' && (manualMergeAllowed(store, saved.mission, saved.revision) || (Number.isSafeInteger(saved.mission.projectId) && effectiveApproval(store, saved.mission, 'merge').allowed && saved.mission.failedRepairs < 2))
-    return JSON.stringify({status, revision: saved.revision, autoMerge})
+    return JSON.stringify({status, stage: saved.mission.stage, revision: saved.revision, autoMerge})
   }
   if (operation === 'operator') {
     const saved = savedMission()

@@ -195,10 +195,10 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
         if (status === 'Confirmed merge requires completion reconciliation.')
           return await dispatchDeliveryRole({stage, writer, reader, staging, runRole}, 'complete')
         if (status.startsWith('Manual delivery required.')) return status
-        if (['delivery-head-changed','repair'].some(value => status.split('\n')[0].includes(' · ' + value + ' · '))) continue
-        if (status.split('\n')[0].includes(' · repair-paused · ')) return status
+        if (['delivery-head-changed', 'repair', 'review'].includes(delivery.stage)) continue
+        if (!['delivery', 'delivered', 'regression'].includes(delivery.stage)) return status
         await dispatchDeliveryRole({stage, writer, reader, staging, runRole}, 'pr')
-        if (status.split('\n')[0].includes(' · regression · ')) continue
+        if (delivery.stage === 'regression') continue
         if (delivery.autoMerge) {
           role = 'complete'
           return await dispatchDeliveryRole({stage, writer, reader, staging, runRole}, 'complete')

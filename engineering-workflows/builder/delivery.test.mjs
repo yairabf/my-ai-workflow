@@ -410,8 +410,7 @@ else process.exit(1)
   const interruptDelivery = (revision, journals) => {
     const interrupted = `
     import { deliver } from ${JSON.stringify(new URL('./mission-role.mjs',import.meta.url).href)}
-    import { requiredChecks } from './check-evidence.mjs'
-import { publishCandidate } from ${JSON.stringify(new URL('./delivery.mjs',import.meta.url).href)}
+    import { publishCandidate } from ${JSON.stringify(new URL('./delivery.mjs',import.meta.url).href)}
     deliver(${JSON.stringify(dir)},${JSON.stringify(key)},{revision:${revision}},(mission,state)=> {
       const result = publishCandidate(mission,state,${JSON.stringify(bundle)})
       if (result.resolutionJournals.length !== ${journals}) { console.error(result); process.exit(2) }

@@ -95,7 +95,7 @@ async function main(args) {
   const modelSettings = ['models-show', 'models-save', 'approvals-show', 'approvals-save', 'delivery-show', 'delivery-save'].includes(op)
   const count = modelSettings ? (op.endsWith('-save') ? 1 : 0) : !operator || op === 'status' ? 0 : ['show','refresh-delivery'].includes(op) ? 1 : 2
   if ((!operator && !modelSettings && !['get', 'plan', 'run', 'regression', 'complete'].includes(op)) || extra.length !== count) throw new Error(usage)
-  if (op === 'refresh-delivery' && (!Number.isSafeInteger(Number(extra[0])) || Number(extra[0]) <= 0)) throw new Error('Supply the observed revision.')
+  if (op === 'refresh-delivery' && (!Number.isSafeInteger(Number(extra[0])) || !/^[1-9][0-9]*$/.test(extra[0]))) throw new Error('Supply the observed revision.')
   ticketIdentity(repo, number)
   const {root, source} = sharedRoot()
   const revisionPin = packRevision()

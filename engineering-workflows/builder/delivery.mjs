@@ -45,6 +45,22 @@ export function findingDispositions(m, findings, fingerprint) {
   })
 }
 
+function deliveryOutcome({policy, ci, advisory, observed, findings, head, candidate, disposition, requiredFailure}) {
+  if (head !== candidate) return {state:'changed'}
+  const blocking = !policy || policy.review === 'blocking'
+  const unverified = findings?.filter(f => f.verifiedHead !== candidate) ?? []
+  if (blocking && unverified.some(f => f.kind === 'OpenCodeReview summary')) {
+    if (disposition) throw new Error('Independent summary classification required before disposition.')
+    return {state:'classify'}
+  }
+  if ((policy?.ci.mode !== 'non-blocking' && requiredFailure) ||
+      (blocking && advisory !== 'Resolved' && unverified.length)) return {state:'repair'}
+  if (policy?.review === 'blocking' && observed?.openThreads) return {state:'decision'}
+  const resolved = !disposition && policy?.review === 'blocking' && observed?.ready &&
+    observed.completedReview && findings?.length > 0 && !unverified.length
+  return {state:ready(policy, ci, resolved ? 'Resolved' : advisory) ? 'ready' : 'wait', resolved}
+}
+
 export function publishCandidate(m, store, bundle, disposition) {
   if (disposition) matchesTicket(m, disposition)
   const c = m.candidates.at(-1)
@@ -231,12 +247,12 @@ export function publishCandidate(m, store, bundle, disposition) {
       else if (policy.review === 'advisory') advisory = 'Advisory'
     } else if (ci === 'Passed' && verificationChecks && !verificationPassed(checks, verificationChecks)) ci = 'Pending'
     const findings = observed ? findingDispositions(m, observed.findings, fingerprint) : undefined
-    const blockingReview = !policy || policy.review === 'blocking'
-    const classificationNeeded = blockingReview && head === c.sha && findings?.some(f => f.kind === 'OpenCodeReview summary' && f.verifiedHead !== c.sha)
-    if (disposition && classificationNeeded) throw new Error('Independent summary classification required before disposition.')
-    const repairNeeded = head === c.sha && !disposition && (
-      (policy?.ci.mode !== 'non-blocking' && requiredCheckFailed(checks, verificationChecks)) ||
-      (blockingReview && advisory !== 'Resolved' && findings?.some(finding => finding.kind !== 'OpenCodeReview summary' && finding.verifiedHead !== c.sha)))
+    const outcome = deliveryOutcome({policy, ci, advisory, observed, findings, head, candidate:c.sha,
+      disposition, requiredFailure:requiredCheckFailed(checks, verificationChecks)})
+    if (outcome.resolved) {
+      advisory = 'Resolved'
+      operatorEvidence = 'Current independent classification: '+review.file+'; no open review threads.'
+    }
     const document = [
       'https://github.com/' + repo + '/issues/' + m.number,
       '**PR:** ' + pr.url,
@@ -244,9 +260,9 @@ export function publishCandidate(m, store, bundle, disposition) {
       '**CI:** ' + ci,
       ...(verificationChecks?.length ? ['**Verification checks:** ' + JSON.stringify(verificationChecks)] : []),
       '**Advisory review:** ' + advisory,
-      ...(policy ? ['**CI policy:** '+policy.ci.mode, '**Delivery readiness:** '+(!classificationNeeded && ready(policy,ci,advisory) ? 'Pass':'Pending')] : []),
+      ...(policy ? ['**CI policy:** '+policy.ci.mode, '**Delivery readiness:** '+(outcome.state === 'ready' ? 'Pass':'Pending')] : []),
       ...(fingerprint ? ['**Advisory evidence:** ' + fingerprint] : []),
-      ...(policy?.review === 'blocking' && (observed?.ready || observed?.openThreads) && !repairNeeded && !classificationNeeded && advisory === 'Pending' ? ['**Advisory decision:** Required'] : []),
+      ...(outcome.state === 'decision' ? ['**Advisory decision:** Required'] : []),
       ...(findings ? ['**Finding dispositions:** ' + JSON.stringify(findings)] : []),
       '## Evidence',
       ...(policy ? ['CI observation: '+ci,...requiredCheckEvidence(checks,verificationChecks)] : []),
@@ -265,7 +281,7 @@ export function publishCandidate(m, store, bundle, disposition) {
       ),
     ].join('\n\n')
     return {
-      kind: head !== c.sha && previous ? 'head-changed' : classificationNeeded ? 'delivery-review' : repairNeeded ? 'delivery-repair' : 'delivery',
+      kind: ({changed:'head-changed', classify:'delivery-review', repair:'delivery-repair'})[outcome.state] ?? 'delivery',
       document: document + (operatorEvidence
         ? evidenceHeading + operatorEvidence
         : policy?.review === 'skip' || policy?.review === 'advisory' ? '' : '\n\nReview advisory findings for this head and record their disposition with the current advisory evidence fingerprint before merging.'),

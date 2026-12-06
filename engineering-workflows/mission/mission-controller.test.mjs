@@ -837,3 +837,34 @@ test('repair pause derives authorization evidence for delivery and regression ex
     assert.equal(repairPause({...mission,stage:'repair'}),null)
   }
 })
+
+test('summary-only observation uses independent review before repair or readiness', async t => {
+  const {findingDispositions} = await import('../builder/delivery.mjs')
+  const f = fixture(t)
+  const approved = filename(f.accept(['approve', filename(f.record('plan',prepare(f),'approval'),'Pending plan')],'implementation'),'Approved plan')
+  const [a,b] = commits
+  const store = fixtureStore(f.state,process.cwd(),false)
+  const saved = () => store.read(f.revision).mission
+  const fingerprint = 'a'.repeat(64)
+  const summary = {kind:'OpenCodeReview summary',body:'Missing null handling'}
+  const observation = (head, finding, fingerprint) => deliver(head,'Passed','Pending')+'\n**Advisory evidence:** '+fingerprint+'\n**Finding dispositions:** '+JSON.stringify(findingDispositions(saved(),[finding],fingerprint))
+  f.record('candidate',implementation(f,approved,a),'review')
+  f.record('review',review(approved,a,'Pass - verified'),'delivery')
+  f.record('delivery-review',observation(a,summary,fingerprint),'review')
+  f.record('review',review(approved,a,'Changes requested - confirmed null handling defect'),'repair')
+  const request = saved().candidates.at(-1).reviews.at(-1).file
+  f.record('repair',implementation(f,approved,b,'## Repair details\n\n'+request+' '+a),'review')
+  const details = '## Repair review\n\n'+saved().candidates.at(-1).file+' '+request
+  f.record('review',review(approved,b,'Pass - corrected',details),'delivery')
+  const clean = {...summary,body:'No findings'}
+  const nextFingerprint = 'b'.repeat(64)
+  f.record('delivery-review',observation(b,clean,nextFingerprint),'review')
+  const hashes = saved().delivery.at(-1).findings.map(f=>f.evidence)
+  f.record('review',review(approved,b,'Pass - clean summary',details)+'\n**Corroborated findings:** '+JSON.stringify(hashes),'delivery')
+  assert.equal(findingDispositions(saved(),[clean],nextFingerprint)[0].verifiedHead,b)
+  assert.equal(findingDispositions(saved(),[clean],fingerprint)[0].verifiedHead,null)
+  f.record('delivery',observation(b,clean,nextFingerprint),'delivery')
+  assert.equal(saved().delivery.at(-1).findings[0].verifiedHead,b)
+  f.record('delivery-review',observation(b,summary,fingerprint),'review')
+  f.record('review',review(approved,b,'Blocked - scope decision needed',details),'review-blocked')
+})

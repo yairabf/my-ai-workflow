@@ -497,3 +497,12 @@ operation with `refresh: true` to collect a fresh observation, then inspect the
 new decision. Incomplete review execution remains eligible for automatic refresh.
 Historical finding resolution is retained separately from current corroboration;
 independent review must explicitly confirm corrections on each revised head.
+
+Completed OpenCodeReview summaries are saved as raw evidence with their finding
+hashes. A new summary observation sends the exact published head to independent
+Reviewer for classification before delivery can advance. Confirmed in-scope
+defects route to Developer on the same PR; ambiguous or out-of-scope findings
+block review with the needed decision. A clean summary requires explicit
+corroboration, not a repair. Classification is bound to the saved observation
+and its advisory fingerprint; a changed observation requires fresh review.
+Passing classification does not resolve the configured blocking advisory gate.

@@ -200,12 +200,16 @@ function review(mission, text, store) {
   const findings = /^\*\*Corroborated findings:\*\* /m.test(text) ? JSON.parse(field(text, 'Corroborated findings')) : []
   const observed = mission.delivery.at(-1)?.findings ?? []
   requireInput(Array.isArray(findings) && findings.every(id => observed.some(f => f.evidence === id)), 'Corroboration must identify saved finding observations.')
-  candidate.reviews.push({ file, verdict, ...(findings.length ? {findings, observation: mission.delivery.at(-1).file} : {}) })
+  const observation = mission.delivery.at(-1)
+  const summaries = observation?.head === candidate.sha && observation.classificationRequired ? observed.filter(f => f.kind === 'OpenCodeReview summary') : []
+  if (verdict === 'Pass' && summaries.length) requireInput(summaries.every(f => findings.includes(f.evidence)), 'Passing summary classification requires corroboration of every summary.')
+  candidate.reviews.push({ file, verdict, ...(summaries.length ? {classification: observation.advisoryEvidence} : {}), ...(findings.length ? {findings, observation: mission.delivery.at(-1).file} : {}) })
   if (verdict === 'Pass') {
     mission.stage = 'delivery'
   } else if (verdict === 'Blocked') {
     mission.stage = 'review-blocked'
   } else {
+    delete candidate.deliveryRepair
     if (candidate.round) mission.failedRepairs++
     mission.stage = mission.failedRepairs >= 2 ? 'repair-paused' : 'repair'
     if (mission.stage === 'repair') mission.round++
@@ -352,6 +356,14 @@ export function record(mission, kind, text, store) {
       mission.round++
       return
     case 'regression': return regression(mission, text, store)
+    case 'delivery-review': {
+      delivery(mission, text, store)
+      const result = mission.delivery.at(-1)
+      requireInput(!result.changed && result.advisoryEvidence && result.findings?.some(f => f.kind === 'OpenCodeReview summary'), 'Classification requires current summary evidence.')
+      result.classificationRequired = true
+      mission.stage = 'review'
+      return
+    }
     case 'delivery-repair': {
       delivery(mission, text, store)
       const candidate = mission.candidates.at(-1), result = mission.delivery.at(-1)

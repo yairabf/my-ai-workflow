@@ -283,8 +283,22 @@ else process.exit(1)
   live.workflowRuns=[detachedRun()]
   writeFileSync(pr,JSON.stringify(live))
   const postedReview=publishCandidate(m,store,bundle)
-  assert.match(postedReview.document,/Advisory decision:\*\* Required/)
+  assert.equal(postedReview.kind,'delivery-review')
+  assert.doesNotMatch(postedReview.document,/Advisory decision:/)
   const postedFingerprint=postedReview.document.match(/Advisory evidence:\*\* ([a-f0-9]{64})/)[1]
+  const summaries = JSON.parse(postedReview.document.match(/\*\*Finding dispositions:\*\* (.+)/)[1])
+  assert.throws(()=>publishCandidate(m,store,bundle,resolution.replace(greenFingerprint,postedFingerprint)),/Independent summary classification/)
+  m.delivery.push({pr:url,head:repaired,file:'summary-observation',advisoryEvidence:postedFingerprint,findings:summaries})
+  const candidateReview = m.candidates.at(-1).reviews.at(-1)
+  Object.assign(candidateReview,{classification:postedFingerprint,observation:'summary-observation',findings:summaries.map(f=>f.evidence)})
+  const classified = publishCandidate(m,store,bundle)
+  assert.equal(classified.kind,'delivery')
+  assert.match(classified.document,/Advisory decision:\*\* Required/)
+  posted.body='Actionable missing null handling.'
+  writeFileSync(pr,JSON.stringify(live))
+  assert.equal(publishCandidate(m,store,bundle).kind,'delivery-review')
+  posted.body='OpenCodeReview completed.'
+  writeFileSync(pr,JSON.stringify(live))
   const resolvedReview=publishCandidate(m,store,bundle,resolution.replace(greenFingerprint,postedFingerprint))
   assert.match(resolvedReview.document,/Delivery readiness:\*\* Pass/)
   assert.equal(runGate(),'Pass')

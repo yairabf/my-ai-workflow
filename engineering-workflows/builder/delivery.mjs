@@ -27,17 +27,19 @@ export function manualDelivery(m, policy = m.ready.checkout ? readDeliverySettin
 }
 
 // Historical resolution is not proof that the correction survives a new head.
-export function findingDispositions(m, findings) {
+export function findingDispositions(m, findings, fingerprint) {
   const previous = m.delivery.at(-1)
   const candidate = m.candidates.at(-1)
   const review = candidate.reviews.at(-1)
-  return findings.filter(f => f.kind === 'Unresolved PR review comment').map(f => {
+  return findings.map(f => {
     const evidence = digest(JSON.stringify(f))
     const prior = previous?.findings?.find(item => item.evidence === evidence)
-    const corroborated = prior && review?.verdict === 'Pass' &&
-      ((previous.head !== candidate.sha && review.observation === previous.file && review.findings?.includes(evidence)) ||
+    const summary = f.kind === 'OpenCodeReview summary'
+    const classified = !summary || review?.classification === fingerprint && Boolean(fingerprint)
+    const corroborated = classified && prior && review?.verdict === 'Pass' &&
+      (((previous.head !== candidate.sha || summary) && review.observation === previous.file && review.findings?.includes(evidence)) ||
         (previous.head === candidate.sha && prior.verifiedReview === review.file && prior.verifiedHead === candidate.sha))
-    return {evidence, addressed: prior?.addressed ?? (corroborated ? candidate.sha : null),
+    return {evidence, ...(summary ? {kind:f.kind} : {}), addressed: prior?.addressed ?? (corroborated ? candidate.sha : null),
       verifiedHead: corroborated ? candidate.sha : null, verifiedReview: corroborated ? review.file : null}
   })
 }
@@ -227,10 +229,12 @@ export function publishCandidate(m, store, bundle, disposition) {
       if (policy.review === 'skip') advisory = 'Skipped'
       else if (policy.review === 'advisory') advisory = 'Advisory'
     } else if (ci === 'Passed' && verificationChecks && !verificationPassed(checks, verificationChecks)) ci = 'Pending'
-    const findings = observed ? findingDispositions(m, observed.findings) : undefined
+    const findings = observed ? findingDispositions(m, observed.findings, fingerprint) : undefined
+    const classificationNeeded = head === c.sha && findings?.some(f => f.kind === 'OpenCodeReview summary' && f.verifiedHead !== c.sha)
+    if (disposition && classificationNeeded) throw new Error('Independent summary classification required before disposition.')
     const repairNeeded = head === c.sha && !disposition && (
       (policy?.ci.mode !== 'non-blocking' && ci === 'Failed') ||
-      (advisory !== 'Resolved' && findings?.some(finding => finding.verifiedHead !== c.sha)))
+      (advisory !== 'Resolved' && findings?.some(finding => finding.kind !== 'OpenCodeReview summary' && finding.verifiedHead !== c.sha)))
     const document = [
       'https://github.com/' + repo + '/issues/' + m.number,
       '**PR:** ' + pr.url,
@@ -238,9 +242,9 @@ export function publishCandidate(m, store, bundle, disposition) {
       '**CI:** ' + ci,
       ...(verificationChecks?.length ? ['**Verification checks:** ' + JSON.stringify(verificationChecks)] : []),
       '**Advisory review:** ' + advisory,
-      ...(policy ? ['**CI policy:** '+policy.ci.mode, '**Delivery readiness:** '+(ready(policy,ci,advisory) ? 'Pass':'Pending')] : []),
+      ...(policy ? ['**CI policy:** '+policy.ci.mode, '**Delivery readiness:** '+(!classificationNeeded && ready(policy,ci,advisory) ? 'Pass':'Pending')] : []),
       ...(fingerprint ? ['**Advisory evidence:** ' + fingerprint] : []),
-      ...(policy?.review === 'blocking' && observed?.ready && !repairNeeded && advisory === 'Pending' ? ['**Advisory decision:** Required'] : []),
+      ...(policy?.review === 'blocking' && observed?.ready && !repairNeeded && !classificationNeeded && advisory === 'Pending' ? ['**Advisory decision:** Required'] : []),
       ...(findings ? ['**Finding dispositions:** ' + JSON.stringify(findings)] : []),
       '## Evidence',
       ...(policy ? ['CI observation: '+ci,...requiredCheckEvidence(checks,verificationChecks)] : []),
@@ -258,7 +262,7 @@ export function publishCandidate(m, store, bundle, disposition) {
       ),
     ].join('\n\n')
     return {
-      kind: head !== c.sha && previous ? 'head-changed' : repairNeeded ? 'delivery-repair' : 'delivery',
+      kind: head !== c.sha && previous ? 'head-changed' : classificationNeeded ? 'delivery-review' : repairNeeded ? 'delivery-repair' : 'delivery',
       document: document + (operatorEvidence
         ? evidenceHeading + operatorEvidence
         : policy?.review === 'skip' || policy?.review === 'advisory' ? '' : '\n\nReview advisory findings for this head and record their disposition with the current advisory evidence fingerprint before merging.'),

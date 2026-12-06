@@ -216,7 +216,8 @@ function review(mission, text, store) {
   }
 }
 
-function delivery(mission, text, store, observedChange = false) {
+function delivery(mission, text, store, kind = 'delivery') {
+  const observedChange = kind === 'head-changed'
   const deliveryStages = ['delivery', 'delivered', 'regression', 'regression-blocked']
   const stages = observedChange && mission.delivery.length
     ? [...deliveryStages, 'delivery-head-changed', 'review', 'review-blocked', 'repair', 'repair-paused']
@@ -259,9 +260,19 @@ function delivery(mission, text, store, observedChange = false) {
       f.verifiedHead === head && head === candidate.sha &&
       f.verifiedReview === candidate.reviews.at(-1)?.file && candidate.reviews.at(-1)?.verdict === 'Pass' &&
       candidate.reviews.at(-1)?.findings?.includes(f.evidence)))), 'Invalid finding dispositions.')
-  mission.delivery.push({ file, pr, head, ci, ciPolicy: policy?.ci.mode, verificationChecks, advisory, advisoryEvidence, changed, findings, resolutionRecovery: /^\*\*Thread resolution recovery:\*\* Required$/m.test(text), advisoryDecision: /^\*\*Advisory decision:\*\* Required$/m.test(text) })
+  const explicit = /^\*\*Delivery outcome:\*\*/m.test(text)
+  const expected = ({'head-changed':'changed','delivery-review':'classify','delivery-repair':'repair'})[kind]
+  const decision = /^\*\*Advisory decision:\*\* Required$/m.test(text)
+  const recovery = /^\*\*Thread resolution recovery:\*\* Required$/m.test(text)
+  const outcome = explicit ? field(text, 'Delivery outcome') :
+    expected ?? (changed ? 'changed' : decision ? 'decision' : deliveryReady(policy,ci,advisory) ? 'ready' : 'wait')
+  requireInput((expected ? outcome === expected : ['decision','ready','wait'].includes(outcome) || changed && outcome === 'changed') &&
+    (outcome === 'changed') === changed && (!decision || outcome === 'decision') && (!recovery || outcome === 'classify'), 'Delivery outcome does not match dispatch or observation.')
+  if (explicit) requireInput(field(text, 'Delivery readiness') === (outcome === 'ready' ? 'Pass' : 'Pending') &&
+    (outcome !== 'ready' || deliveryReady(policy,ci,advisory)), 'Delivery outcome does not match readiness evidence.')
+  mission.delivery.push({ file, pr, head, ci, outcome, ciPolicy: policy?.ci.mode, verificationChecks, advisory, advisoryEvidence, changed, findings, resolutionRecovery: /^\*\*Thread resolution recovery:\*\* Required$/m.test(text), advisoryDecision: /^\*\*Advisory decision:\*\* Required$/m.test(text) })
   if (changed) mission.stage = 'delivery-head-changed'
-  else if (mission.stage !== 'regression-blocked') mission.stage = deliveryReady(policy,ci,advisory) ? (currentRegression(mission) ? 'delivered' : 'regression') : 'delivery'
+  else if (mission.stage !== 'regression-blocked') mission.stage = outcome === 'ready' ? (currentRegression(mission) ? 'delivered' : 'regression') : 'delivery'
 }
 
 function regression(mission, text, store) {
@@ -289,7 +300,7 @@ function regression(mission, text, store) {
     if (candidate.round) mission.failedRepairs++
     mission.stage = mission.failedRepairs >= 2 ? 'repair-paused' : 'repair'
     if (mission.stage === 'repair') mission.round++
-  } else mission.stage = outcome === 'Pass' ? (deliveryReady(readDeliverySettings(mission.ready.checkout), delivery.ci, delivery.advisory) ? 'delivered' : 'delivery') : 'regression-blocked'
+  } else mission.stage = outcome === 'Pass' ? (delivery.outcome === 'ready' ? 'delivered' : 'delivery') : 'regression-blocked'
 }
 
 function note(mission, kind, text, store, stage, next = stage) {
@@ -362,7 +373,7 @@ export function record(mission, kind, text, store) {
       return
     case 'regression': return regression(mission, text, store)
     case 'delivery-review': {
-      delivery(mission, text, store)
+      delivery(mission, text, store, kind)
       const result = mission.delivery.at(-1)
       requireInput(!result.changed && result.advisoryEvidence && result.findings?.some(f => result.resolutionRecovery || f.kind === 'OpenCodeReview summary'), 'Classification requires current summary evidence.')
       result.classificationRequired = true
@@ -370,7 +381,7 @@ export function record(mission, kind, text, store) {
       return
     }
     case 'delivery-repair': {
-      delivery(mission, text, store)
+      delivery(mission, text, store, kind)
       const candidate = mission.candidates.at(-1), result = mission.delivery.at(-1)
       requireInput(!result.changed && candidate.reviews.at(-1)?.verdict === 'Pass', 'Repair requires the current reviewed PR head.')
       candidate.deliveryRepair = result.file
@@ -380,7 +391,7 @@ export function record(mission, kind, text, store) {
       return
     }
     case 'delivery': return delivery(mission, text, store)
-    case 'head-changed': return delivery(mission, text, store, true)
+    case 'head-changed': return delivery(mission, text, store, kind)
     default: throw new InputError('Unknown handoff kind. Run --help.')
   }
 }

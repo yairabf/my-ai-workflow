@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
+import { record } from '../mission/transitions.mjs'
 import { publishCandidate } from './delivery.mjs'
 import { saveDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { saveRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
@@ -343,6 +344,19 @@ else process.exit(1)
   m.delivery.push({pr:url,head:repaired,file:'closed-observation',advisoryEvidence:closedFingerprint,findings:closedFindings})
   Object.assign(candidateReview,{classification:closedFingerprint,observation:'closed-observation',findings:closedFindings.map(f=>f.evidence)})
   const afterClosure=publishCandidate(m,store,bundle)
+  const recorded = structuredClone(m)
+  const recordingStore = {...store, saveArtifact: (kind, text) => {
+    const name = kind+'-recorded.md'
+    writeFileSync(store.artifact(name),text)
+    return name
+  }}
+  recorded.stage = 'delivery'
+  record(recorded,afterClosure.kind,afterClosure.document,recordingStore)
+  assert.equal(recorded.delivery.at(-1).outcome,'ready')
+  assert.equal(recorded.stage,'regression')
+  recorded.stage = 'delivery'
+  assert.throws(() => record(recorded,afterClosure.kind,
+    afterClosure.document.replace('**Delivery readiness:** Pass','**Delivery readiness:** Pending'),recordingStore), /readiness evidence/)
   assert.match(afterClosure.document,/Delivery readiness:\*\* Pass/)
   assert.doesNotMatch(afterClosure.document,/Advisory decision:/)
   const journal = join(dir,'thread-resolution-'+'a'.repeat(64)+'.json')

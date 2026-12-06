@@ -418,6 +418,26 @@ else process.exit(1)
   recorded.stage = 'delivery'
   assert.throws(() => record(recorded,afterClosure.kind,
     afterClosure.document.replace('**Delivery readiness:** Pass','**Delivery readiness:** Pending'),recordingStore), /readiness evidence/)
+  const before = structuredClone(recorded)
+  for (const contradictory of [
+    afterClosure.document.replace('**Delivery outcome:** ready','**Delivery outcome:** decision')
+      .replace('**Delivery readiness:** Pass','**Delivery readiness:** Pending'),
+    afterClosure.document.replace('## Evidence','**Advisory decision:** Required\n\n## Evidence'),
+  ]) {
+    assert.throws(() => record(recorded,afterClosure.kind,contradictory,recordingStore), /outcome does not match dispatch/)
+    assert.deepEqual(recorded,before)
+  }
+  const decisionDocument = afterClosure.document.replace('**Delivery outcome:** ready','**Delivery outcome:** decision')
+    .replace('**Delivery readiness:** Pass','**Delivery readiness:** Pending')
+    .replace(/^\*\*Advisory review:\*\* .+$/m,'**Advisory review:** Pending')
+    .replace('## Evidence','**Advisory decision:** Required\n\n## Evidence')
+  for (const document of [decisionDocument, decisionDocument.replace('**Delivery outcome:** decision\n','')]) {
+    const decisionMission = structuredClone(before)
+    record(decisionMission,afterClosure.kind,document,recordingStore)
+    assert.equal(decisionMission.delivery.at(-1).outcome,'decision')
+    assert.equal(decisionMission.delivery.at(-1).advisoryDecision,undefined)
+    assert.equal(decisionMission.stage,'delivery')
+  }
   assert.match(afterClosure.document,/Delivery readiness:\*\* Pass/)
   assert.doesNotMatch(afterClosure.document,/Advisory decision:/)
   const journal = join(dir,'thread-resolution-'+'a'.repeat(64)+'.json')

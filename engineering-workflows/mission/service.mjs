@@ -65,7 +65,8 @@ export const serviceTools = [submission, tools[1], approval, retry, mergeApprova
 
 function advisoryDecision(mission, revision) {
   const delivery = mission.delivery.at(-1)
-  if (mission.stage !== 'delivery' || !delivery?.advisoryDecision || delivery.changed ||
+  const pending = delivery?.outcome === undefined ? delivery?.advisoryDecision === true : delivery.outcome === 'decision'
+  if (mission.stage !== 'delivery' || !pending || delivery.changed ||
       delivery.head !== mission.candidates.at(-1)?.sha || delivery.advisory !== 'Pending') return null
   return {kind:'resolve_advisory', revision, head:delivery.head, pr:delivery.pr,
     fingerprint:delivery.advisoryEvidence, authority:'owner'}

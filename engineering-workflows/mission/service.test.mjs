@@ -535,26 +535,40 @@ test('blocking advisory decisions pause scheduling and use the trusted writer wi
   assert.equal(serviceCall(config,status,{}).activeRole,'delivery')
   mission.delivery[0].advisoryDecision=true
   store.save(3,digest('ready'),mission)
+  assert.equal(serviceCall(config,status,{}).pendingDecision.kind,'resolve_advisory')
+  tick(config,()=>assert.fail('legacy decision awaiting owner'))
+  mission.delivery[0].outcome='wait'
+  store.save(4,digest('waiting'),mission)
+  assert.equal(serviceCall(config,status,{}).pendingDecision,null)
+  assert.equal(serviceCall(config,status,{}).activeRole,'delivery')
+  let dispatched = false
+  tick(config,()=>{ dispatched = true })
+  assert.equal(dispatched,true)
+  delete mission.delivery[0].advisoryDecision
+  mission.delivery[0].outcome='decision'
+  store.save(5,digest('decision'),mission)
   const observed=serviceCall(config,status,{})
+  assert.equal(observed.pendingDecision.kind,'resolve_advisory')
   assert.equal(observed.activeRole,null)
   assert.match(observed.blocker,/blocking advisory/)
   tick(config,()=>assert.fail('decision awaiting owner'))
   const tool=serviceTools.find(t=>t.name==='resolve_advisory')
-  const args={repository:config.repository,issue:7,expectedRevision:3,head,pr,fingerprint,resolution:'Inspected current findings.'}
+  const args={repository:config.repository,issue:7,expectedRevision:5,head,pr,fingerprint,resolution:'Inspected current findings.'}
   const reject=()=>assert.fail('stale decision invoked writer')
   for (const change of [{expectedRevision:2},{head:'c'.repeat(40)},{fingerprint:'c'.repeat(64)}])
     assert.throws(()=>serviceCall(config,tool,{...args,...change},undefined,reject))
   serviceCall(config,tool,{...args,refresh:true},undefined,(_node,argv)=>{
     assert.equal(argv[1],'refresh-delivery')
     assert.equal(argv.length,5)
-    assert.equal(argv.at(-1),'3')
+    assert.equal(argv.at(-1),'5')
   })
   serviceCall(config,tool,args,undefined,(_node,argv)=>{
     assert.equal(argv[1],'delivery')
-    assert.equal(argv.at(-1),'3')
+    assert.equal(argv.at(-1),'5')
     assert.match(readFileSync(argv.at(-2),'utf8'),new RegExp(fingerprint))
     mission.delivery[0].advisory='Resolved'
-    store.save(4,digest('resolved'),mission)
+    mission.delivery[0].outcome='ready'
+    store.save(6,digest('resolved'),mission)
   })
   assert.equal(serviceCall(config,status,{}).pendingDecision,null)
 })

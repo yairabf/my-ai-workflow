@@ -267,10 +267,10 @@ function delivery(mission, text, store, kind = 'delivery') {
   const outcome = explicit ? field(text, 'Delivery outcome') :
     expected ?? (changed ? 'changed' : decision ? 'decision' : deliveryReady(policy,ci,advisory) ? 'ready' : 'wait')
   requireInput((expected ? outcome === expected : ['decision','ready','wait'].includes(outcome) || changed && outcome === 'changed') &&
-    (outcome === 'changed') === changed && (!decision || outcome === 'decision') && (!recovery || outcome === 'classify'), 'Delivery outcome does not match dispatch or observation.')
+    (outcome === 'changed') === changed && decision === (outcome === 'decision') && (!recovery || outcome === 'classify'), 'Delivery outcome does not match dispatch or observation.')
   if (explicit) requireInput(field(text, 'Delivery readiness') === (outcome === 'ready' ? 'Pass' : 'Pending') &&
     (outcome !== 'ready' || deliveryReady(policy,ci,advisory)), 'Delivery outcome does not match readiness evidence.')
-  mission.delivery.push({ file, pr, head, ci, outcome, ciPolicy: policy?.ci.mode, verificationChecks, advisory, advisoryEvidence, changed, findings, resolutionRecovery: /^\*\*Thread resolution recovery:\*\* Required$/m.test(text), advisoryDecision: /^\*\*Advisory decision:\*\* Required$/m.test(text) })
+  mission.delivery.push({ file, pr, head, ci, outcome, ciPolicy: policy?.ci.mode, verificationChecks, advisory, advisoryEvidence, changed, findings, resolutionRecovery: recovery })
   if (changed) mission.stage = 'delivery-head-changed'
   else if (mission.stage !== 'regression-blocked') mission.stage = outcome === 'ready' ? (currentRegression(mission) ? 'delivered' : 'regression') : 'delivery'
 }

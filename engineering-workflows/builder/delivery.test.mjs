@@ -558,3 +558,22 @@ test('standalone delivery failures retain the role, revision and failure reason'
     assert.deepEqual(failure,{revision:7,reason:role+' session: Reader unavailable'})
   }
 })
+
+test('reviewed repair dispositions survive refresh but not changed or reopened observations', async () => {
+  const {findingDispositions} = await import('./delivery.mjs')
+  const old = 'a'.repeat(40), head = 'b'.repeat(40)
+  const finding = {kind:'Unresolved PR review comment',id:'one',body:'missing example'}
+  const mission = {delivery:[], candidates:[{sha:old,reviews:[{verdict:'Pass'}]}]}
+  const initial = findingDispositions(mission,[finding])
+  assert.equal(initial[0].addressed,null)
+  mission.delivery.push({head:old,file:'dispatch',findings:initial})
+  mission.candidates.push({sha:head,requestedBy:{sha:old,file:'dispatch'},reviews:[{verdict:'Pass'}]})
+  const fixed = findingDispositions(mission,[finding])
+  assert.equal(fixed[0].addressed,head)
+  mission.delivery.push({head,findings:fixed})
+  assert.deepEqual(findingDispositions(mission,[finding]),fixed)
+  assert.equal(findingDispositions(mission,[{...finding,id:'two'}])[0].addressed,null)
+  assert.equal(findingDispositions(mission,[{...finding,body:'changed'}])[0].addressed,null)
+  mission.delivery.push({head,findings:[]})
+  assert.equal(findingDispositions(mission,[finding])[0].addressed,null)
+})

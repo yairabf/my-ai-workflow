@@ -230,7 +230,10 @@ function delivery(mission, text, store, observedChange = false) {
       'Delivery evidence refers to a superseded candidate SHA. Use record head-changed if you verified the actual PR head changed.')
   }
   const file = store.saveArtifact('delivery', text)
-  mission.delivery.push({ file, pr, head, ci, ciPolicy: policy?.ci.mode, verificationChecks, advisory, advisoryEvidence, changed })
+  const findings = /^\*\*Finding dispositions:\*\* /m.test(text) ? JSON.parse(field(text, 'Finding dispositions')) : undefined
+  requireInput(findings === undefined || (Array.isArray(findings) && findings.every(f =>
+    /^[a-f0-9]{64}$/.test(f.evidence) && (f.addressed === null || mission.candidates.some(c => c.sha === f.addressed && c.reviews.at(-1)?.verdict === 'Pass')))), 'Invalid finding dispositions.')
+  mission.delivery.push({ file, pr, head, ci, ciPolicy: policy?.ci.mode, verificationChecks, advisory, advisoryEvidence, changed, findings })
   if (changed) mission.stage = 'delivery-head-changed'
   else if (mission.stage !== 'regression-blocked') mission.stage = deliveryReady(policy,ci,advisory) ? (currentRegression(mission) ? 'delivered' : 'regression') : 'delivery'
 }
@@ -304,6 +307,18 @@ export function record(mission, kind, text, store) {
     case 'plan-feedback': return note(mission, kind, text, store, 'approval', 'planning')
     case 'candidate': return candidate(mission, text, store, false)
     case 'repair': return candidate(mission, text, store, true)
+    case 'repair-blocked': {
+      const retained = mission.candidates.at(-1)
+      atStage(mission, kind, 'repair')
+      references(field(text, 'Approved plan'), mission.plans.at(-1).approved, 'approved plan')
+      requireInput(field(text, 'Target').toLowerCase() === mission.repository &&
+        field(text, 'Retained commit') === retained.sha && field(text, 'Branch') === retained.branch &&
+        field(text, 'Worktree') === retained.worktree, 'Blocked repair must retain the current candidate identity.')
+      const diagnosis = field(text, 'Repair blocker')
+      note(mission, kind, text, store, 'repair', 'repair-paused')
+      mission.notes.at(-1).diagnosis = diagnosis
+      return
+    }
     case 'review': return review(mission, text, store)
     case 'evidence': return note(mission, kind, text, store, 'review-blocked', 'review')
     case 'continue':

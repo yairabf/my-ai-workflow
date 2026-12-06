@@ -529,3 +529,11 @@ test('scratch preflight distinguishes environment failure from a candidate check
     assert.match(failure, restricted ? /fixture probe failed \(exit 126\)/ : /^Builder operation failed with exit 126$/)
   }
 })
+
+test('blocked repair retains a clean candidate without requiring a new commit', () => {
+  const p = {kind:'repair',candidate:'a'.repeat(40),branch:'workflow/issue-7',workspace:'/work'}
+  const document = `**Retained commit:** ${p.candidate}\n**Branch:** ${p.branch}\n**Worktree:** ${p.workspace}\n**Repair blocker:** Need required CI logs.`
+  const git = command => ({'rev-parse':p.candidate,status:'',branch:p.branch})[command]
+  assert.equal(validatedKind(p,git,document),'repair-blocked')
+  assert.throws(()=>validatedKind(p,command=>command==='status'?' M file':git(command),document),/retained candidate workspace/)
+})

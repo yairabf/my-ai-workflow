@@ -131,6 +131,13 @@ export function validatedKind(p, git, document, url) {
     const template = new URL('../.agents/skills/workflow-plan/references/implementation-plan.md', import.meta.url)
     checkHandoff(document, readFileSync(template, 'utf8'), url, true, p.briefName)
   }
+  if (kind === 'repair' && /^\*\*Repair blocker:\*\* /m.test(document)) {
+    if (git('rev-parse', 'HEAD') !== p.candidate || git('status', '--porcelain') ||
+        git('branch', '--show-current') !== p.branch || field(document, 'Retained commit') !== p.candidate ||
+        field(document, 'Branch') !== p.branch || field(document, 'Worktree') !== p.workspace)
+      throw new Error('Blocked repair differs from the retained candidate workspace.')
+    return 'repair-blocked'
+  }
   if (kind === 'repair' || kind === 'candidate') {
     const sha = git('rev-parse', 'HEAD')
     const start = kind === 'repair' ? p.candidate : p.base
@@ -201,7 +208,7 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
       let document = p.captured
       if (document && ['candidate', 'repair'].includes(p.kind)) {
         const start = p.kind === 'repair' ? p.candidate : p.base
-        if (git('rev-parse', 'HEAD') === start) document = undefined
+        if (git('rev-parse', 'HEAD') === start && !(p.kind === 'repair' && /^\*\*Repair blocker:\*\* /m.test(document))) document = undefined
       }
       if (!document) {
         verifyStartingPoint(p, git)

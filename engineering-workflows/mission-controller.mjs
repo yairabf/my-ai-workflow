@@ -18,7 +18,7 @@ const usage = `Usage: node engineering-workflows/mission-controller.mjs --state 
   advance-plan PLAN_FILENAME --at REVISION
 
 Kinds: ready, initialized-base, brief, investigation-question, investigation-answer, planning-question, clarification, plan, plan-feedback, candidate, review,
-       evidence, repair, continue, delivery, delivery-repair, regression, head-changed`
+       evidence, repair, repair-blocked, continue, delivery, delivery-repair, regression, head-changed`
 
 function mutate(store, command, operands, at, projectId, remote) {
   requireInput(at !== undefined || command === 'submit',

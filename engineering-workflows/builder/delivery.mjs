@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { field, matchesTicket } from '../mission/transitions.mjs'
+import { digest } from '../mission/store.mjs'
 import { join } from 'node:path'
 import { advisoryEvidence, isAdvisory } from './advisory.mjs'
 import { parseVerificationChecks, verificationPassed } from './verification.mjs'
@@ -23,6 +24,21 @@ export function manualDelivery(m, policy = m.ready.checkout ? readDeliverySettin
     'Test evidence: '+candidate.evidence,
     'Publish the reviewed commit, open the PR, inspect required checks and obtain merge approval.'
   ].join('\n')}
+}
+
+// Carry dispositions only for continuously observed, unchanged findings. A
+// passing independent review of a repair must refer to the dispatch receipt.
+export function findingDispositions(m, findings) {
+  const previous = m.delivery.at(-1)
+  const candidate = m.candidates.at(-1)
+  const repaired = candidate.reviews.at(-1)?.verdict === 'Pass' &&
+    candidate.requestedBy?.file === previous?.file && candidate.requestedBy?.sha === previous?.head &&
+    candidate.sha !== previous?.head && previous?.file
+  return findings.filter(f => f.kind === 'Unresolved PR review comment').map(f => {
+    const evidence = digest(JSON.stringify(f))
+    const prior = previous?.findings?.find(item => item.evidence === evidence)
+    return {evidence, addressed: prior && (repaired ? candidate.sha : previous.head === candidate.sha ? prior.addressed : null) || null}
+  })
 }
 
 export function publishCandidate(m, store, bundle, disposition) {
@@ -210,9 +226,10 @@ export function publishCandidate(m, store, bundle, disposition) {
       if (policy.review === 'skip') advisory = 'Skipped'
       else if (policy.review === 'advisory') advisory = 'Advisory'
     } else if (ci === 'Passed' && verificationChecks && !verificationPassed(checks, verificationChecks)) ci = 'Pending'
+    const findings = observed ? findingDispositions(m, observed.findings) : undefined
     const repairNeeded = head === c.sha && !disposition && (
       (policy?.ci.mode !== 'non-blocking' && ci === 'Failed') ||
-      observed?.findings.some(finding => finding.kind === 'Unresolved PR review comment'))
+      (advisory !== 'Resolved' && findings?.some(finding => !finding.addressed)))
     const document = [
       'https://github.com/' + repo + '/issues/' + m.number,
       '**PR:** ' + pr.url,
@@ -222,6 +239,7 @@ export function publishCandidate(m, store, bundle, disposition) {
       '**Advisory review:** ' + advisory,
       ...(policy ? ['**CI policy:** '+policy.ci.mode, '**Delivery readiness:** '+(ready(policy,ci,advisory) ? 'Pass':'Pending')] : []),
       ...(fingerprint ? ['**Advisory evidence:** ' + fingerprint] : []),
+      ...(findings ? ['**Finding dispositions:** ' + JSON.stringify(findings)] : []),
       '## Evidence',
       ...(policy ? ['CI observation: '+ci,...requiredCheckEvidence(checks,verificationChecks)] : []),
       ...(observed || advisoryUnavailable ? [

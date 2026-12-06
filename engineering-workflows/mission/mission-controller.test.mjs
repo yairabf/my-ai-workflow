@@ -694,3 +694,17 @@ test('published failures request repair on the same branch and require fresh rev
   f.record('delivery', deliver(b,'Passed','Resolved'), 'regression')
   assert.equal(store.read(f.revision).mission.delivery.at(-1).pr,'https://github.com/example/demo/pull/8')
 })
+
+test('no-change repair blocker persists its diagnosis and requires authorized continuation', t => {
+  const f = fixture(t)
+  const pending = filename(f.record('plan', prepare(f), 'approval'), 'Pending plan')
+  const approved = filename(f.accept(['approve', pending], 'implementation'), 'Approved plan')
+  f.record('candidate', implementation(f, approved, commits[0]), 'review')
+  f.record('review', review(approved, commits[0], 'Changes requested — investigate missing evidence'), 'repair')
+  const blocker = implementation(f, approved, commits[0]).replace('**Candidate commit** —', '**Retained commit:**') + '\n**Repair blocker:** Need CI logs before deciding on a correction.'
+  const paused = f.record('repair-blocked', blocker, 'repair-paused')
+  assert.match(paused, /Need CI logs before deciding on a correction/)
+  assert.match(f.raw(['status']).stdout, /Need CI logs before deciding on a correction/)
+  f.reject('repair', implementation(f, approved, commits[1]), /during repair-paused/)
+  f.record('continue', 'Operator supplies CI logs and authorizes repair.', 'repair')
+})

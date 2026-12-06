@@ -17,13 +17,13 @@ export function prDescription(mission, handoff, subject, files) {
   const title = firstParagraph(section(handoff, 'pr title') || subject).slice(0, 100)
   const summary = firstParagraph(section(handoff, 'pr summary') || subject)
   const coverage = section(handoff, 'pr coverage').split('\n')
-    .filter(line => /^- \[[ xX]\] .+/.test(line)).slice(0, 4)
+    .filter(line => /^- \[[ xX]\] .+/.test(line)).slice(0, 4).map(line => line.length > 180 ? line.slice(0, 179) + '…' : line)
   const diagram = section(handoff, 'pr diagram')
   const ticket = section(handoff, 'pr ticket')
-  const source = /^https?:\/\/[^\s<>]+$/.test(ticket) && ticket !== issue ? ' · ' + ticket : ''
+  const source = ticket.length <= 500 && /^https?:\/\/[^\s<>]+$/.test(ticket) && ticket !== issue ? ' · ' + ticket : ''
   const body = ['Related issue: ' + issue + source, summary]
   if (coverage.length) body.push('## Coverage\n\n' + coverage.join('\n'))
-  if (files.length) body.push('Changed files: ' + files.slice(0, 4).map(path => '`' + path + '`').join(', ') +
+  if (files.length) body.push('Changed files: ' + files.slice(0, 4).map(path => '`' + (path.length > 120 ? '…' + path.slice(-119) : path) + '`').join(', ') +
     (files.length > 4 ? ' and ' + (files.length - 4) + ' more.' : ''))
   if (/^```mermaid\n[\s\S]+\n```$/.test(diagram) && diagram.length <= 600 && diagram.split('\n').length <= 10)
     body.push(diagram)

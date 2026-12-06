@@ -190,3 +190,11 @@ For F-30 the first independent review of that candidate requested the original p
 The acceptance PR reached delivered at revision 15. Independent regression session de82aa38-2356-497a-885f-37c5efb2cb04 passed repository verification, the full behavioral suite, a disposable installer fixture, and the documentation check on bb40b796d1936864e8e184cef0fa89f165e4a667. An earlier regression correctly blocked because the initial acceptance recipe omitted the project suite. Using the original project recipe plus the issue-specific check resolved the gap. The restricted controller could not read a checkout-local recipe while formatting delivered status. MCP now reports the recorded validated exact-head regression and the pending merge decision.
 
 The second live exercise submitted issue #9 twice and received job 1464359380-9-16 both times. The client observed revision 20 before and after restarting the controller during implementation. Developer session f492d50e-bbaa-4df6-b885-a227f291aeda committed only the heading at 4c91fda10d65a3b614394143e6e394e4f81a30d8. Fresh session 39276e2f-c015-4133-a884-a480f4d4902a continued on workflow/issue-9 and produced candidate 1ef6c01989de2103d5bee8aa7b14cca5462cee34. The server recorded both handoffs and their Git ancestry, then dispatched independent review at revision 21.
+
+### F-38 [P2] fixed - PR coverage items have no length limit
+
+**File:** engineering-workflows/builder/pr-description.mjs:19-20
+**Found:** 2026-12-06 by /audit independent current (lenses: quality, tests)
+**Why it matters:** The formatter limits the number of coverage items, not their length. A direct formatter probe with one 10,000-character checkbox produced a 10,085-character PR body. Long model-generated coverage entries can recreate the unwieldy descriptions this fix is intended to prevent, even when all private handoff sections stay excluded.
+**Suggested fix:** Cap or omit oversized coverage lines and test the bounded output. Keep the complete verification evidence in the mission store.
+**Resolution:** Coverage items are bounded to 180 characters. A 10,000-character checkbox regression verifies the published description remains brief.

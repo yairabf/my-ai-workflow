@@ -27,6 +27,9 @@ test('PR copy uses public handoff sections and keeps review history in comments'
     assert.doesNotMatch(body, /Private runner|Fixed replay/)
     assert.match(revisionComment(handoff, 'abc1234'), /Fixed replay after a restart/)
   }
+  const oversized = prDescription({repository:'example/demo', number:7}, '## PR coverage\n- [x] ' + 'x'.repeat(10000), 'Fix retries', [])
+  assert.ok(oversized.body.length < 300)
+  assert.match(oversized.body, /- \[x\] x+…$/)
   const internal = '## Tasks\nPrivate developer notes.\n## Repair details\nInternal review link.'
   const legacy = prDescription({repository:'example/demo', number:7}, internal, 'Resume delivery', [])
   assert.doesNotMatch(legacy.body + revisionComment(internal, 'abc1234'), /Private developer|Internal review/)

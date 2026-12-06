@@ -16,6 +16,25 @@ import {issue, commits, fixture, implementation, review} from './fixtures/missio
 
 test('local issue-to-merge run waits only for the plan and exact-head merge decisions', t => {
   const f = fixture(t)
+  // Isolate the disposable repositories from user signing, hooks and inherited worktree settings.
+  const emptyConfig = join(f.dir, 'gitconfig')
+  const emptyTemplate = join(f.dir, 'git-template')
+  writeFileSync(emptyConfig, '')
+  mkdirSync(emptyTemplate)
+  const gitEnvironment = {
+    GIT_CONFIG_GLOBAL:emptyConfig, GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_COUNT:'0', GIT_TEMPLATE_DIR:emptyTemplate,
+    GIT_DIR:undefined, GIT_WORK_TREE:undefined, GIT_INDEX_FILE:undefined, GIT_COMMON_DIR:undefined,
+    GIT_CONFIG_PARAMETERS:undefined,
+  }
+  function setEnvironment(values) {
+    for (const [key, value] of Object.entries(values)) {
+      const previous = process.env[key]
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+      t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous })
+    }
+  }
+  setEnvironment(gitEnvironment)
   const config = {state:f.state, projectId:101, repository:'example/demo'}
   const issues=[]
   const tracker={
@@ -53,11 +72,7 @@ esac
   writeFileSync(join(bin,'gh'),'#!/bin/sh\nexec "$EW_ACCEPTANCE_NODE" "$EW_ACCEPTANCE_HOST" "$@"\n',{mode:0o700})
   const environment={PATH:bin+':'+process.env.PATH,GIT_ALLOW_PROTOCOL:'file',EW_ACCEPTANCE_GIT:realGit,EW_ACCEPTANCE_REMOTE:bare,
     EW_ACCEPTANCE_ROOT:f.dir,EW_ACCEPTANCE_NODE:process.execPath,EW_ACCEPTANCE_HOST:fileURLToPath(new URL('./fixtures/local-github.mjs',import.meta.url))}
-  for(const [key,value] of Object.entries(environment)) {
-    const previous=process.env[key]
-    process.env[key]=value
-    t.after(()=>{if(previous===undefined) delete process.env[key]; else process.env[key]=previous})
-  }
+  setEnvironment(environment)
   saveDeliverySettings(f.target,{remote:'origin',host:'github.com',repository:config.repository,account:'owner',
     connection:'cli',base:'main',ci:{mode:'blocking',checks:['Verify']},review:'blocking'})
   const requirement = {id:'help',command:'node cli.mjs --help',expected:'--version'}

@@ -87,7 +87,8 @@ jobs:
           review_concurrency: '2'
           review_task_timeout: '12'
           upload_artifacts: 'false'
-          sticky_summary: 'true'
+          # Each receipt points to the summary from its own run.
+          sticky_summary: 'false'
           incremental: 'true'
           resolve_outdated: 'false'
 

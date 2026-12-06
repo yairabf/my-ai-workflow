@@ -76,7 +76,8 @@ test('publishes only the reviewed bundle, recovers the same PR and detects a mov
     `#!/usr/bin/env node
 const fs=require('node:fs')
 const args=process.argv.slice(2), path=${JSON.stringify(pr)}, details=${JSON.stringify(details)}
-if(args[0]==='api' && args[1]==='--hostname'){
+if(args[0]==='api' && args[1]==='repos/example/demo') console.log('{"id":101,"full_name":"example/demo"}')
+else if(args[0]==='api' && args[1]==='--hostname'){
   if(args.includes('user')) console.log(process.env.EW_TEST_ACCOUNT || 'alice')
   else if(args.at(-1).includes('/rules/')) console.log('[]')
   else if(args.at(-1).endsWith('/protection')) console.log('{}')

@@ -283,8 +283,9 @@ export function publishCandidate(m, store, bundle, disposition) {
     }
     let verificationEvidence
     if (required !== null || outcome.state === 'ready') {
+      const currentRequired = required === null ? null : requiredChecks(gh, repo, pr.url, branch, m.ready.base)
       const live = JSON.parse(gh('pr', 'view', pr.url, '--json', prFields))
-      if (live.headRefOid !== head || live.baseRefName !== m.ready.base || live.state !== 'OPEN' || checkEvidence(head, live.statusCheckRollup, required, policy) !== checkEvidence(head, checks, required, policy))
+      if (live.headRefOid !== head || live.baseRefName !== m.ready.base || live.state !== 'OPEN' || checkEvidence(head, live.statusCheckRollup, currentRequired, policy) !== checkEvidence(head, checks, required, policy))
         throw new Error('Verification evidence changed during delivery. Refresh delivery.')
       if (outcome.state === 'ready') verificationEvidence = checkEvidence(head, checks, required, policy)
     }

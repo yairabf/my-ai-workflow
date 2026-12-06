@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import test from 'node:test'
 import { deliver, recordResult } from './mission-role.mjs'
 import { openStore } from '../mission/store.mjs'
+import { serviceCall, serviceTools } from '../mission/service.mjs'
 import { record } from '../mission/transitions.mjs'
 import { publishCandidate } from './delivery.mjs'
 import { saveDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
@@ -346,7 +347,7 @@ else process.exit(1)
   const lifecycle = openStore(join(dir,'mission-state'),fileURLToPath(new URL('../',import.meta.url)),true)
   const seed = structuredClone(m)
   const artifact = (kind, text) => lifecycle.saveArtifact(kind,text)
-  Object.assign(seed,{stage:'delivery',file:artifact('mission','Fixture mission'),brief:artifact('brief','Fixture brief'),notes:[],round:0,failedRepairs:0,startedRevision:1})
+  Object.assign(seed,{projectId:101,stage:'delivery',file:artifact('mission','Fixture mission'),brief:artifact('brief','Fixture brief'),notes:[],round:0,failedRepairs:0,startedRevision:1})
   seed.ready.file=artifact('ready','Fixture ready')
   seed.plans=[{file:artifact('plan','Fixture plan'),approved:artifact('approved-plan','Fixture approved plan')}]
   seed.delivery=[]
@@ -390,6 +391,12 @@ else process.exit(1)
   assert.equal(permissionWait.stage,'delivery')
   assert.equal(permissionWait.delivery.at(-1).outcome,'wait')
   assert.match(permissionWait.delivery.at(-1).resolutionBlocker,/Restore permission/)
+  const status = () => serviceCall({state:lifecycle.root,repository:m.repository,projectId:101},serviceTools[1],{})
+  const waiting = status()
+  assert.equal(waiting.blocker,permissionWait.delivery.at(-1).resolutionBlocker)
+  assert.equal(waiting.pendingNotification,waiting.blocker)
+  assert.equal(waiting.pendingDecision,null)
+  assert.equal(waiting.activeRole,'delivery')
   assert.equal(JSON.parse(readFileSync(pr,'utf8')).threads[0].isResolved,false)
   denied.threads[0].viewerCanResolve = true
   writeFileSync(pr,JSON.stringify(denied))
@@ -439,6 +446,8 @@ else process.exit(1)
   const readyState=dispatch()
   assert.equal(readyState.stage,'regression')
   assert.equal(readyState.delivery.at(-1).outcome,'ready')
+  assert.equal(status().blocker,null)
+  assert.equal(status().pendingNotification,null)
   const recoveryJournal=join(lifecycle.root,'thread-resolution-'+'b'.repeat(64)+'.json')
   writeFileSync(recoveryJournal,JSON.stringify({head:repaired,thread:'fixed-thread',fingerprint:openFingerprint}))
   // Resume delivery with an uncertain prior mutation, as after a controller restart.

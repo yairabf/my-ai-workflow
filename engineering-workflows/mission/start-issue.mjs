@@ -30,8 +30,14 @@ export function registeredTracker(config) {
     create(title, body) {
       try { verify() } catch { throw new IssueCreationRejected('Repository identity changed or verification failed before issue creation.') }
       try {
-        return api(endpoint,'--hostname','github.com','--method','POST','-f','title='+title,'-f','body='+body).number
+        return JSON.parse(execFileSync('docker', ['exec','-i',config.writer,'gh','api',endpoint,
+          '--hostname','github.com','--method','POST','--input','-'], {
+          input:JSON.stringify({title,body}), encoding:'utf8', stdio:['pipe','pipe','pipe'], maxBuffer:32*1024*1024,
+        })).number
       } catch (error) {
+        if (error.pid === 0 && error.status === null && error.signal === null &&
+            ['E2BIG','ENOENT','EACCES','ENOEXEC','ENOTDIR','ENOMEM','EAGAIN','EMFILE','ENFILE'].includes(error.code))
+          throw new IssueCreationRejected('Tracker process could not start.')
         if (/^gh: .*\(HTTP (400|401|403|404|410|422)\)\s*$/m.test(String(error.stderr)))
           throw new IssueCreationRejected('Tracker rejected issue creation.')
         throw error

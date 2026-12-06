@@ -196,10 +196,13 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     }
     const job = checkpoint(config,found.mission).data
     const paused = !status.completion && job.revision === found.revision && job.failures >= 3
-    const pending = !record.current ? null : paused ? job.error : resolutionBlocker || (automatic.has(status.stage) && !advisory || plan?.allowed) ? null : status.nextAction
+    const operationalBlocker = resolutionBlocker || plan?.operational || advisory ||
+      ['investigation-waiting','planning-waiting','review-blocked','repair-paused','regression-blocked'].includes(status.stage)
+    const blocker = !record.current || status.completion ? null : paused ? job.error : operationalBlocker ? status.nextAction : null
+    const pending = !record.current ? null : blocker ??
+      ((automatic.has(status.stage) && !advisory || plan?.allowed) ? null : status.nextAction)
     return {...status,jobId:jobId(found.mission),activeRole:record.current && runnable(store,found.mission,plan) && !paused ? status.stage : null,
-      pendingNotification:pending, blocker:paused ? job.error : !record.current || status.completion ? null :
-        resolutionBlocker || plan?.operational || advisory || ['investigation-waiting','planning-waiting','review-blocked','repair-paused','regression-blocked'].includes(status.stage) ? status.nextAction : null, worker:job}
+      pendingNotification:pending, blocker, worker:job}
   }
   const previous = args.expectedRevision === undefined ? 0 : args.expectedRevision
   if (tool.name === 'submit_mission') {

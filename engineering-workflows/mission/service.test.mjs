@@ -538,12 +538,18 @@ test('blocking advisory decisions pause scheduling and use the trusted writer wi
   assert.equal(serviceCall(config,status,{}).pendingDecision.kind,'resolve_advisory')
   tick(config,()=>assert.fail('legacy decision awaiting owner'))
   mission.delivery[0].outcome='wait'
+  mission.delivery[0].resolutionBlocker='Restore permission for verified thread.'
   store.save(4,digest('waiting'),mission)
+  const waiting=serviceCall(config,status,{})
+  assert.equal(waiting.blocker,mission.delivery[0].resolutionBlocker)
+  assert.equal(waiting.pendingNotification,waiting.blocker)
+  assert.equal(waiting.nextAction,waiting.blocker)
   assert.equal(serviceCall(config,status,{}).pendingDecision,null)
   assert.equal(serviceCall(config,status,{}).activeRole,'delivery')
   let dispatched = false
   tick(config,()=>{ dispatched = true })
   assert.equal(dispatched,true)
+  delete mission.delivery[0].resolutionBlocker
   delete mission.delivery[0].advisoryDecision
   mission.delivery[0].outcome='decision'
   store.save(5,digest('decision'),mission)
@@ -570,7 +576,10 @@ test('blocking advisory decisions pause scheduling and use the trusted writer wi
     mission.delivery[0].outcome='ready'
     store.save(6,digest('resolved'),mission)
   })
-  assert.equal(serviceCall(config,status,{}).pendingDecision,null)
+  const recovered=serviceCall(config,status,{})
+  assert.equal(recovered.pendingDecision,null)
+  assert.equal(recovered.blocker,null)
+  assert.equal(recovered.pendingNotification,null)
 })
 
 test('definite tracker rejection releases admission for a new registered request', async t => {
@@ -589,4 +598,41 @@ test('definite tracker rejection releases admission for a new registered request
   const first=serviceCall(config,submit,next,tracker)
   assert.equal(serviceCall(config,submit,next,tracker).jobId,first.jobId)
   assert.equal(posts,2)
+})
+
+test('registered tracker streams multilingual payloads and releases admission on pre-execution failure', t => {
+  const dir=mkdtempSync(join(tmpdir(),'ew-tracker-'))
+  const previous=process.env.PATH
+  t.after(()=>{process.env.PATH=previous;rmSync(dir,{recursive:true,force:true})})
+  process.env.PATH=dir
+  const docker=join(dir,'docker'), payload=join(dir,'payload.json')
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101,writer:'writer'}
+  const [submit]=serviceTools
+  const request={repository:config.repository,markdown:'界'.repeat(50000),requestId:'first'}
+  const install = mode => writeFileSync(docker,`#!${process.execPath}
+const fs=require('node:fs');
+const args=process.argv.slice(2);
+if(args[0]==='exec' && args[1]==='writer' && args[4]==='repos/example/project') {
+  if (${mode==='missing'}) fs.unlinkSync(${JSON.stringify(docker)});
+  console.log(JSON.stringify({id:101,full_name:'example/project'}));
+} else if(args.join(' ') === 'exec -i writer gh api repos/example/project/issues --hostname github.com --method POST --input -') {
+  fs.writeFileSync(${JSON.stringify(payload)},fs.readFileSync(0));
+  if (${mode==='ambiguous'}) process.exit(1);
+  console.log('{"number":17}');
+} else process.exit(99);
+`,{mode:0o700})
+  install('missing')
+  assert.throws(()=>serviceCall(config,submit,request),/was rejected/)
+  assert.throws(()=>serviceCall(config,submit,request),/was rejected/)
+  install('success')
+  const next={...request,requestId:'corrected'}
+  const accepted=serviceCall(config,submit,next)
+  assert.equal(serviceCall(config,submit,next).jobId,accepted.jobId)
+  const sent=JSON.parse(readFileSync(payload,'utf8'))
+  assert.equal(sent.title,'界'.repeat(120))
+  assert.ok(sent.body.startsWith(request.markdown+'\n\n<!-- ew-start:'))
+  const other={...config,state:join(dir,'other-state')}
+  install('ambiguous')
+  assert.throws(()=>serviceCall(other,submit,request),/outcome uncertain/)
+  assert.throws(()=>serviceCall(other,submit,next),/owns project admission/)
 })

@@ -38,3 +38,4 @@
 - [ ] 13. **GrokBot and Hermes integration** — Teach each bot how to submit a mission, show a plan awaiting approval, and report the resulting PR.
 - [ ] 14. **Trello and GitHub Issues intake** — Turn selected cards and issues into missions without changing how the workflow runs.
 - [ ] 22. **Jira ticket connection setup** — During project initialization, choose an existing Jira connection or follow guided token setup, verify that the selected account can read a ticket, and save the connection reference for that project.
+- [ ] 24. **Mission timing and performance statistics** — Persist mission start, stage transitions and terminal timestamps; report total elapsed time, active role time and waiting time (including approval, CI and blockers), retain retries across reconnects and restarts, and summarize completed mission durations by project and stage.

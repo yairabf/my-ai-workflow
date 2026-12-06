@@ -1,6 +1,6 @@
 # My AI Workflow - Project Overview
 
-<!-- blueprint:source-hash 98221d13fddc65ede2813444101ae28426b92ef9d6ea79d8ebee7a9fb383507b -->
+<!-- blueprint:source-hash 1221e01a2146d8d1c32e76215dd729a1ad2f758374919807a98c7833e6880368 -->
 
 > A reusable development workflow and skills pack for Pi, OpenCode, Claude Code, and Codex.
 
@@ -65,6 +65,7 @@ Switching repositories or agent harnesses means moving skills and rewriting prom
 13. **GrokBot and Hermes integration** - Submit missions, show plans awaiting approval, and report PRs.
 14. **Trello and GitHub Issues intake** - Turn selected cards and issues into missions through the common workflow.
 22. **Jira ticket connection setup** - Guide connection setup, verify ticket access and retain the connection reference per project.
+24. **Mission timing and performance statistics** - Persist start, stage/attempt boundaries and completion; distinguish elapsed time, active role time and waiting; report live and terminal durations plus per-project/stage aggregates across restarts.
 
 ## Data model
 
@@ -81,6 +82,7 @@ Manual missions travel as explicit handoff files. These fields describe the info
 | Independent review | Candidate SHA, verdict, and findings identifying a relevant acceptance criterion or file and the required change |
 | GitHub delivery | PR URL linking the approved plan, reviewed commit, and test evidence, with target-repository CI results |
 | Future controller state | Mission reference, current workflow stage, retry history, and references to the handoff records |
+| Mission timing | Mission identity, durable start and terminal timestamps, stage/attempt boundaries, wait classifications; derived elapsed, active and waiting durations |
 
 The review verdict applies to its recorded SHA. Store reusable workflow definitions, role skills, templates, and sample missions with example outputs in this pack. Keep real mission outputs outside the pack and credentials in the runtime credential store.
 

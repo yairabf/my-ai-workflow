@@ -48,11 +48,16 @@ After independent review opens the way to a PR, an independent Regression role v
 
 Record the commit, build or artifact identity, environment, commands, scenarios and results. Send reproducible product failures through the existing implement–review–PR repair loop. Missing coverage, an unavailable environment or an incomplete run blocks unattended completion until the gap is resolved. A new commit needs fresh evidence in either approval mode.
 
+### Mission timing and performance statistics (planned)
+
+Record when each durable mission starts, moves between stages and finishes. Report total wall-clock elapsed time, separately identifying active role execution and time waiting for approvals, CI, blockers or scheduled retries. Include repeated role attempts without double counting across reconnects and controller restarts. Surface elapsed time for running missions and a concise timing summary when a mission reaches a terminal outcome. Over completed missions, show counts and typical durations (such as median and average) by project and stage; keep incomplete or unavailable historical timing explicit rather than guessing. Reuse the mission store and existing status/reporting interfaces; a separate dashboard is not required for this feature.
+
 ## 4. Data - What are we storing?
 
 - **In this repo** — Workflow definitions, skill instructions, handoff templates, harness setup notes, and sample missions with example outputs.
 - **In each target repo** — Project rules, base branch, build and test commands, any additional constraints, and a marker recording completed workflow setup.
 - **For each real mission** — The source reference, investigation brief, approved plan, candidate commit, test results, review verdict, and PR link. During the manual pilot, these travel as explicit handoff files. A future controller can persist them with the workflow stage and retry history.
+- **For mission timing** — Persist mission start and terminal timestamps, stage and attempt boundaries, and wait classifications in the existing mission store. Derive elapsed time and aggregates from those records.
 - **In the runtime’s credential store** — Model provider and integration credentials. Keep credentials and real mission outputs outside the shared skills repo.
 
 ## 5. Tech - What stack are we using?

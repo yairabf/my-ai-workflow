@@ -28,7 +28,7 @@ export async function roleSession(reader, staging, prompt, container, sessionId,
         continue
       }
       if (!container || typeof message.command !== 'string' || result !== undefined) throw new Error('Invalid Pi tool request.')
-      const identity = () => role === 'regression' ? spawnSync('docker', ['exec', container, 'sh', '-c', sourceIdentityCommand], {encoding:'utf8'}) : null
+      const identity = () => observe ? spawnSync('docker', ['exec', container, 'sh', '-c', sourceIdentityCommand], {encoding:'utf8'}) : null
       const before = identity()
       const run = spawnSync('docker', ['exec', container, 'sh', '-c', message.command], {
         encoding: 'utf8',
@@ -40,7 +40,7 @@ export async function roleSession(reader, staging, prompt, container, sessionId,
       const tail = log.length > 24000 ? '[output truncated]\n' + log.slice(-24000) : log
       const output = 'exit ' + status + '\n' + tail
       const after = identity()
-      if (role === 'regression') observe?.({sessionId, command: message.command, exit: status, output: tail,
+      if (observe) observe({sessionId, command: message.command, exit: status, output: tail,
         sourceHead: before?.status === 0 ? before.stdout.trim() : null,
         finalHead: after?.status === 0 ? after.stdout.trim() : null})
       child.stdin.write(JSON.stringify({ output }) + '\n')

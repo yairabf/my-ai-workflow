@@ -129,6 +129,11 @@ export function repairPause(mission) {
   }
 }
 
+export function needsRepairDiagnosis(mission) {
+  return mission.stage === 'repair-paused' && mission.automaticRepairDiagnosis === true &&
+    !mission.notes.some(note => note.kind === 'repair-diagnosis')
+}
+
 function candidate(mission, text, store, repair) {
   const previous = mission.candidates.at(-1)
   const replacing = ['review', 'review-blocked'].includes(mission.stage)
@@ -159,7 +164,7 @@ function candidate(mission, text, store, repair) {
   if (repair) {
     requestedBy = replacing ? previous.requestedBy : { sha: previous.sha, file: repairEvidence(previous) }
     if (!replacing && previous.deliveryRepair === requestedBy.file) deliveryOrigin = requestedBy
-    else if (replacing || previous.reviews.at(-1)?.verdict === 'Changes requested') deliveryOrigin = previous.deliveryOrigin
+    else if (replacing || ['Changes requested', 'Blocked'].includes(previous.reviews.at(-1)?.verdict)) deliveryOrigin = previous.deliveryOrigin
     requireInput(branch === previous.branch && worktree === previous.worktree,
       'Use the dedicated branch and worktree from the preceding candidate.')
     const details = populatedSection(text, 'Repair details')
@@ -170,6 +175,13 @@ function candidate(mission, text, store, repair) {
   const evidence = store.saveArtifact('checks', '# Verification for ' + commit + '\n\n' + verification + '\n')
   mission.candidates.push({ sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
   mission.stage = 'review'
+}
+
+function requestReviewRepair(mission, candidate) {
+  delete candidate.deliveryRepair
+  if (candidate.round) mission.failedRepairs++
+  mission.stage = mission.failedRepairs >= 2 ? 'repair-paused' : 'repair'
+  if (mission.stage === 'repair') mission.round++
 }
 
 function review(mission, text, store) {
@@ -209,10 +221,7 @@ function review(mission, text, store) {
   } else if (verdict === 'Blocked') {
     mission.stage = 'review-blocked'
   } else {
-    delete candidate.deliveryRepair
-    if (candidate.round) mission.failedRepairs++
-    mission.stage = mission.failedRepairs >= 2 ? 'repair-paused' : 'repair'
-    if (mission.stage === 'repair') mission.round++
+    requestReviewRepair(mission, candidate)
   }
 }
 
@@ -302,7 +311,18 @@ function regression(mission, text, store) {
     if (candidate.round) mission.failedRepairs++
     mission.stage = mission.failedRepairs >= 2 ? 'repair-paused' : 'repair'
     if (mission.stage === 'repair') mission.round++
-  } else mission.stage = outcome === 'Pass' ? (delivery.outcome === 'ready' ? 'delivered' : 'delivery') : 'regression-blocked'
+  } else if (outcome === 'Pass') {
+    mission.stage = delivery.outcome === 'ready' ? 'delivered' : 'delivery'
+  } else {
+    const attempts = candidate.regression.filter(run => run.outcome === 'Blocked' && run.recipe === revision)
+    mission.stage = mission.automaticRepairDiagnosis && attempts.length === 1 ? 'regression' : 'regression-blocked'
+  }
+}
+
+// Keep automatic evidence collection bounded per candidate, including across service restarts.
+export function needsReviewEvidence(mission) {
+  return mission.stage === 'review-blocked' && !mission.notes.some(note =>
+    note.kind === 'worker-evidence' && note.candidateIndex === mission.candidates.length - 1)
 }
 
 function note(mission, kind, text, store, stage, next = stage) {
@@ -314,7 +334,7 @@ function note(mission, kind, text, store, stage, next = stage) {
     entry.candidate = candidate.sha
     entry.repair = repairEvidence(candidate)
   }
-  if (kind === 'evidence') {
+  if (kind === 'evidence' || kind === 'worker-evidence') {
     entry.candidate = mission.candidates.at(-1).sha
     entry.candidateIndex = mission.candidates.length - 1
     requireInput(sha(field(text, 'Candidate')) === entry.candidate,
@@ -364,6 +384,31 @@ export function record(mission, kind, text, store) {
       return
     }
     case 'review': return review(mission, text, store)
+    case 'follow-up-review': {
+      atStage(mission, kind, 'review-blocked')
+      const candidate = mission.candidates.at(-1)
+      requireInput(!needsReviewEvidence(mission) && field(text, 'Candidate') === candidate.sha &&
+        field(text, 'Review') === candidate.reviews.at(-1).file, 'Expected the outstanding review after evidence collection.')
+      requestReviewRepair(mission, candidate)
+      return
+    }
+    case 'repair-diagnosis': {
+      const pause = repairPause(mission)
+      requireInput(needsRepairDiagnosis(mission) && field(text, 'Candidate') === pause.head &&
+        field(text, 'Blocker') === pause.blockerFile, 'Expected current repair diagnosis on the retained candidate.')
+      populatedSection(text, 'Evidence')
+      const outcome = field(text, 'Outcome')
+      requireInput(['Repair', 'Blocked'].includes(outcome), 'Expected repair diagnosis outcome Repair or Blocked.')
+      const details = populatedSection(text, outcome === 'Repair' ? 'Next correction' : 'Blocker details')
+      note(mission, kind, text, store, 'repair-paused', outcome === 'Repair' ? 'repair' : 'repair-paused')
+      Object.assign(mission.notes.at(-1), {head:pause.head, blockerFile:pause.blockerFile, outcome, details})
+      if (outcome === 'Repair') mission.round++
+      return
+    }
+    case 'worker-evidence':
+      requireInput(needsReviewEvidence(mission), 'Automatic evidence collection already completed for this candidate.')
+      populatedSection(text, 'Evidence')
+      return note(mission, kind, text, store, 'review-blocked', 'review')
     case 'evidence': return note(mission, kind, text, store, 'review-blocked', 'review')
     case 'continue':
       if (mission.stage === 'regression-blocked') {

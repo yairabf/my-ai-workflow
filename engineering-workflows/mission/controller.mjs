@@ -69,6 +69,9 @@ function change(store, command, payload, previous, remote) {
   if (command === 'submit') {
     requireInput(!mission || completion(store, mission), 'A mission is already active. Run status to resume it.', 'active_mission')
     mission = submit(store, ...payload, latest + 1)
+    if (remote && mission.projectId !== undefined && !mission.approvalGrants.problem &&
+        !mission.approvalGrants.plan && !mission.approvalGrants.merge)
+      mission.automaticRepairDiagnosis = true
   } else {
     requireInput(mission, 'No saved mission. Use submit first.')
     if (command === 'record') {

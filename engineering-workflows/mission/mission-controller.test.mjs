@@ -3,56 +3,12 @@ import { openStore as fixtureStore } from './store.mjs'
 import { callTool, tools } from './tools.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-const cli = fileURLToPath(new URL('../mission-controller.mjs', import.meta.url))
-const issue = 'https://github.com/example/demo/issues/7'
-const commits = 'abcde'.split('').map((char) => char.repeat(40))
-
-function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'ew-mission-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const state = join(dir, 'mission-state')
-  const target = join(dir, 'checkout')
-  const worktree = join(dir, 'worktree')
-  mkdirSync(target)
-  mkdirSync(worktree)
-  let revision = 0
-  let index = 0
-  function file(text) {
-    const path = join(dir, 'input-' + ++index + '.md')
-    writeFileSync(path, issue + '\n\n' + text + '\n')
-    return path
-  }
-  function raw(args, options = []) {
-    return spawnSync(process.execPath, [...options, cli, '--state', state, ...args], { encoding: 'utf8' })
-  }
-  function accept(args, stage) {
-    const result = raw(['--at', String(revision), ...args])
-    assert.equal(result.status, 0, result.stderr)
-    assert.ok(result.stdout.includes(' · ' + stage + ' · revision ' + ++revision), result.stdout)
-    return result.stdout
-  }
-  function record(kind, input, stage) {
-    return accept(['record', kind, file(input)], stage)
-  }
-  function reject(kind, input, expected) {
-    const result = raw(['--at', String(revision), 'record', kind, file(input)])
-    assert.equal(result.status, 1)
-    assert.match(result.stderr, expected)
-  }
-  const setup = '# Readiness\n\n**Checkout:** ' + target + '\n**Base branch:** main\n\n## Readiness\n\nInitiate verified.'
-  const mission = file('Goal: Show a fixture option in help.\n\nAcceptance: Help lists the option.')
-  const submit = ['submit', 'example/demo', '7', mission]
-  function saved(prefix) {
-    return readdirSync(state).find((name) => name.startsWith(prefix + '-') && name.endsWith('.md'))
-  }
-  return { dir, state, target, worktree, raw, accept, record, reject, setup, submit, saved, file, syncRevision(value) { revision = value }, get revision() { return revision } }
-}
+import {cli, issue, commits, fixture, implementation, review} from './fixtures/mission-fixture.mjs'
 
 function confirmCompletion(f, head) {
   const store = fixtureStore(f.state,process.cwd(),false)
@@ -95,35 +51,6 @@ function filename(output, label) {
   const match = output.match(new RegExp('^' + label + ': (.+)$', 'm'))
   assert.ok(match, output)
   return match[1].split('/').at(-1)
-}
-
-function implementation(f, revision, commit, repairDetails = '') {
-  return [
-    '# Implementation handoff',
-    '**Approved plan** — ' + revision,
-    '**Target:** example/demo',
-    '**Branch:** feature/help',
-    '**Worktree:** ' + f.worktree,
-    '**Candidate commit** — ' + commit,
-    '## Tasks\n\nPrivate developer notes.',
-    repairDetails,
-    '## Verification\n\nnode cli.mjs --help returned the option.',
-  ].join('\n\n')
-}
-
-function review(revision, commit, outcome, details = '') {
-  return [
-    '# Independent review',
-    '**Mission and approved plan** — ' + revision,
-    '**Target and base:** example/demo',
-    '**Base branch:** main',
-    '**Base commit:** ' + commits[4],
-    '**Candidate** — ' + commit,
-    '**Verdict** — ' + outcome,
-    details,
-    '## Acceptance criteria\n\nObserved the exact candidate.',
-    '## Thermo review and required changes\n\nFindings are in the verdict.',
-  ].join('\n\n')
 }
 
 function deliver(commit, ci, advisory) {
@@ -264,12 +191,20 @@ test('requires approval of the current revision and fresh review when the PR hea
   assert.match(f.raw(['status', 'example/demo', '7']).stdout, /Historical record/)
 })
 
+// Persist an older registered mission without the service-owned repair diagnosis setting.
+async function legacyRepairMission(f, config) {
+  const {changeMission, identity} = await import('./controller.mjs')
+  const store = fixtureStore(f.state, process.cwd(), true)
+  const result = changeMission(store, 'submit', [identity(config.repository, 7, config.projectId), 'Show a fixture option.'], 0)
+  return {...result, jobId:config.projectId + '-7-' + result.revision}
+}
+
 test('preserves blocked reviews and counts only completed unsuccessful repairs', async (t) => {
   const f = fixture(t)
   const {serviceCall,serviceTools,tick} = await import('./service.mjs')
   const config = {state:f.state,repository:'example/demo',projectId:101}
   const tool = name => serviceTools.find(t => t.name === name)
-  const start = serviceCall(config,tool('submit_mission'),{repository:config.repository,issue:7,requestId:'exhausted',markdown:'Show a fixture option.'})
+  const start = await legacyRepairMission(f, config)
   f.syncRevision(start.revision)
   const pending = filename(f.record('plan', prepare(f,true), 'approval'), 'Pending plan')
   const approved = filename(f.accept(['approve', pending], 'implementation'), 'Approved plan')
@@ -286,9 +221,18 @@ test('preserves blocked reviews and counts only completed unsuccessful repairs',
       const blockedReport = review(approved, commits[round], 'Blocked — need help output', details)
       const blocked = f.record('review', blockedReport, 'review-blocked')
       assert.match(blocked, /Unsuccessful repairs: 0/)
-      f.record('evidence', '**Candidate:** ' + commits[round] + '\n\nPartial help output attached.', 'review')
+      const {needsReviewEvidence} = await import('./transitions.mjs')
+      const {roleInputs} = await import('../builder/mission-role.mjs')
+      const store = fixtureStore(f.state, process.cwd(), false)
+      const mission = () => store.read(f.revision).mission
+      assert.equal(needsReviewEvidence(mission()), true)
+      assert.match(roleInputs(mission(), store), /need help output/)
+      f.record('worker-evidence', '**Candidate:** ' + commits[round] + '\n\n## Evidence\nPartial help output attached.', 'review')
+      assert.match(roleInputs(mission(), store), /Partial help output attached/)
+
       const stillBlocked = f.record('review', blockedReport, 'review-blocked')
       assert.match(stillBlocked, /Unsuccessful repairs: 0/)
+      assert.equal(needsReviewEvidence(mission()), false)
       f.record('evidence', '**Candidate:** ' + commits[round] + '\n\nHelp output attached.', 'review')
       assert.equal((f.raw(['status']).stdout.match(/Review \(Blocked\)/g) ?? []).length, 2)
     }
@@ -355,7 +299,12 @@ test('planner questions survive restart and resume with the linked operator answ
   const store = openStore(f.state, process.cwd(), false)
   const inputs = roleInputs(store.read(f.revision).mission,store)
   assert.ok(inputs.includes('Should help show examples?') && inputs.includes('Include examples.'))
-  f.record('plan', plan, 'approval')
+  const pending = filename(f.record('plan', plan, 'approval'), 'Pending plan')
+  f.accept(['approve', pending], 'implementation')
+  const mission = store.read(f.revision).mission
+  const developerInputs = roleInputs(mission, store)
+  for (const evidence of [mission.ready.file, mission.brief, pending, mission.plans.at(-1).approved, 'Include examples.'])
+    assert.ok(developerInputs.includes(evidence), evidence)
 })
 
 test('builder records identical CI evidence after fresh review and deduplicates later refreshes', async t => {
@@ -749,7 +698,7 @@ test('no-change repair blocker persists its diagnosis and requires authorized co
   const {serviceCall,serviceTools,tick} = await import('./service.mjs')
   const config = {state:f.state,repository:'example/demo',projectId:101}
   const tool = name => serviceTools.find(t => t.name === name)
-  const start = serviceCall(config,tool('submit_mission'),{repository:config.repository,issue:7,requestId:'blocked',markdown:'Show a fixture option.'})
+  const start = await legacyRepairMission(f, config)
   f.syncRevision(start.revision)
   const pending = filename(f.record('plan', prepare(f,true), 'approval'), 'Pending plan')
   const approved = filename(f.accept(['approve', pending], 'implementation'), 'Approved plan')
@@ -921,4 +870,203 @@ test('summary-only observation uses independent review before repair or readines
   assert.equal(saved().delivery.at(-1).findings[0].verifiedHead,b)
   f.record('delivery-review',observation(b,summary,fingerprint),'review')
   f.record('review',review(approved,b,'Blocked - scope decision needed',details),'review-blocked')
+})
+
+test('unresolved evidence goes back to the developer with original delivery findings and a bounded repair budget', async t => {
+  const f = fixture(t)
+  const {missionPacket, roleInputs} = await import('../builder/mission-role.mjs')
+  execFileSync('git', ['init', '-q', f.target])
+  f.setup += '\n**Starting commit:** ' + commits[4]
+  const plan = filename(f.record('plan', prepare(f), 'approval'), 'Pending plan')
+  const approved = filename(f.accept(['approve', plan], 'implementation'), 'Approved plan')
+  const store = fixtureStore(f.state, process.cwd(), false)
+  const mission = () => store.read(f.revision).mission
+  const current = () => mission().candidates.at(-1)
+  const stagePath = fileURLToPath(new URL('../builder/stage.mjs', import.meta.url))
+  const stage = (op, data) => execFileSync(process.execPath, [stagePath, op, f.dir, 'example/demo', '7'],
+    {encoding:'utf8', input:JSON.stringify(data)}).trim()
+
+  f.record('candidate', implementation(f, approved, commits[0]), 'review')
+  f.record('review', review(approved, commits[0], 'Pass - verified'), 'delivery')
+  f.record('delivery-repair', deliver(commits[0], 'Failed', 'Pending'), 'repair')
+  const originalFinding = mission().delivery.at(-1).file
+  let request = originalFinding
+  for (const round of [1, 2]) {
+    const head = commits[round]
+    f.record('repair', implementation(f, approved, head, '## Repair details\n' + request + ' ' + commits[round-1]), 'review')
+    assert.equal(current().deliveryOrigin.file, originalFinding)
+    const report = review(approved, head, 'Blocked - missing a reproducible check', '## Repair review\n' + current().file + ' ' + request)
+    f.record('review', report, 'review-blocked')
+    const packet = missionPacket(f.dir, {repository:'example/demo', number:7})
+    assert.equal(packet.kind, 'worker-evidence')
+    assert.equal(packet.readonly, true)
+    assert.equal(packet.reviewSource, f.worktree)
+
+    if (round === 1) {
+      const sessionId = '2916eb4c-9550-4edb-aebb-d472cceeaa13'
+      const capture = stage('capture', {revision:f.revision, sessionId, document:issue + '\nInvalid handoff'})
+      f.reject('worker-evidence', 'Invalid handoff', /Evidence/)
+      stage('failure', {revision:f.revision, reason:'Missing evidence section'})
+      assert.equal(existsSync(join(f.state, 'role-result-' + f.revision)), false)
+      assert.ok(existsSync(store.artifact(capture)))
+      assert.ok(existsSync(join(f.state, 'session-' + sessionId + '.json')))
+    }
+    f.record('worker-evidence', '**Candidate:** ' + head + '\n## Evidence\nObserved the failure on the reviewed commit.', 'review')
+    f.record('review', report, 'review-blocked')
+    request = current().reviews.at(-1).file
+    const followup = '**Candidate:** ' + head + '\n**Review:** ' + request
+    f.reject('follow-up-review', followup.replace(head, commits[4]), /outstanding review/)
+    f.record('follow-up-review', followup, round === 1 ? 'repair' : 'repair-paused')
+    assert.equal(mission().failedRepairs, round)
+    if (round === 2) {
+      const diagnosisInputs = roleInputs(mission(), store)
+      assert.ok(diagnosisInputs.includes(originalFinding))
+      assert.ok(diagnosisInputs.includes(current().requestedBy.file))
+      assert.match(diagnosisInputs, /Observed the failure on the reviewed commit/)
+    }
+    if (round === 1) {
+      const inputs = roleInputs(mission(), store)
+      assert.match(inputs, /missing a reproducible check/)
+      assert.match(inputs, /Observed the failure on the reviewed commit/)
+    }
+  }
+})
+
+test('builder dispatches evidence collection, fresh review and developer repair on the same mission', async t => {
+  const {drive} = await import('../builder/drive.mjs')
+  const f = fixture(t)
+  const branch = 'workflow/issue-7'
+  f.worktree = join(f.dir, 'role-workspaces', 'developer')
+  mkdirSync(f.worktree, {recursive:true})
+  const git = (cwd, ...args) => execFileSync('git', args, {cwd,encoding:'utf8'}).trim()
+  git(f.target, 'init', '-q')
+  const thermo = join(f.target, '.agents/skills/thermo-nuclear-code-quality-review')
+  mkdirSync(thermo, {recursive:true})
+  writeFileSync(join(thermo, 'SKILL.md'), 'Check the candidate against its plan.')
+  git(f.worktree, 'init', '-q', '-b', branch)
+  function commit(message) {
+    writeFileSync(join(f.worktree, 'cli.mjs'), 'console.log(' + JSON.stringify(message) + ')\n')
+    git(f.worktree, 'add', 'cli.mjs')
+    git(f.worktree, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', message)
+    return git(f.worktree, 'rev-parse', 'HEAD')
+  }
+  const base = commit('initial')
+  const head = commit('original candidate')
+  f.setup += '\n**Starting commit:** ' + base
+  const plan = filename(f.record('plan', prepare(f), 'approval'), 'Pending plan')
+  const approved = filename(f.accept(['approve', plan], 'implementation'), 'Approved plan')
+  const handoff = (sha, details) => implementation(f, approved, sha, details).replace('feature/help', branch)
+  f.record('candidate', handoff(head), 'review')
+  const blocked = review(approved, head, 'Blocked - missing CLI evidence').replace(commits[4],base)
+  f.record('review', blocked, 'review-blocked')
+  const store = fixtureStore(f.state, process.cwd(), false)
+  const saved = () => store.read(store.revisions()[0]).mission
+  const bin = join(f.dir, 'bin')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'gh'), '#!/bin/sh\necho \'{"login":"fixture","id":42}\'\n', {mode:0o700})
+  const stagePath = fileURLToPath(new URL('../builder/stage.mjs', import.meta.url))
+  let packet, repaired
+  const sessions = new Set()
+  const kinds = []
+  await drive({root:f.dir, source:f.dir, reader:'reader', writer:'writer',
+    stage(_writer, op, data) {
+      if (op === 'packet' && repaired && saved().stage === 'review') return '{}'
+      const result = execFileSync(process.execPath, [stagePath, op, f.dir, 'example/demo', '7'], {
+        encoding:'utf8', input:JSON.stringify(data ?? {}), env:{...process.env,PATH:bin + ':' + process.env.PATH},
+      }).trim()
+      if (op !== 'packet') return result
+      packet = JSON.parse(result)
+      kinds.push(packet.kind)
+      if (packet.reviewSource) {
+        assert.equal(packet.readonly, true)
+        git(f.dir, 'clone', '-q', '--no-local', packet.reviewSource, packet.workspace)
+        git(packet.workspace, 'checkout', '-q', '--detach', packet.candidate)
+        return JSON.stringify({...packet,reviewSource:undefined})
+      }
+      return result
+    },
+    docker(args) {
+      if (['inspect','run','rm'].includes(args[0])) return 'local-box'
+      if (args[2] === 'git') return git(packet.workspace,...args.slice(3))
+      if (args[2] === 'sh') return 'local test environment'
+      if (args[2] === 'rm') {rmSync(args.at(-1),{recursive:true,force:true}); return ''}
+      if (args[2] === 'test') {assert.equal(existsSync(args.at(-1)),false); return ''}
+      assert.fail('Unexpected container request ' + args.join(' '))
+    },
+    runRole(_reader, _staging, prompt, _box, sessionId, role, _requested, observe) {
+      assert.ok(!sessions.has(sessionId)); sessions.add(sessionId)
+      let result
+      if (role === 'investigate') {
+        assert.match(prompt, /missing CLI evidence/)
+        const output = execFileSync(process.execPath, ['cli.mjs'], {cwd:packet.workspace, encoding:'utf8'}).trim()
+        observe({sessionId,command:'node cli.mjs',exit:0,output,sourceHead:head,finalHead:head})
+        result = '**Candidate:** ' + head + '\n\n## Evidence\nCLI returned ' + output
+      } else if (role === 'review') {
+        assert.match(prompt, /CLI returned original candidate/)
+        assert.match(prompt, /## Builder observations/)
+        result = blocked
+      } else {
+        assert.equal(role, 'implement')
+        assert.equal(packet.workspace, f.worktree)
+        assert.match(prompt, /missing CLI evidence/)
+        assert.match(prompt, /CLI returned original candidate/)
+        const request = saved().candidates.at(-1).reviews.at(-1).file
+        repaired = commit('repaired candidate')
+        result = handoff(repaired, '## Repair details\n' + request + ' ' + head)
+          .replace('**Candidate commit** — ', '**Candidate commit:** ')
+      }
+      return {sessionId,result:issue + '\n\n' + result}
+    },
+  })
+  assert.deepEqual(kinds, ['worker-evidence','review','repair'])
+  assert.equal(sessions.size, 3)
+  const candidate = saved().candidates.at(-1)
+  assert.equal(candidate.sha,repaired)
+  assert.equal(candidate.requestedBy.sha,head)
+  assert.equal(saved().stage,'review')
+})
+
+test('new manual-gate jobs investigate a failed repair without asking for another approval', async t => {
+  const {serviceCall, serviceTools} = await import('./service.mjs')
+  const {missionPacket, roleInputs} = await import('../builder/mission-role.mjs')
+  for (const outcome of ['Repair', 'Blocked']) {
+    const f = fixture(t)
+    execFileSync('git', ['init', '-q', f.target])
+    f.setup += '\n**Starting commit:** ' + commits[4]
+    const config = {state:f.state, repository:'example/demo', projectId:101}
+    const [submit, status] = serviceTools
+    f.syncRevision(serviceCall(config, submit, {repository:config.repository, issue:7,
+      requestId:'diagnose', markdown:'Show a fixture option.'}).revision)
+    const plan = filename(f.record('plan', prepare(f, true), 'approval'), 'Pending plan')
+    const approved = filename(f.accept(['approve', plan], 'implementation'), 'Approved plan')
+    const head = commits[0]
+    f.record('candidate', implementation(f, approved, head), 'review')
+    f.record('review', review(approved, head, 'Changes requested - required smoke test fails'), 'repair')
+    const blocked = ['**Target:** example/demo', '**Branch:** feature/help', '**Worktree:** ' + f.worktree,
+      '**Approved plan:** ' + approved, '**Retained commit:** ' + head, '**Repair blocker:** missing fixture'].join('\n')
+    f.record('repair-blocked', blocked, 'repair-paused')
+    const waiting = serviceCall(config, status, {})
+    assert.equal(waiting.pendingDecision, null)
+    assert.equal(waiting.pendingNotification, null)
+    assert.ok(waiting.activeRole)
+    const packet = missionPacket(f.dir, {repository:config.repository, number:7})
+    assert.equal(packet.kind, 'repair-diagnosis')
+    assert.equal(packet.readonly, true)
+    assert.match(packet.prompt, /missing fixture/)
+    const store = fixtureStore(f.state, process.cwd(), false)
+    const blocker = store.read(f.revision).mission.notes.at(-1).file
+    const details = outcome === 'Repair' ? '## Next correction\nGenerate the fixture from the checked-in sample.' :
+      '## Blocker details\nUpstream sample unavailable.'
+    const report = ['**Candidate:** ' + head, '**Blocker:** ' + blocker, '**Outcome:** ' + outcome,
+      '## Evidence\nThe smoke command failed with missing fixture.', details].join('\n\n')
+    f.reject('repair-diagnosis', report.replace(head, commits[4]), /current repair diagnosis/)
+    f.record('repair-diagnosis', report, outcome === 'Repair' ? 'repair' : 'repair-paused')
+    if (outcome === 'Repair') assert.match(roleInputs(store.read(f.revision).mission, store), /Generate the fixture/)
+    else {
+      const stopped = serviceCall(config, status, {})
+      assert.equal(stopped.pendingDecision, null)
+      assert.equal(stopped.activeRole, null)
+      assert.match(stopped.blocker, /Upstream sample unavailable/)
+    }
+  }
 })

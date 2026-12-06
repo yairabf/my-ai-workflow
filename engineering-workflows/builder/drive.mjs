@@ -99,7 +99,7 @@ export function checkoutReview(git, workspace, bundle, sha) {
 }
 
 function verifyStartingPoint(p, git) {
-  if (['review', 'repair', 'regression'].includes(p.stage) && !p.partial && git('rev-parse', 'HEAD') !== p.candidate)
+  if (['review', 'review-blocked', 'repair-paused', 'repair', 'regression'].includes(p.stage) && !p.partial && git('rev-parse', 'HEAD') !== p.candidate)
     throw new Error('Workspace HEAD differs from the recorded candidate. Reconcile it before resuming.')
   if (['implementation', 'repair'].includes(p.stage)) {
     const start = p.stage === 'repair' ? p.candidate : p.base
@@ -169,7 +169,7 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
     let role = p.stage
     try {
       if (p.reviewSource) {
-        const input = startWorkspace(docker, image, root, source, { ...p, workspace: p.reviewSource })
+        const input = startWorkspace(docker, image, root, source, { ...p, workspace: p.reviewSource, readonly: true })
         try {
           copyBundle(docker, input, writer, writerStaging)
         } finally {
@@ -218,8 +218,8 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
         verifyExecutableScratch(docker, box)
         const sessionId = randomUUID()
         let execution
-        if (p.kind === 'regression') {
-          if (git('status', '--porcelain')) throw new Error('Regression checkout is not clean.')
+        if (p.kind === 'regression' || ['worker-evidence', 'repair-diagnosis'].includes(p.kind)) {
+          if (git('status', '--porcelain')) throw new Error('Verification checkout is not clean.')
           execution = {head:p.candidate, artifact:p.candidate, clean:true, sessionId, commands:[],
             environment: docker(['exec', box, 'sh', '-c', 'uname -sm; node --version']).trim()}
         }
@@ -235,6 +235,13 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
           scratch = false
           execution.cleaned = true
           execution.cleanup = {container: 'Removed', workspace: 'Removed and absence verified'}
+        }
+        if (['worker-evidence', 'repair-diagnosis'].includes(p.kind)) {
+          const commands = execution.commands.map(({command, exit, sourceHead, finalHead}) =>
+            ({command, exit, sourceHead, finalHead}))
+          document += '\n\n## Builder observations\n' + JSON.stringify({
+            sessionId, candidate:p.candidate, environment:execution.environment, cleanup:execution.cleanup, commands,
+          })
         }
         stage(writer, 'capture', { revision: p.revision, document, sessionId, modelEvidence: handoff.modelEvidence, execution })
       }

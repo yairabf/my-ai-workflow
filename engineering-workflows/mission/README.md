@@ -498,7 +498,19 @@ be established remain operator decisions; the controller does not waive checks.
 Trusted delivery may resolve threads only when every comment is independently
 corroborated on the current candidate and the registered writer can resolve them.
 
-For a deliberate no-change repair blocker or exhausted automatic repair rounds, use `continue_repair` after reviewing the diagnosis and outstanding evidence. Status distinguishes these pause causes. Each explicit decision permits one further repair without resetting the unsuccessful-repair count. Supply repository, issue, expectedRevision, head, blockerFile (from the pending decision in status), and a nonempty resolution. This authorizes the existing repair on the same job and does not retry an exhausted worker failure.
+A newly submitted registered job with manual plan and merge approval sends a blocked review to a fresh investigator. The investigator works from a read-only copy of the candidate. The worker records command observations, hands the result to a fresh reviewer, and routes outstanding findings back to the developer on the same branch. Each changed head goes through review again.
+
+When the developer reports a blocker or exhausts the normal repair budget, the worker makes one independent diagnosis for the job. A concrete correction within the approved plan resumes repair. If the diagnosis cannot establish a correction, status reports the outstanding blocker. A blocked regression on the same head and recipe also gets one fresh independent attempt with the earlier report. These recoveries cannot waive checks or authorize a merge.
+
+Run the offline acceptance test from the repository root:
+
+```sh
+node --test engineering-workflows/mission/local-acceptance.test.mjs
+```
+
+The fixture runs the scheduler, controller and Git delivery code with a local bare repository. Scripted role outputs and a local tracker/PR adapter make the test repeatable without credentials. The plan and merge decisions in the test apply only to the disposable repository.
+
+For missions using the earlier operator-managed repair policy, use `continue_repair` after reviewing the diagnosis and outstanding evidence. Status distinguishes these pause causes. Each explicit decision permits one further repair without resetting the unsuccessful-repair count. Supply repository, issue, expectedRevision, head, blockerFile (from the pending decision in status), and a nonempty resolution. This authorizes the existing repair on the same job and does not retry an exhausted worker failure.
 
 For blocking advisory policy, a genuine unresolved disposition blocker
 pauses automatic delivery and exposes `resolve_advisory` as an owner decision.

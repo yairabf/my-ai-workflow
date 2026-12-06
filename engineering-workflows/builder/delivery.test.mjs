@@ -567,7 +567,7 @@ test('reviewed repair dispositions survive refresh but not changed or reopened o
   const initial = findingDispositions(mission,[finding])
   assert.equal(initial[0].addressed,null)
   mission.delivery.push({head:old,file:'dispatch',findings:initial})
-  mission.candidates.push({sha:head,requestedBy:{sha:old,file:'dispatch'},reviews:[{verdict:'Pass'}]})
+  mission.candidates.push({sha:head,deliveryOrigin:{sha:old,file:'dispatch'},reviews:[{verdict:'Pass'}]})
   const fixed = findingDispositions(mission,[finding])
   assert.equal(fixed[0].addressed,head)
   mission.delivery.push({head,findings:fixed})

@@ -144,7 +144,7 @@ test('registered transport preserves start identity and conversation across sess
   const [list, idle] = await f.session(request('tools/list', {}, 2),
     request('resources/read', {uri:'ew://mission/status'}, 4))
   assert.deepEqual(list.result.tools.map(tool => tool.name),
-    ['submit_mission','mission_status','approve_plan','retry_mission','approve_merge'])
+    ['submit_mission','mission_status','approve_plan','retry_mission','approve_merge','continue_repair'])
   assert.equal(JSON.parse(idle.result.contents[0].text).stage, 'idle')
   assert.ok(list.result.tools[0].inputSchema.required.includes('requestId'))
   assert.equal((await f.tool('submit_mission', submission)).structuredContent.code, 'invalid_input')

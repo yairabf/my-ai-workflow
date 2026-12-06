@@ -142,9 +142,11 @@ function candidate(mission, text, store, repair) {
   const canonicalWorktree = lstatSync(worktree, { throwIfNoEntry: false }) ? realpathSync(worktree) : resolve(worktree)
   requireInput(canonicalWorktree !== mission.ready.checkout,
     'Use a dedicated implementation worktree separate from the readiness checkout.')
-  let requestedBy
+  let requestedBy, deliveryOrigin
   if (repair) {
     requestedBy = replacing ? previous.requestedBy : { sha: previous.sha, file: repairEvidence(previous) }
+    if (!replacing && previous.deliveryRepair === requestedBy.file) deliveryOrigin = requestedBy
+    else if (replacing || previous.reviews.at(-1)?.verdict === 'Changes requested') deliveryOrigin = previous.deliveryOrigin
     requireInput(branch === previous.branch && worktree === previous.worktree,
       'Use the dedicated branch and worktree from the preceding candidate.')
     const details = populatedSection(text, 'Repair details')
@@ -153,7 +155,7 @@ function candidate(mission, text, store, repair) {
   }
   const file = store.saveArtifact(repair ? 'repair' : 'candidate', text)
   const evidence = store.saveArtifact('checks', '# Verification for ' + commit + '\n\n' + verification + '\n')
-  mission.candidates.push({ sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, reviews: [] })
+  mission.candidates.push({ sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
   mission.stage = 'review'
 }
 

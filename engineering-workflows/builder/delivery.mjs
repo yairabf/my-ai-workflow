@@ -32,7 +32,7 @@ export function findingDispositions(m, findings) {
   const previous = m.delivery.at(-1)
   const candidate = m.candidates.at(-1)
   const repaired = candidate.reviews.at(-1)?.verdict === 'Pass' &&
-    candidate.requestedBy?.file === previous?.file && candidate.requestedBy?.sha === previous?.head &&
+    candidate.deliveryOrigin?.file === previous?.file && candidate.deliveryOrigin?.sha === previous?.head &&
     candidate.sha !== previous?.head && previous?.file
   return findings.filter(f => f.kind === 'Unresolved PR review comment').map(f => {
     const evidence = digest(JSON.stringify(f))

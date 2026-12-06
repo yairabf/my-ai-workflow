@@ -75,8 +75,8 @@ function recordPassingRegression(f, head) {
   f.record('regression',document,'delivered')
 }
 
-function prepare(f) {
-  f.accept(f.submit, 'preparation')
+function prepare(f, submitted = false) {
+  if (!submitted) f.accept(f.submit, 'preparation')
   f.record('ready', f.setup, 'investigation')
   f.record('brief', '# Investigation brief\n\n## Mission\n\nCLI help.\n\n## Repository context\n\nmain.\n\n## Verified findings\n\nThe help omits the option.', 'planning')
   f.record('clarification', '# Clarification\n\nHelp must list the option value.', 'planning')
@@ -695,9 +695,14 @@ test('published failures request repair on the same branch and require fresh rev
   assert.equal(store.read(f.revision).mission.delivery.at(-1).pr,'https://github.com/example/demo/pull/8')
 })
 
-test('no-change repair blocker persists its diagnosis and requires authorized continuation', t => {
+test('no-change repair blocker persists its diagnosis and requires authorized continuation', async t => {
   const f = fixture(t)
-  const pending = filename(f.record('plan', prepare(f), 'approval'), 'Pending plan')
+  const {serviceCall,serviceTools,tick} = await import('./service.mjs')
+  const config = {state:f.state,repository:'example/demo',projectId:101}
+  const tool = name => serviceTools.find(t => t.name === name)
+  const start = serviceCall(config,tool('submit_mission'),{repository:config.repository,issue:7,requestId:'blocked',markdown:'Show a fixture option.'})
+  f.syncRevision(start.revision)
+  const pending = filename(f.record('plan', prepare(f,true), 'approval'), 'Pending plan')
   const approved = filename(f.accept(['approve', pending], 'implementation'), 'Approved plan')
   f.record('candidate', implementation(f, approved, commits[0]), 'review')
   f.record('review', review(approved, commits[0], 'Changes requested — investigate missing evidence'), 'repair')
@@ -706,5 +711,52 @@ test('no-change repair blocker persists its diagnosis and requires authorized co
   assert.match(paused, /Need CI logs before deciding on a correction/)
   assert.match(f.raw(['status']).stdout, /Need CI logs before deciding on a correction/)
   f.reject('repair', implementation(f, approved, commits[1]), /during repair-paused/)
-  f.record('continue', 'Operator supplies CI logs and authorizes repair.', 'repair')
+  const status = serviceCall(config,tool('mission_status'),{})
+  assert.equal(status.jobId,start.jobId)
+  assert.match(status.blocker,/Need CI logs/)
+  const decision = status.pendingDecision
+  assert.equal(decision.kind,'continue_repair')
+  tick(config,()=>assert.fail('Paused repair ran'))
+  const args = {repository:config.repository,issue:7,expectedRevision:decision.revision,head:decision.head,blockerFile:decision.blockerFile,resolution:'Operator supplies CI logs.'}
+  for (const mismatch of [{expectedRevision:decision.revision-1},{head:commits[1]},{blockerFile:'wrong'},{resolution:' '}])
+    assert.throws(()=>serviceCall(config,tool('continue_repair'),{...args,...mismatch}),/Refresh/)
+  const resumed = serviceCall(config,tool('continue_repair'),args)
+  assert.equal(resumed.jobId,start.jobId)
+  assert.throws(()=>serviceCall(config,tool('continue_repair'),args),/Refresh/)
+  const {mission} = fixtureStore(f.state,process.cwd(),false).read(resumed.revision)
+  assert.equal(mission.stage,'repair')
+  assert.equal(mission.candidates.at(-1).worktree,f.worktree)
+  assert.equal(mission.plans.at(-1).approved,approved)
+  assert.equal(mission.notes.at(-2).file,decision.blockerFile)
+})
+
+
+test('delivery finding origin survives an intervening independent review repair', async t => {
+  const {findingDispositions} = await import('../builder/delivery.mjs')
+  const f = fixture(t)
+  const pending = filename(f.record('plan', prepare(f), 'approval'), 'Pending plan')
+  const approved = filename(f.accept(['approve', pending], 'implementation'), 'Approved plan')
+  const [a,b,c] = commits
+  const store = fixtureStore(f.state,process.cwd(),false)
+  const saved = () => store.read(f.revision).mission
+  const finding = {kind:'Unresolved PR review comment',id:'one',body:'missing example'}
+  f.record('candidate',implementation(f,approved,a),'review')
+  f.record('review',review(approved,a,'Pass - verified'),'delivery')
+  const initial = findingDispositions(saved(),[finding])
+  f.record('delivery-repair',deliver(a,'Failed','Pending')+'\n**Finding dispositions:** '+JSON.stringify(initial),'repair')
+  const origin = saved().delivery.at(-1).file
+  f.record('repair',implementation(f,approved,b,'## Repair details\n\n'+origin+' '+a),'review')
+  f.record('review',review(approved,b,'Changes requested - missing fixture','## Repair review\n\n'+saved().candidates.at(-1).file+' '+origin),'repair')
+  const request = saved().candidates.at(-1).reviews.at(-1).file
+  f.record('repair',implementation(f,approved,c,'## Repair details\n\n'+request+' '+b),'review')
+  assert.equal(findingDispositions(saved(),[finding])[0].addressed,null)
+  const candidate = saved().candidates.at(-1)
+  assert.deepEqual(candidate.requestedBy,{sha:b,file:request})
+  assert.deepEqual(candidate.deliveryOrigin,{sha:a,file:origin})
+  f.record('review',review(approved,c,'Pass - verified','## Repair review\n\n'+candidate.file+' '+request),'delivery')
+  const fixed = findingDispositions(saved(),[finding])
+  assert.equal(fixed[0].addressed,c)
+  f.record('delivery',deliver(c,'Passed','Pending')+'\n**Finding dispositions:** '+JSON.stringify(fixed),'delivery')
+  assert.deepEqual(findingDispositions(saved(),[finding]),fixed)
+  assert.equal(findingDispositions(saved(),[{...finding,body:'changed'}])[0].addressed,null)
 })

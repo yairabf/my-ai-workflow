@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { field, matchesTicket } from '../mission/transitions.mjs'
 import { join } from 'node:path'
+import { prDescription, revisionComment } from './pr-description.mjs'
 import { advisoryEvidence, isAdvisory } from './advisory.mjs'
 import { parseVerificationChecks, verificationPassed } from './verification.mjs'
 
@@ -54,13 +55,7 @@ export function publishCandidate(m, store, bundle, disposition) {
   const branch = c.branch
   if (branch !== 'workflow/issue-' + m.number) throw new Error('Unexpected delivery branch.')
   const read = (name) => readFileSync(store.artifact(name), 'utf8')
-  const summary = (candidate) =>
-    [
-      'Reviewed commit: ' + candidate.sha,
-      read(m.plans.at(-1).approved),
-      read(candidate.evidence),
-      read(candidate.reviews.at(-1).file),
-    ].join('\n\n')
+  const handoff = () => c.file ? read(c.file) : ''
   const prFields =
     'body,url,headRefOid,headRefName,headRepositoryOwner,headRepository,baseRefName,isDraft,state,statusCheckRollup'
   const previous = m.delivery.at(-1)
@@ -117,7 +112,10 @@ export function publishCandidate(m, store, bundle, disposition) {
           c.sha + ':' + ref,
         )
       const body = join(cwd, 'body.md')
-      writeFileSync(body, summary(c))
+      const base = m.ready.file && /^\*\*Starting commit:\*\* ([a-f0-9]{40,64})$/m.exec(read(m.ready.file))?.[1]
+      const files = base ? git('diff', '--name-only', base + '...' + c.sha) : git('show', '--format=', '--name-only', c.sha)
+      const description = prDescription(m, handoff(), git('show', '-s', '--format=%s', c.sha), files.split('\n').filter(Boolean))
+      writeFileSync(body, description.body)
       const url = gh(
         'pr',
         'create',
@@ -128,24 +126,21 @@ export function publishCandidate(m, store, bundle, disposition) {
         '--head',
         branch,
         '--title',
-        'Implement issue #' + m.number,
+        description.title,
         '--body-file',
         body,
       )
       pr = JSON.parse(gh('pr', 'view', url, '--json', prFields))
     }
     if (previous && pr.headRefOid === c.sha && (previous.head !== c.sha || previous.changed)) {
-      const latest = summary(c)
-      if (!pr.body.includes(latest)) {
-        const prior = m.candidates
-          .slice(0, -1)
-          .findLast(
-            (candidate) => candidate.reviews.at(-1)?.verdict === 'Pass' && pr.body.includes(summary(candidate)),
-          )
-        const updated = prior ? pr.body.replace(summary(prior), () => latest) : latest + '\n\n' + pr.body
-        const body = join(cwd, 'body.md')
-        writeFileSync(body, updated)
-        gh('pr', 'edit', pr.url, '--body-file', body)
+      const marker = '<!-- workflow-revision:' + c.sha + ' -->'
+      const number = pr.url.split('/').at(-1)
+      const recorded = gh('api', '--paginate', 'repos/' + repo + '/issues/' + number + '/comments',
+        '--jq', '.[] | select(.body | endswith("' + marker + '")) | .id')
+      if (!recorded) {
+        const body = join(cwd, 'revision.md')
+        writeFileSync(body, revisionComment(handoff(), c.sha))
+        gh('pr', 'comment', pr.url, '--body-file', body)
       }
     }
     const checks = pr.statusCheckRollup

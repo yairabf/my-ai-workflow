@@ -5,10 +5,32 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
+import { prDescription, revisionComment } from './pr-description.mjs'
 import { publishCandidate } from './delivery.mjs'
 import { saveDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { saveRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import { advisoryEvidence } from './advisory.mjs'
+
+test('PR copy uses public handoff sections and keeps review history in comments', () => {
+  const diagram = ['```mermaid', 'flowchart LR', '  A --> B', '```'].join('\n')
+  for (const ticket of ['https://example.atlassian.net/browse/DEV-12', 'https://trello.com/c/abc']) {
+    const handoff = [
+      '## PR title', 'Resume interrupted delivery', '## PR ticket', ticket,
+      '## PR summary', 'Persist the delivery result so a restart resumes the same PR.',
+      '## PR coverage', '- [x] Restart test in delivery.test.mjs', '- [ ] Live acceptance',
+      '## PR diagram', diagram, '## PR revision', 'Fixed replay after a restart. Restart tests passed.',
+      '## Verification', 'Private runner details',
+    ].join('\n')
+    const { title, body } = prDescription({repository:'example/demo', number:7}, handoff, 'fallback', ['delivery.mjs'])
+    assert.equal(title, 'Resume interrupted delivery')
+    for (const item of [ticket, 'issues/7', 'Persist the delivery result', '- [x] Restart', '- [ ] Live', 'delivery.mjs', diagram]) assert.ok(body.includes(item))
+    assert.doesNotMatch(body, /Private runner|Fixed replay/)
+    assert.match(revisionComment(handoff, 'abc1234'), /Fixed replay after a restart/)
+  }
+  const legacy = prDescription({repository:'example/demo', number:7}, '', 'Resume delivery', [])
+  assert.equal(legacy.title, 'Resume delivery')
+  assert.doesNotMatch(legacy.body, /mermaid|\[x\]/)
+})
 
 // These merge-boundary fixtures represent an already accepted regression record.
 function acceptedRegression(mission, checkout) {
@@ -80,6 +102,8 @@ if(args[0]==='api' && args[1]==='--hostname'){
 }
 else if(args[1]==='list') console.log(fs.existsSync(path)?'['+fs.readFileSync(path,'utf8')+']':'[]')
 else if(args[1]==='create'){details.body=fs.readFileSync(args[args.indexOf('--body-file')+1],'utf8');fs.writeFileSync(path,JSON.stringify(details),{flag:'wx'});console.log(details.url)}
+else if(args[1]==='comment'){const d=JSON.parse(fs.readFileSync(path));(d.revisionComments||=[]).push(fs.readFileSync(args[args.indexOf('--body-file')+1],'utf8'));fs.writeFileSync(path,JSON.stringify(d))}
+else if(args[0]==='api' && args.includes('--jq') && args.some(v=>v.endsWith('/comments'))){const d=JSON.parse(fs.readFileSync(path));if(d.revisionComments?.some(c=>args.at(-1).includes(c.split('\\n').at(-1)))) console.log('1')}
 else if(args[1]==='edit'){const d=JSON.parse(fs.readFileSync(path));d.body=fs.readFileSync(args[args.indexOf('--body-file')+1],'utf8');fs.writeFileSync(path,JSON.stringify(d))}
 else if(args[1]==='view'){const d=JSON.parse(fs.readFileSync(path)); console.log(args.includes('--jq')?d.headRefOid:JSON.stringify(d))}
 else if(args[0]==='api' && args[1]==='--paginate'){
@@ -210,9 +234,13 @@ else process.exit(1)
   writeFileSync(store.artifact('new-checks.md'), 'Repaired checks pass.')
   m.candidates.push({ ...m.candidates[0], sha: repaired, evidence: 'new-checks.md' })
   publishCandidate(m, store, bundle)
-  const edited = JSON.parse(readFileSync(pr, 'utf8')).body
-  assert.ok(edited.includes('Reviewed commit: ' + repaired) && edited.includes('Repaired checks pass.'))
-  assert.ok(edited.includes('Operator note.') && !edited.includes('Reviewed commit: ' + sha))
+  publishCandidate(m, store, bundle)
+  const edited = JSON.parse(readFileSync(pr, 'utf8'))
+  assert.equal(edited.body, changed.body)
+  assert.match(edited.body, /https:\/\/github.com\/example\/demo\/issues\/7/)
+  assert.doesNotMatch(edited.body, /approved.md|review.md|checks.md/)
+  assert.equal(edited.revisionComments.length, 1)
+  assert.ok(edited.revisionComments[0].includes(repaired))
   git('remote','add','origin','git@github.com:example/demo.git')
   m.ready.checkout = dir
   const settings = {remote:'origin',host:'github.com',repository:'example/demo',account:'alice',

@@ -283,9 +283,10 @@ the investigation brief identifies `node cli.mjs --help` as the check.
 
 1. Run the project's documented Verify command. Give its output and the exact
    candidate commit to the independent reviewer. Use Thermo for the pre-PR
-   maintainability review. Open a PR after independent review passes. Include
-   the approved plan, reviewed SHA, verification evidence, and review outcome
-   in the PR description. Use repository-accessible references.
+   maintainability review. Open a PR after independent review passes. Link the originating ticket and explain the problem and fix in plain language.
+   Name the key changed files and add a short test checklist. Include a small
+   diagram when it clarifies changed logic. Keep the full evidence in the mission
+   store and post each reviewed revision as one follow-up comment.
 2. Get the current PR head with `gh pr view <pr> --json headRefOid`. Watch its
    project checks with `gh pr checks <pr> --watch`. If a check fails, follow
    its Details link or use `gh run view <run-id> --log-failed` to locate the

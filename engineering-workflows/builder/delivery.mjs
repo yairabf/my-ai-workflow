@@ -230,8 +230,8 @@ export function publishCandidate(m, store, bundle, disposition) {
         return advisoryEvidence(gh, repo, pr.url, head, checks)
       }
       observed = resolveVerifiedThreads(gh, observeCurrent,
-        observed, findingDispositions(m, observed.findings, observed.fingerprint), head,
-        store.root && join(store.root, 'thread-resolution-'+digest(review.file)+'.json'))
+        observed, findingDispositions(m, observed.findings, observed.fingerprint), head, review.file,
+        store.root && (thread => join(store.root, 'thread-resolution-'+digest(JSON.stringify([review.file,thread]))+'.json')))
       if (!observed.completedReview) observed.ready = false
     }
     const fingerprint = observed?.fingerprint
@@ -316,6 +316,7 @@ export function publishCandidate(m, store, bundle, disposition) {
       ),
     ].join('\n\n')
     return {
+      resolutionJournals: !recovery && head === c.sha ? uncertainResolutions(store) : [],
       kind: ({changed:'head-changed', classify:'delivery-review', repair:'delivery-repair'})[outcome.state] ?? 'delivery',
       document: document + (operatorEvidence
         ? evidenceHeading + operatorEvidence

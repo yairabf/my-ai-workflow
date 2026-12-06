@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync, unlinkSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, writeFileSync, readdirSync, readFileSync } from 'node:fs'
 import { digest } from '../mission/store.mjs'
 
 export function uncertainResolutions(store) {
@@ -10,8 +10,7 @@ export function requireNoUncertainResolution(store) {
     throw new Error('Previous thread resolution is uncertain. Reconcile the current PR and obtain fresh independent corroboration before proceeding.')
 }
 
-export function resolveVerifiedThreads(gh, observe, initial, dispositions, head, journal) {
-  if (journal && existsSync(journal)) throw new Error('Previous thread resolution is uncertain. Independently corroborate the current PR before retrying delivery.')
+export function resolveVerifiedThreads(gh, observe, initial, dispositions, head, reviewFile, journalFor) {
   let current = initial
   for (const thread of initial.threads.filter(t => !t.isResolved)) {
     const findings = initial.findings.filter(f => f.thread === thread.id)
@@ -21,8 +20,10 @@ export function resolveVerifiedThreads(gh, observe, initial, dispositions, head,
     if (before.fingerprint !== current.fingerprint) throw new Error('Review evidence changed before thread resolution. Refresh delivery.')
     const target = before.threads.find(t => t.id === thread.id)
     if (target?.viewerCanResolve !== true) continue
+    const journal = journalFor?.(thread.id)
+    if (journal && existsSync(journal)) throw new Error('Previous thread resolution is uncertain. Independently corroborate the current PR before retrying delivery.')
     if (!journal) throw new Error('Thread resolution requires durable mission state.')
-    writeFileSync(journal, JSON.stringify({head, thread:thread.id, fingerprint:before.fingerprint}), {flag:'wx', mode:0o600, flush:true})
+    writeFileSync(journal, JSON.stringify({head, thread:thread.id, fingerprint:before.fingerprint, review:reviewFile}), {flag:'wx', mode:0o600, flush:true})
     const response = JSON.parse(gh('api','graphql','-f',
       'query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}', '-f','id='+thread.id))
     const resolved = response.data?.resolveReviewThread?.thread
@@ -33,7 +34,6 @@ export function resolveVerifiedThreads(gh, observe, initial, dispositions, head,
     expected.threads.find(t => t.id === thread.id).isResolved = true
     if (JSON.stringify(expected) !== JSON.stringify(after.snapshot))
       throw new Error('Review evidence changed during thread resolution. Refresh delivery and independently corroborate current findings.')
-    unlinkSync(journal)
     current = after
   }
   return current
@@ -52,9 +52,9 @@ export function reconcileResolution(paths, observed, head, previous, review) {
       if (!observed.findings.some(f => JSON.stringify(f) === JSON.stringify(finding))) observed.findings.push(finding)
     }
   }
-  const verified = previous?.resolutionRecovery && previous.head === head &&
+  const verified = journals.every(journal => journal.review !== review.file) && previous?.resolutionRecovery && previous.head === head &&
     previous.advisoryEvidence === observed.fingerprint && review.verdict === 'Pass' &&
     review.observation === previous.file && observed.findings.every(f => review.findings?.includes(digest(JSON.stringify(f))))
-  if (verified) for (const path of paths) unlinkSync(path)
+  if (verified) observed.findings = observed.findings.filter(f => !f.thread || observed.threads.some(t => t.id === f.thread && !t.isResolved))
   return !verified
 }

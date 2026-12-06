@@ -3,7 +3,7 @@ import { currentRegression } from '../mission/regression.mjs'
 import { readRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import { resolvedApprovalProject } from '../mission/approval-settings.mjs'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, realpathSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, realpathSync, readFileSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { hasMergeAttempt } from './merge.mjs'
@@ -334,11 +334,14 @@ export function deliver(root, key, data, publish = publishCandidate) {
   if (result.kind === 'manual') return result.document
   if (result.kind === 'merged') return 'Confirmed merge requires completion reconciliation.'
   const last = mission.delivery.at(-1)
-  if (last && !last.changed && result.kind === 'delivery' && readFileSync(store.artifact(last.file), 'utf8') === result.document)
+  if (!result.resolutionJournals?.length && last && !last.changed && result.kind === 'delivery' && readFileSync(store.artifact(last.file), 'utf8') === result.document)
     return execFileSync(
       process.execPath,
       [join(pack, 'mission-controller.mjs'), '--state', store.root, 'status'],
       { encoding: 'utf8' },
     ).trim()
-  return recordResult(root, key, { ...result, revision })
+  const status = recordResult(root, key, { ...result, revision })
+  // Only retire mutation intents after the enclosing observation is saved.
+  for (const journal of result.resolutionJournals ?? []) unlinkSync(journal)
+  return status
 }

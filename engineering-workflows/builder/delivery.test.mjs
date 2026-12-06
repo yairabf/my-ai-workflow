@@ -93,7 +93,7 @@ else if(args[0]==='api' && args[1]==='--paginate'){
 }
 else if(args[0]==='api' && args[1]==='graphql'){
   const d=JSON.parse(fs.readFileSync(path)); if(d.reviewUnavailable) process.exit(1); const page=nodes=>({pageInfo:{hasNextPage:false},nodes})
-  if(args.some(arg=>arg.startsWith('query=mutation'))){const id=args.find(arg=>arg.startsWith('id=')).slice(3);const thread=d.threads.find(t=>t.id===id);if(!thread.viewerCanResolve)process.exit(1);thread.isResolved=true;fs.writeFileSync(path,JSON.stringify(d));console.log(JSON.stringify({data:{resolveReviewThread:{thread:{id,isResolved:true}}}}));process.exit(0)}
+  if(args.some(arg=>arg.startsWith('query=mutation'))){const id=args.find(arg=>arg.startsWith('id=')).slice(3);const thread=d.threads.find(t=>t.id===id);if(!thread.viewerCanResolve)process.exit(1);thread.isResolved=true;d.mutations=(d.mutations||0)+1;fs.writeFileSync(path,JSON.stringify(d));console.log(JSON.stringify({data:{resolveReviewThread:{thread:{id,isResolved:true}}}}));process.exit(0)}
   console.log(JSON.stringify({data:{repository:{pullRequest:{headRefOid:d.headRefOid,comments:page(d.comments||[]),reviews:page([]),reviewThreads:page(d.threads||[])}}}}))
 }
 else process.exit(1)
@@ -380,6 +380,41 @@ else process.exit(1)
       'Observation: '+result.file,
     ].join('\n\n')})
   }
+  // Fail the writer after the remote closure observation, before controller recording.
+  const priorRevision = lifecycle.revisions()[0]
+  const interruptDelivery = (revision, journals) => {
+    const interrupted = `
+    import { deliver } from ${JSON.stringify(new URL('./mission-role.mjs',import.meta.url).href)}
+    import { publishCandidate } from ${JSON.stringify(new URL('./delivery.mjs',import.meta.url).href)}
+    deliver(${JSON.stringify(dir)},${JSON.stringify(key)},{revision:${revision}},(mission,state)=> {
+      const result = publishCandidate(mission,state,${JSON.stringify(bundle)})
+      if (result.resolutionJournals.length !== ${journals}) process.exit(2)
+      process.kill(process.pid,'SIGKILL')
+    })`
+  assert.throws(() => execFileSync(process.execPath,['--input-type=module','-e',interrupted]), error => error.signal === 'SIGKILL')
+  }
+  interruptDelivery(priorRevision,1)
+  assert.equal(lifecycle.revisions()[0],priorRevision)
+  const reopened = JSON.parse(readFileSync(pr,'utf8'))
+  assert.equal(reopened.threads[0].isResolved,true)
+  reopened.threads[0].isResolved=false
+  writeFileSync(pr,JSON.stringify(reopened))
+  const restarted = dispatch()
+  assert.equal(restarted.delivery.at(-1).resolutionRecovery,true)
+  assert.equal(JSON.parse(readFileSync(pr,'utf8')).threads[0].isResolved,false)
+  assert.equal(JSON.parse(readFileSync(pr,'utf8')).mutations,reopened.mutations)
+  classify(restarted)
+  // Interrupt the reconciliation mutation too; its new journal must invalidate
+  // the very review that just authorized it if the thread reopens again.
+  interruptDelivery(lifecycle.revisions()[0],2)
+  const reopenedAgain = JSON.parse(readFileSync(pr,'utf8'))
+  assert.equal(reopenedAgain.threads[0].isResolved,true)
+  reopenedAgain.threads[0].isResolved=false
+  writeFileSync(pr,JSON.stringify(reopenedAgain))
+  const recoveredAgain=dispatch()
+  assert.equal(recoveredAgain.delivery.at(-1).resolutionRecovery,true)
+  assert.equal(JSON.parse(readFileSync(pr,'utf8')).mutations,reopenedAgain.mutations)
+  classify(recoveredAgain)
   const closedState=dispatch()
   assert.equal(closedState.stage,'review')
   assert.equal(closedState.delivery.at(-1).outcome,'classify')
@@ -502,6 +537,7 @@ else process.exit(1)
   assert.equal(JSON.parse(readFileSync(pr,'utf8')).threads[0].isResolved,true)
   assert.doesNotMatch(closed.document,/Advisory decision:/)
   assert.equal(closed.kind,'delivery-review')
+  for (const path of closed.resolutionJournals) rmSync(path)
   const closedFingerprint=closed.document.match(/Advisory evidence:\*\* ([a-f0-9]{64})/)[1]
   const closedFindings=JSON.parse(closed.document.match(/Finding dispositions:\*\* (.+)/)[1])
   m.delivery.push({pr:url,head:repaired,file:'closed-observation',advisoryEvidence:closedFingerprint,findings:closedFindings})
@@ -567,7 +603,9 @@ else process.exit(1)
   writeFileSync(pr,JSON.stringify(live))
   const recovered = publishCandidate(m,store,bundle)
   assert.match(recovered.document,/Delivery readiness:\*\* Pass/)
-  assert.ok(!existsSync(journal))
+  assert.ok(existsSync(journal))
+  assert.ok(recovered.resolutionJournals.includes(journal))
+  rmSync(journal)
   saveDeliverySettings(dir,{...settings,account:'other'})
   assert.equal(publishCandidate(m,store,bundle).kind,'manual')
 })

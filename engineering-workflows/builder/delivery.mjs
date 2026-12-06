@@ -42,7 +42,8 @@ export function findingDispositions(m, findings, fingerprint) {
     const carried = prior && previous.head === candidate.sha &&
       prior.verifiedReview === review?.file && prior.verifiedHead === candidate.sha
     const corroborated = classified && review?.verdict === 'Pass' && (fresh || carried)
-    return {evidence, ...(summary ? {kind:f.kind} : {}), addressed: prior?.addressed ?? (corroborated ? candidate.sha : null),
+    const addressed = m.candidates.some(c => c.sha === prior?.addressed && c.reviews.at(-1)?.verdict === 'Pass') ? prior.addressed : null
+    return {evidence, ...(summary ? {kind:f.kind} : {}), addressed: addressed ?? (corroborated ? candidate.sha : null),
       verifiedHead: corroborated ? candidate.sha : null, verifiedReview: corroborated ? review.file : null}
   })
 }
@@ -126,9 +127,11 @@ export function publishCandidate(m, store, bundle, disposition) {
     if (!previous && pr && pr.headRefOid !== c.sha)
       throw new Error('An existing PR has a different head. Confirm its ownership before resuming.')
     if (journals.length && !pr) requireNoUncertainResolution(store)
-    if (!journals.length && !disposition && pr && previous && previous.head === pr.headRefOid && c.sha !== previous.head) {
+    if (!disposition && pr && previous && previous.head === pr.headRefOid && c.sha !== previous.head) {
       // A repair reviewed after the prior publication may move its branch
-      // forward. A head changed on GitHub follows the fresh-review path below.
+      // forward, even during uncertainty recovery. The journal still gates
+      // thread mutations and readiness until fresh current-head corroboration.
+      // A head changed on GitHub follows the fresh-review path below.
       const earlier = m.candidates.slice(0, -1).some((record) => record.sha === previous.head)
       if (earlier) {
         git('init', '--bare', '-q', '.')

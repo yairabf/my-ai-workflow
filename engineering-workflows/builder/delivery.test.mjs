@@ -85,7 +85,7 @@ else if(args[1]==='list') console.log(fs.existsSync(path)?'['+fs.readFileSync(pa
 else if(args[1]==='create'){details.body=fs.readFileSync(args[args.indexOf('--body-file')+1],'utf8');fs.writeFileSync(path,JSON.stringify(details),{flag:'wx'});console.log(details.url)}
 else if(args[1]==='edit'){const d=JSON.parse(fs.readFileSync(path));d.body=fs.readFileSync(args[args.indexOf('--body-file')+1],'utf8');fs.writeFileSync(path,JSON.stringify(d))}
 else if(args[1]==='checks') {const d=JSON.parse(fs.readFileSync(path)); const records=d.required||[{name:'verify',state:'SUCCESS',bucket:'pass'}]; console.log(JSON.stringify(records)); if(records.some(c=>c.bucket==='fail'))process.exit(1); if(records.some(c=>c.bucket==='pending'))process.exit(8)}
-else if(args[1]==='view'){const d=JSON.parse(fs.readFileSync(path)); console.log(args.includes('--jq')?d.headRefOid:JSON.stringify(d))}
+else if(args[1]==='view'){const d=JSON.parse(fs.readFileSync(path)); if(d.followPush){d.headRefOid=require('node:child_process').execFileSync('git',['--git-dir='+${JSON.stringify(remote)},'rev-parse','refs/heads/workflow/issue-7'],{encoding:'utf8'}).trim();fs.writeFileSync(path,JSON.stringify(d))} console.log(args.includes('--jq')?d.headRefOid:JSON.stringify(d))}
 else if(args[0]==='api' && args[1]==='--paginate'){
   const d=JSON.parse(fs.readFileSync(path)); const isRuns=args.at(-1).includes('/runs?')
   const entries=isRuns?(d.workflowRuns||[]):(d.workflows||[])
@@ -351,6 +351,7 @@ else process.exit(1)
   seed.plans=[{file:artifact('plan','Fixture plan'),approved:artifact('approved-plan','Fixture approved plan')}]
   seed.delivery=[]
   for (const c of seed.candidates) {
+    c.worktree=join(dir,'implementation')
     c.round=0
     c.file=artifact('candidate',c.sha)
     c.evidence=artifact('checks',c.sha)
@@ -366,13 +367,14 @@ else process.exit(1)
     deliver(dir,key,{revision:lifecycle.revisions()[0]},(mission,state)=>publishCandidate(mission,state,bundle))
     return lifecycle.read(lifecycle.revisions()[0]).mission
   }
-  const classify=state=> {
+  const classify=(state, verdict='Pass')=> {
     const result=state.delivery.at(-1)
     recordResult(dir,key,{revision:lifecycle.revisions()[0],kind:'review',document:[
       'https://github.com/example/demo/issues/7',
       '**Candidate:** '+state.candidates.at(-1).sha,'**Mission and approved plan:** '+seed.plans[0].approved,
       '**Target and base:** example/demo','**Base branch:** main','**Base commit:** '+base,
-      '**Verdict:** Pass - fixture independently corroborated',
+      '**Verdict:** '+verdict+' - fixture independent review',
+      ...(state.candidates.at(-1).round ? ['## Repair review',state.candidates.at(-1).file+' '+state.candidates.at(-1).requestedBy.file] : []),
       '**Corroborated findings:** '+JSON.stringify((result.findings ?? []).map(f=>f.evidence)),
       '## Acceptance criteria','Fixture passed','## Thermo review and required changes','None',
       'Observation: '+result.file,
@@ -399,12 +401,57 @@ else process.exit(1)
   classify(recoveryState)
   assert.equal(dispatch().stage,'regression')
   assert.ok(!existsSync(recoveryJournal))
+  // A recovery review can require a code correction before reconciliation.
+  const needsRepair = lifecycle.read(lifecycle.revisions()[0]).mission
+  needsRepair.stage = 'delivery'
+  lifecycle.save(lifecycle.revisions()[0]+1,'f'.repeat(64),needsRepair)
+  writeFileSync(recoveryJournal,JSON.stringify({head:repaired,thread:'fixed-thread',fingerprint:openFingerprint}))
+  const rejectedRecovery = dispatch()
+  classify(rejectedRecovery,'Changes requested')
+  const requested = lifecycle.read(lifecycle.revisions()[0]).mission
+  assert.equal(requested.stage,'repair')
+  const priorCandidate = requested.candidates.at(-1)
+  git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','recovery repair','--allow-empty')
+  const correction = git('rev-parse','HEAD')
+  git('bundle','create',bundle,'HEAD')
+  recordResult(dir,key,{revision:lifecycle.revisions()[0],kind:'repair',document:[
+    'https://github.com/example/demo/issues/7',
+    '**Approved plan:** '+seed.plans[0].approved,
+    '**Target:** example/demo','**Branch:** '+priorCandidate.branch,
+    '**Worktree:** '+priorCandidate.worktree,'**Candidate commit:** '+correction,
+    '## Repair details',priorCandidate.reviews.at(-1).file+' '+repaired,
+    '## Verification','Fixture correction tested.',
+  ].join('\n\n')})
+  classify(lifecycle.read(lifecycle.revisions()[0]).mission)
+  const repairPR = JSON.parse(readFileSync(pr,'utf8'))
+  repairPR.followPush = true
+  repairPR.threads[0].isResolved = false
+  repairPR.statusCheckRollup = [{name:'verify',status:'IN_PROGRESS'}]
+  repairPR.required = [{name:'verify',state:'PENDING',bucket:'pending'}]
+  writeFileSync(pr,JSON.stringify(repairPR))
+  const published = dispatch()
+  assert.equal(git('--git-dir='+remote,'rev-parse','refs/heads/workflow/issue-7'),correction)
+  assert.equal(published.stage,'review')
+  assert.equal(published.delivery.at(-1).head,correction)
+  assert.equal(published.delivery.at(-1).pr,url)
+  assert.equal(published.delivery.at(-1).resolutionRecovery,true)
+  assert.equal(published.delivery.at(-1).ci,'Pending')
+  assert.equal(JSON.parse(readFileSync(pr,'utf8')).threads[0].isResolved,false)
+  assert.ok(existsSync(recoveryJournal))
+  classify(published)
+  assert.equal(dispatch().stage,'delivery')
+  assert.ok(!existsSync(recoveryJournal))
+  const correctedPR = JSON.parse(readFileSync(pr,'utf8'))
+  assert.equal(correctedPR.threads[0].isResolved,true)
+  delete correctedPR.followPush
+  writeFileSync(pr,JSON.stringify(correctedPR))
   // A different observed PR head must enter fresh review, not retry the mutation.
   const movedState = lifecycle.read(lifecycle.revisions()[0]).mission
   movedState.stage = 'delivery'
   lifecycle.save(lifecycle.revisions()[0]+1,'e'.repeat(64),movedState)
   writeFileSync(recoveryJournal,JSON.stringify({head:repaired,thread:'fixed-thread',fingerprint:openFingerprint}))
   const movedPR = JSON.parse(readFileSync(pr,'utf8'))
+  delete movedPR.required
   movedPR.headRefOid = sha
   writeFileSync(pr,JSON.stringify(movedPR))
   assert.equal(dispatch().stage,'delivery-head-changed')

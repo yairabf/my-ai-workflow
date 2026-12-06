@@ -2,13 +2,17 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { digest, publish, InputError } from './store.mjs'
 import { currentRegression } from './regression.mjs'
-import { readDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
+import { readDeliverySettings, deliveryEligibility } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { ready } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 
 export function deliveryConfiguration(mission, required = process.env.EW_REGISTERED_DELIVERY === '1') {
   try {
     const policy = mission.ready?.checkout ? readDeliverySettings(mission.ready.checkout) : null
-    if (policy || !required) return {policy, blocker:null}
+    if (policy) {
+      const reason = deliveryEligibility(mission, policy)
+      return {policy, blocker:reason ? reason+' Confirm connection and destination in Initiate, then resume this job.' : null}
+    }
+    if (!required) return {policy, blocker:null}
   } catch (error) {
     if (!required) throw error
   }

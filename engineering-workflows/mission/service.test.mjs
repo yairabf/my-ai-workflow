@@ -391,7 +391,7 @@ test('controller resumes a delivered mission for observation even after merge gr
   const policy={remote:'origin',host:'github.com',repository:config.repository,account:'owner',connection:'cli',base:'main',ci:{mode:'blocking',checks:['Verify']},review:'blocking'}
   const artifact=store.saveArtifact('fixture','Saved verification fixture')
   const head='a'.repeat(40)
-  Object.assign(mission,{stage:'delivered',ready:{file:artifact,base:head,checkout:dir},brief:artifact,
+  Object.assign(mission,{stage:'delivered',ready:{file:artifact,base:'main',checkout:dir},brief:artifact,
     plans:[{file:artifact,approved:artifact}],candidates:[{file:artifact,evidence:artifact,sha:head,round:0,
       reviews:[{file:artifact,verdict:'Pass'}]}],delivery:[{file:artifact,head,pr:'https://github.com/example/project/pull/8',ci:'Passed'}]})
   store.save(2,digest('delivered fixture'),mission)
@@ -449,6 +449,11 @@ test('manual merge decision is bound to the saved verification revision', async 
   blocked()
   writeFileSync(settingsFile,JSON.stringify({version:99,settings:policy}))
   blocked()
+  for (const incompatible of [{connection:'manual'}, {connection:'mcp',connectionRef:'host'},
+    {connection:'skill',connectionRef:'delivery'}, {repository:'other/project'}, {base:'other'}]) {
+    saveDeliverySettings(dir,{...policy,...incompatible})
+    blocked()
+  }
   saveDeliverySettings(dir,{...policy,review:'advisory'})
   tick(config,(_command,argv)=>assert.equal(argv[1],'run'))
   // Refresh the worker checkpoint interval before the next simulated tick.
@@ -557,7 +562,7 @@ test('blocking advisory decisions pause scheduling and use the trusted writer wi
   const {mission}=store.read(1)
   const artifact=store.saveArtifact('fixture','Saved verification fixture')
   const head='a'.repeat(40), pr='https://github.com/example/project/pull/8', fingerprint='b'.repeat(64)
-  Object.assign(mission,{stage:'delivery',ready:{file:artifact,base:head,checkout:dir},brief:artifact,
+  Object.assign(mission,{stage:'delivery',ready:{file:artifact,base:'main',checkout:dir},brief:artifact,
     plans:[{file:artifact,approved:artifact}],candidates:[{file:artifact,evidence:artifact,sha:head,round:0,reviews:[{file:artifact,verdict:'Pass'}]}],
     delivery:[{file:artifact,head,pr,ci:'Passed',advisory:'Pending',advisoryEvidence:fingerprint,advisoryDecision:false}]})
   store.save(2,digest('incomplete'),mission)
@@ -569,8 +574,23 @@ test('blocking advisory decisions pause scheduling and use the trusted writer wi
   assert.equal(missing.pendingNotification,missing.blocker)
   assert.equal(missing.activeRole,null)
   tick(config,()=>assert.fail('Missing policy must not dispatch delivery'))
-  saveDeliverySettings(dir,{remote:'origin',host:'github.com',repository:config.repository,
-    account:'owner',connection:'cli',base:'main',ci:{mode:'blocking',checks:['Verify']},review:'blocking'})
+  const policy={remote:'origin',host:'github.com',repository:config.repository,
+    account:'owner',connection:'cli',base:'main',ci:{mode:'blocking',checks:['Verify']},review:'blocking'}
+  const {deliver}=await import('../builder/mission-role.mjs')
+  for (const mismatch of [{connection:'manual'}, {repository:'other/project'}, {base:'other'}]) {
+    saveDeliverySettings(dir,{...policy,...mismatch})
+    const blocked=serviceCall(config,status,{})
+    assert.match(blocked.blocker,/Initiate/)
+    assert.equal(blocked.pendingNotification,blocked.blocker)
+    assert.equal(blocked.jobId,missing.jobId)
+    assert.equal(blocked.revision,2)
+    assert.equal(blocked.activeRole,null)
+    for (let i=0;i<2;i++) tick(config,()=>assert.fail('Incompatible policy dispatched'))
+    assert.match(deliver(dir,{repository:config.repository,number:7},{revision:2},
+      ()=>assert.fail('Incompatible policy reached publisher')), /Manual delivery required/)
+    assert.equal(store.revisions()[0],2)
+  }
+  saveDeliverySettings(dir,policy)
   const configured=serviceCall(config,status,{})
   assert.equal(configured.jobId,missing.jobId)
   assert.equal(configured.revision,missing.revision)

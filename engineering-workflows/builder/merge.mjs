@@ -60,8 +60,7 @@ export function mergeReviewedPR(store, saved, gh = host) {
   const candidate = mission.candidates.at(-1)
   const {policy, blocker} = deliveryConfiguration(mission)
   if (blocker) throw new Error(blocker)
-  if (policy && (policy.connection !== 'cli' || policy.repository.toLowerCase() !== mission.repository ||
-      policy.base !== mission.ready.base || !confirmedConnection(mission.ready.checkout,policy)))
+  if (policy && !confirmedConnection(mission.ready.checkout,policy))
     throw new Error('Manual delivery required. Confirm connection and destination in Initiate.')
   if (mission.stage !== 'delivered' || !delivery || delivery.changed ||
       !ready(policy,delivery.ci,delivery.advisory) ||

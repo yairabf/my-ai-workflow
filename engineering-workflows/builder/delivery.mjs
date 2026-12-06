@@ -1,7 +1,7 @@
 import { checkEvidence, requiredChecks, verificationObservation } from './check-evidence.mjs'
 import { resolveVerifiedThreads, requireNoUncertainResolution, uncertainResolutions, reconcileResolution } from './thread-resolution.mjs'
 import { deliveryConfiguration } from '../mission/merge-decision.mjs'
-import { confirmedConnection } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
+import { confirmedConnection, deliveryEligibility } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { ready, requiredCheckEvidence } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
@@ -15,8 +15,7 @@ import { parseVerificationChecks } from './verification.mjs'
 export function manualDelivery(m, policy = deliveryConfiguration(m, m.projectId !== undefined).policy) {
   if (!policy && m.projectId !== undefined) return {kind:'manual',document:
     'Manual delivery required. Confirm project delivery settings in Initiate, including CI verification policy and review policy, then resume this job.'}
-  if (!policy || (policy.connection === 'cli' && policy.repository.toLowerCase() === m.repository &&
-      policy.base === m.ready.base && confirmedConnection(m.ready.checkout,policy))) return null
+  if (!policy || (!deliveryEligibility(m,policy) && confirmedConnection(m.ready.checkout,policy))) return null
   const candidate = m.candidates.at(-1)
   const review = candidate.reviews.at(-1)
   if (review.verdict !== 'Pass') throw new Error('Delivery requires a passing review.')

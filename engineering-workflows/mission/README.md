@@ -368,7 +368,7 @@ Restarting the controller leaves an in-flight runner and its lock intact.
 Configure the MCP client's stdio command to use the existing authenticated
 SSH host and run `docker exec -i CONTROL node /opt/ew/engineering-workflows/mission-mcp.mjs --service /etc/ew/project.json`.
 The SSH identity and trusted project registration establish scope. Submit the
-ticket's repository, issue and Markdown using `submit_mission`. Retrieve the
+ticket's repository, issue, stable requestId and Markdown using `submit_mission`. Retrieve the
 exact pending plan with `mission_status`, then send its filename and observed
 revision to `approve_plan`. Reconnecting to the same registration returns the
 same job identifier. Read status for the active stage, stored diagnostics and
@@ -387,7 +387,7 @@ Run both trusted service containers as the mission-state owner with access to th
 
 After three failures at one revision, inspect the stored diagnostic. Once the cause is addressed, call `retry_mission` with the repository, issue, expected revision and the worker’s failureId. An old grant cannot authorize another retry.
 
-Registered existing-ticket submissions can include `requestId` and optionally
+All registered submissions require a stable `requestId` and can optionally include
 `conversationId`. Keep the same identifiers, ticket and Markdown when retrying
 an interrupted request; changing the task or conversation under the same
 request identifier is rejected. The server retains the original expected

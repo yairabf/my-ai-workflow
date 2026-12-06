@@ -10,7 +10,7 @@ test('server submissions replay once and bounded failures remain visible after r
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
   const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
   const [submit,status,approve]=serviceTools
-  const request={repository:config.repository,issue:7,markdown:'Document the supported installation command.'}
+  const request={repository:config.repository,issue:7,requestId:'fixture-start',markdown:'Document the supported installation command.'}
   assert.throws(()=>serviceCall(config,submit,{...request,repository:'other/project'}))
   const first=serviceCall(config,submit,request)
   const replay=serviceCall(config,submit,request)
@@ -46,6 +46,22 @@ test('server submissions replay once and bounded failures remain visible after r
   tick(config,()=>{called++})
   assert.equal(called,2)
   assert.throws(()=>serviceCall(config,retry,grant))
+})
+
+test('registered starts require a valid persistent request identifier in both modes', t => {
+  const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const [submit]=serviceTools
+  const tracker={create(){assert.fail('Unexpected issue creation')},find(){assert.fail('Unexpected reconciliation')}}
+  for (const mode of [{issue:7},{}]) {
+    const request={repository:config.repository,markdown:'Document installation.',...mode}
+    assert.throws(()=>serviceCall(config,submit,request,tracker),/advertised arguments/)
+    for (const requestId of [undefined,null,0,'','  ','x'.repeat(513)])
+      assert.throws(()=>serviceCall(config,submit,{...request,requestId},tracker),/Invalid request/)
+  }
+  const accepted=serviceCall(config,submit,{repository:config.repository,issue:7,markdown:'Document installation.',requestId:'valid'},tracker)
+  assert.equal(accepted.revision,1)
 })
 
 test('identified existing-ticket submission preserves its original revision across reconnect', t => {
@@ -105,7 +121,7 @@ test('saved delivery evidence for an earlier head is not current verification', 
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
   const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
   const [submit,status]=serviceTools
-  serviceCall(config,submit,{repository:config.repository,issue:7,markdown:'Document installation.'})
+  serviceCall(config,submit,{repository:config.repository,issue:7,requestId:'fixture-start',markdown:'Document installation.'})
   const store=openStore(config.state,process.cwd(),false)
   const {mission}=store.read(1)
   const artifact=store.saveArtifact('fixture','Saved verification fixture')
@@ -138,7 +154,7 @@ test('completion status requires a receipt for the current job and candidate', a
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
   const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
   const [submit,status]=serviceTools
-  serviceCall(config,submit,{repository:config.repository,issue:7,markdown:'Document installation.'})
+  serviceCall(config,submit,{repository:config.repository,issue:7,requestId:'fixture-start',markdown:'Document installation.'})
   const store=openStore(config.state,process.cwd(),false)
   const {mission}=store.read(1)
   const artifact=store.saveArtifact('fixture','Saved verification fixture')
@@ -316,7 +332,7 @@ test('controller resumes a delivered mission for observation even after merge gr
   const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
   const store=openStore(config.state,process.cwd(),true)
   saveApprovalSettings(store,config.repository,{plan:false,merge:true},config.projectId)
-  serviceCall(config,serviceTools[0],{repository:config.repository,issue:7,markdown:'Document installation.'})
+  serviceCall(config,serviceTools[0],{repository:config.repository,issue:7,requestId:'fixture-start',markdown:'Document installation.'})
   const {mission}=store.read(1)
   const artifact=store.saveArtifact('fixture','Saved verification fixture')
   const head='a'.repeat(40)
@@ -342,7 +358,7 @@ test('manual merge decision is bound to the saved verification revision', async 
   const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
   const [submit,status]=serviceTools
   const approve=serviceTools.find(tool=>tool.name==='approve_merge')
-  serviceCall(config,submit,{repository:config.repository,issue:7,markdown:'Document installation.'})
+  serviceCall(config,submit,{repository:config.repository,issue:7,requestId:'fixture-start',markdown:'Document installation.'})
   const store=openStore(config.state,process.cwd(),false)
   const {mission}=store.read(1)
   const artifact=store.saveArtifact('fixture','Saved verification fixture')

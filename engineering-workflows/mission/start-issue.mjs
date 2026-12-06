@@ -101,11 +101,6 @@ export function startMission(config, store, args, previous, tracker) {
   if (!Number.isSafeInteger(previous) || previous < 0 || previous >= Number.MAX_SAFE_INTEGER)
     throw invalid('Invalid expected revision.')
   const text = normalizeMarkdown(args.markdown)
-  if (args.requestId === undefined) {
-    if (args.issue === undefined || args.conversationId !== undefined)
-      throw invalid('Plain-language submission and conversation association require a request identifier.')
-    return changeMission(store,'submit',[identity(config.repository,args.issue,config.projectId),text],previous,true)
-  }
   const valid = value => typeof value === 'string' && value.trim() && value.length <= 512
   if (!valid(args.requestId) || (args.conversationId !== undefined && !valid(args.conversationId)))
     throw invalid('Invalid request or conversation identifier.')

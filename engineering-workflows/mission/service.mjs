@@ -42,7 +42,7 @@ const retry = {
 }
 const submission = {
   ...tools[0],
-  inputSchema: {...tools[0].inputSchema, required:['repository','markdown'], properties: {...tools[0].inputSchema.properties,
+  inputSchema: {...tools[0].inputSchema, required:['repository','markdown','requestId'], properties: {...tools[0].inputSchema.properties,
     requestId: {type:'string'}, conversationId: {type:'string'}}},
 }
 const mergeApproval = {

@@ -146,6 +146,8 @@ test('registered transport preserves start identity and conversation across sess
   assert.deepEqual(list.result.tools.map(tool => tool.name),
     ['submit_mission','mission_status','approve_plan','retry_mission','approve_merge'])
   assert.equal(JSON.parse(idle.result.contents[0].text).stage, 'idle')
+  assert.ok(list.result.tools[0].inputSchema.required.includes('requestId'))
+  assert.equal((await f.tool('submit_mission', submission)).structuredContent.code, 'invalid_input')
   const args = {...submission, requestId:'fixture-start', conversationId:'fixture-chat'}
   const first = await f.tool('submit_mission', args)
   assert.equal(first.isError, undefined)

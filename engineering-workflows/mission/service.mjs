@@ -10,6 +10,7 @@ import { completion } from './lifecycle.mjs'
 import { mergeSummary, approveMerge } from './merge-decision.mjs'
 import { currentRegression } from './regression.mjs'
 import { effectiveApproval } from './approval-settings.mjs'
+import { repairPause } from './transitions.mjs'
 import { callTool, tools } from './tools.mjs'
 
 const pack = fileURLToPath(new URL('../../', import.meta.url))
@@ -51,16 +52,11 @@ const mergeApproval = {
     properties:{...tools[1].inputSchema.properties, expectedRevision:{type:'integer'}, head:{type:'string'}, evidenceId:{type:'string'}}},
 }
 const continuation = {
-  name:'continue_repair', description:'Authorize continuation of a deliberately paused repair after resolving its blocker.',
+  name:'continue_repair', description:'Authorize one further paused repair after reviewing its outstanding evidence.',
   inputSchema:{type:'object', additionalProperties:false, required:['repository','issue','expectedRevision','head','blockerFile','resolution'],
     properties:{...tools[1].inputSchema.properties, expectedRevision:{type:'integer'}, head:{type:'string'}, blockerFile:{type:'string'}, resolution:{type:'string'}}},
 }
 export const serviceTools = [submission, tools[1], approval, retry, mergeApproval, continuation]
-
-function repairBlocker(mission) {
-  const note = mission.notes.at(-1)
-  return mission.stage === 'repair-paused' && note?.kind === 'repair-blocked' ? note : null
-}
 
 function current(config) {
   const store = openStore(config.state, pack, true)
@@ -138,9 +134,9 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
         status.nextAction = 'Revalidate live merge readiness for ' + summary.pr + ' at ' + summary.head + '.'
       }
     }
-    const blocked = record.current && repairBlocker(found.mission)
+    const blocked = record.current && repairPause(found.mission)
     if (blocked) status.pendingDecision = {kind:'continue_repair', revision:found.revision,
-      head:candidate.sha, blockerFile:blocked.file, diagnosis:blocked.diagnosis}
+      ...blocked}
     status.completion = completion(store,found.mission)
     if (status.completion) {
       status.pendingDecision = null
@@ -165,11 +161,11 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     return {revision:previous,jobId:jobId(mission)}
   }
   if (tool.name === 'continue_repair') {
-    const blocked = mission && repairBlocker(mission)
+    const blocked = mission && repairPause(mission)
     if (!blocked || mission.number !== key.number || store.revisions()[0] !== previous ||
-        mission.candidates.at(-1).sha !== args.head || blocked.file !== args.blockerFile ||
+        blocked.head !== args.head || blocked.blockerFile !== args.blockerFile ||
         typeof args.resolution !== 'string' || !args.resolution.trim()) throw invalid('Refresh the paused repair decision and supply its resolution.')
-    const document = `https://github.com/${mission.repository}/issues/${mission.number}\n\n**Retained commit:** ${args.head}\n**Blocker:** ${blocked.file}\n\n## Resolution\n\n${args.resolution}`
+    const document = `https://github.com/${mission.repository}/issues/${mission.number}\n\n**Retained commit:** ${args.head}\n**Blocker:** ${blocked.blockerFile}\n\n## Resolution\n\n${args.resolution}`
     const result = changeMission(store,'record',['continue',document],previous,true)
     return {...result,jobId:jobId(mission)}
   }

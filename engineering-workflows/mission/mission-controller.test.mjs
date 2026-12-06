@@ -262,9 +262,14 @@ test('requires approval of the current revision and fresh review when the PR hea
   assert.match(f.raw(['status', 'example/demo', '7']).stdout, /Historical record/)
 })
 
-test('preserves blocked reviews and counts only completed unsuccessful repairs', (t) => {
+test('preserves blocked reviews and counts only completed unsuccessful repairs', async (t) => {
   const f = fixture(t)
-  const pending = filename(f.record('plan', prepare(f), 'approval'), 'Pending plan')
+  const {serviceCall,serviceTools,tick} = await import('./service.mjs')
+  const config = {state:f.state,repository:'example/demo',projectId:101}
+  const tool = name => serviceTools.find(t => t.name === name)
+  const start = serviceCall(config,tool('submit_mission'),{repository:config.repository,issue:7,requestId:'exhausted',markdown:'Show a fixture option.'})
+  f.syncRevision(start.revision)
+  const pending = filename(f.record('plan', prepare(f,true), 'approval'), 'Pending plan')
   const approved = filename(f.accept(['approve', pending], 'implementation'), 'Approved plan')
   f.record('candidate', implementation(f, approved, commits[0]), 'review')
   let output = f.record('review', review(approved, commits[0], '**Changes requested** — add the confirmed missing example; coverage evidence is also missing'), 'repair')
@@ -295,7 +300,28 @@ test('preserves blocked reviews and counts only completed unsuccessful repairs',
   assert.match(output, new RegExp('Repair 2 candidate: ' + commits[2]))
   assert.match(output, /Outstanding findings/)
   f.reject('repair', implementation(f, approved, commits[3]), /during repair-paused/)
-  f.record('continue', 'Operator authorizes one more repair.', 'repair')
+  const status = serviceCall(config,tool('mission_status'),{})
+  const decision = status.pendingDecision
+  assert.equal(decision.kind,'continue_repair')
+  assert.equal(decision.cause,'repair-budget-exhausted')
+  assert.equal(decision.blockerFile,filename(output,'Outstanding findings'))
+  assert.match(status.blocker,/Automatic repair budget exhausted/)
+  assert.equal(status.activeRole,null)
+  tick(config,()=>assert.fail('Exhausted repair ran'))
+  const args = {repository:config.repository,issue:7,expectedRevision:decision.revision,head:decision.head,blockerFile:decision.blockerFile,resolution:'Operator authorizes one more repair.'}
+  for (const mismatch of [{expectedRevision:decision.revision-1},{head:commits[1]},{blockerFile:'wrong'},{resolution:' '}])
+    assert.throws(()=>serviceCall(config,tool('continue_repair'),{...args,...mismatch}),/Refresh/)
+  const resumed = serviceCall(config,tool('continue_repair'),args)
+  assert.equal(resumed.jobId,start.jobId)
+  assert.throws(()=>serviceCall(config,tool('continue_repair'),args),/Refresh/)
+  f.syncRevision(resumed.revision)
+  const {mission} = fixtureStore(f.state,process.cwd(),false).read(resumed.revision)
+  assert.equal(mission.stage,'repair')
+  assert.equal(mission.failedRepairs,2)
+  assert.equal(mission.round,3)
+  assert.equal(mission.candidates.at(-1).worktree,f.worktree)
+  assert.equal(mission.plans.at(-1).approved,approved)
+  f.record('repair',implementation(f,approved,commits[3],'## Repair details\n\n'+decision.blockerFile+' '+decision.head),'review')
 })
 
 test('resumes investigation only with an answer to its saved question', t => {
@@ -716,6 +742,7 @@ test('no-change repair blocker persists its diagnosis and requires authorized co
   assert.match(status.blocker,/Need CI logs/)
   const decision = status.pendingDecision
   assert.equal(decision.kind,'continue_repair')
+  assert.equal(decision.cause,'developer-blocker')
   tick(config,()=>assert.fail('Paused repair ran'))
   const args = {repository:config.repository,issue:7,expectedRevision:decision.revision,head:decision.head,blockerFile:decision.blockerFile,resolution:'Operator supplies CI logs.'}
   for (const mismatch of [{expectedRevision:decision.revision-1},{head:commits[1]},{blockerFile:'wrong'},{resolution:' '}])
@@ -759,4 +786,21 @@ test('delivery finding origin survives an intervening independent review repair'
   f.record('delivery',deliver(c,'Passed','Pending')+'\n**Finding dispositions:** '+JSON.stringify(fixed),'delivery')
   assert.deepEqual(findingDispositions(saved(),[finding]),fixed)
   assert.equal(findingDispositions(saved(),[{...finding,body:'changed'}])[0].addressed,null)
+})
+
+
+test('repair pause derives authorization evidence for delivery and regression exhaustion', async () => {
+  const {repairPause} = await import('./transitions.mjs')
+  for (const candidate of [
+    {sha:commits[0],reviews:[{file:'review',verdict:'Pass'}],deliveryRepair:'delivery'},
+    {sha:commits[0],reviews:[{file:'review',verdict:'Pass'}],regression:[{file:'regression',outcome:'Product failure'}]},
+  ]) {
+    const mission = {stage:'repair-paused',failedRepairs:2,candidates:[candidate],notes:[]}
+    assert.deepEqual(repairPause(mission),{
+      cause:'repair-budget-exhausted',head:candidate.sha,
+      blockerFile:candidate.deliveryRepair ?? 'regression',
+      diagnosis:'Automatic repair budget exhausted; review the outstanding findings.',
+    })
+    assert.equal(repairPause({...mission,stage:'repair'}),null)
+  }
 })

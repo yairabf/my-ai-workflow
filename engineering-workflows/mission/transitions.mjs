@@ -116,6 +116,19 @@ export function repairEvidence(candidate) {
   return candidate.deliveryRepair ?? (candidate.regression?.at(-1)?.outcome === 'Product failure' ? candidate.regression.at(-1).file : candidate.reviews.at(-1).file)
 }
 
+export function repairPause(mission) {
+  if (mission.stage !== 'repair-paused') return null
+  const candidate = mission.candidates.at(-1)
+  const note = mission.notes.at(-1)
+  const deliberate = note?.kind === 'repair-blocked'
+  return {
+    cause: deliberate ? 'developer-blocker' : 'repair-budget-exhausted',
+    head: candidate.sha,
+    blockerFile: deliberate ? note.file : repairEvidence(candidate),
+    diagnosis: deliberate ? note.diagnosis : 'Automatic repair budget exhausted; review the outstanding findings.',
+  }
+}
+
 function candidate(mission, text, store, repair) {
   const previous = mission.candidates.at(-1)
   const replacing = ['review', 'review-blocked'].includes(mission.stage)

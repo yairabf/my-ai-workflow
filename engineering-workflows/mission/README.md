@@ -482,4 +482,4 @@ justified in-scope correction, and blocking advisory dispositions that cannot
 be established remain operator decisions; the controller does not waive checks
 or resolve GitHub threads automatically.
 
-For a deliberate no-change repair blocker, use `continue_repair` after resolving the diagnosis. Supply repository, issue, expectedRevision, head, blockerFile (from the pending decision in status), and a nonempty resolution. This authorizes the existing repair on the same job and does not retry an exhausted worker failure.
+For a deliberate no-change repair blocker or exhausted automatic repair rounds, use `continue_repair` after reviewing the diagnosis and outstanding evidence. Status distinguishes these pause causes. Each explicit decision permits one further repair without resetting the unsuccessful-repair count. Supply repository, issue, expectedRevision, head, blockerFile (from the pending decision in status), and a nonempty resolution. This authorizes the existing repair on the same job and does not retry an exhausted worker failure.

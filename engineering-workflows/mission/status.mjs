@@ -1,4 +1,4 @@
-import { repairEvidence } from './transitions.mjs'
+import { repairEvidence, repairPause } from './transitions.mjs'
 import { currentRegression } from './regression.mjs'
 import { effectiveApproval, resolvedApprovalProject } from './approval-settings.mjs'
 import { planDecision } from './controller.mjs'
@@ -125,8 +125,8 @@ export function nextAction(mission, current) {
   const { stage } = mission
   const candidate = mission.candidates.at(-1)
   let action = next[stage]
-  if (stage === 'repair-paused' && mission.notes.at(-1)?.kind === 'repair-blocked')
-    return mission.notes.at(-1).diagnosis + ' ' + action
+  const pause = repairPause(mission)
+  if (pause) return pause.diagnosis + ' ' + action
   if (stage === 'delivered' && !currentRegression(mission)) return next.regression
   if (stage === 'delivery' && mission.delivery.at(-1)?.head === candidate.sha && !mission.delivery.at(-1).changed) {
     const { ci, advisory } = mission.delivery.at(-1)

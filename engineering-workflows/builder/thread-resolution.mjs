@@ -45,7 +45,7 @@ export function reconcileResolution(paths, observed, head, previous, review) {
   const journals = paths.map(path => JSON.parse(readFileSync(path, 'utf8')))
   for (const journal of journals) {
     const thread = observed.threads.find(t => t.id === journal.thread)
-    if (journal.head !== head || !thread || !thread.comments.nodes.length)
+    if (!thread || !thread.comments.nodes.length)
       throw new Error('Uncertain thread resolution: current head or thread cannot be reconciled.')
     for (const comment of thread.comments.nodes) {
       const finding = {kind:'Unresolved PR review comment',thread:thread.id,id:comment.id,url:comment.url,body:comment.body,updatedAt:comment.updatedAt}

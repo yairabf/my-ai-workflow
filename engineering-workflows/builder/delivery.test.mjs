@@ -370,10 +370,10 @@ else process.exit(1)
     const result=state.delivery.at(-1)
     recordResult(dir,key,{revision:lifecycle.revisions()[0],kind:'review',document:[
       'https://github.com/example/demo/issues/7',
-      '**Candidate:** '+repaired,'**Mission and approved plan:** '+seed.plans[0].approved,
+      '**Candidate:** '+state.candidates.at(-1).sha,'**Mission and approved plan:** '+seed.plans[0].approved,
       '**Target and base:** example/demo','**Base branch:** main','**Base commit:** '+base,
       '**Verdict:** Pass - fixture independently corroborated',
-      '**Corroborated findings:** '+JSON.stringify(result.findings.map(f=>f.evidence)),
+      '**Corroborated findings:** '+JSON.stringify((result.findings ?? []).map(f=>f.evidence)),
       '## Acceptance criteria','Fixture passed','## Thermo review and required changes','None',
       'Observation: '+result.file,
     ].join('\n\n')})
@@ -398,6 +398,31 @@ else process.exit(1)
   assert.ok(existsSync(recoveryJournal))
   classify(recoveryState)
   assert.equal(dispatch().stage,'regression')
+  assert.ok(!existsSync(recoveryJournal))
+  // A different observed PR head must enter fresh review, not retry the mutation.
+  const movedState = lifecycle.read(lifecycle.revisions()[0]).mission
+  movedState.stage = 'delivery'
+  lifecycle.save(lifecycle.revisions()[0]+1,'e'.repeat(64),movedState)
+  writeFileSync(recoveryJournal,JSON.stringify({head:repaired,thread:'fixed-thread',fingerprint:openFingerprint}))
+  const movedPR = JSON.parse(readFileSync(pr,'utf8'))
+  movedPR.headRefOid = sha
+  writeFileSync(pr,JSON.stringify(movedPR))
+  assert.equal(dispatch().stage,'delivery-head-changed')
+  assert.ok(existsSync(recoveryJournal))
+  recordResult(dir,key,{revision:lifecycle.revisions()[0],kind:'candidate',document:[
+    'https://github.com/example/demo/issues/7',
+    '**Approved plan:** '+seed.plans[0].approved,
+    '**Target:** example/demo','**Branch:** workflow/issue-7',
+    '**Worktree:** '+join(dir,'recovered-head'), '**Candidate commit:** '+sha,
+    '## Verification','Fixture fetched current head.',
+  ].join('\n\n')})
+  classify(lifecycle.read(lifecycle.revisions()[0]).mission)
+  const movedRecovery = dispatch()
+  assert.equal(movedRecovery.stage,'review')
+  assert.equal(movedRecovery.delivery.at(-1).resolutionRecovery,true)
+  assert.ok(existsSync(recoveryJournal))
+  classify(movedRecovery)
+  assert.equal(dispatch().stage,'delivery')
   assert.ok(!existsSync(recoveryJournal))
   // Drive actual controller delivery with host-required CI outside local names.
   const ciState = lifecycle.read(lifecycle.revisions()[0]).mission

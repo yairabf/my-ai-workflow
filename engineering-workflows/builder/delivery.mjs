@@ -1,15 +1,15 @@
 import { checkEvidence, requiredChecks, verificationObservation } from './check-evidence.mjs'
 import { resolveVerifiedThreads, requireNoUncertainResolution, uncertainResolutions, reconcileResolution } from './thread-resolution.mjs'
 import { readDeliverySettings, confirmedConnection } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
-import { evaluateCI, ready, requiredCheckEvidence } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
+import { ready, requiredCheckEvidence } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { field, matchesTicket } from '../mission/transitions.mjs'
 import { digest } from '../mission/store.mjs'
 import { join } from 'node:path'
-import { advisoryEvidence, isAdvisory } from './advisory.mjs'
-import { parseVerificationChecks, verificationPassed } from './verification.mjs'
+import { advisoryEvidence } from './advisory.mjs'
+import { parseVerificationChecks } from './verification.mjs'
 
 export function manualDelivery(m, policy = m.ready.checkout ? readDeliverySettings(m.ready.checkout) : null) {
   if (!policy || (policy.connection === 'cli' && policy.repository.toLowerCase() === m.repository &&
@@ -125,8 +125,8 @@ export function publishCandidate(m, store, bundle, disposition) {
       throw new Error('Reconcile the existing PR before continuing.')
     if (!previous && pr && pr.headRefOid !== c.sha)
       throw new Error('An existing PR has a different head. Confirm its ownership before resuming.')
-    if (journals.length && (!pr || pr.headRefOid !== c.sha)) requireNoUncertainResolution(store)
-    if (!disposition && pr && previous && previous.head === pr.headRefOid && c.sha !== previous.head) {
+    if (journals.length && !pr) requireNoUncertainResolution(store)
+    if (!journals.length && !disposition && pr && previous && previous.head === pr.headRefOid && c.sha !== previous.head) {
       // A repair reviewed after the prior publication may move its branch
       // forward. A head changed on GitHub follows the fresh-review path below.
       const earlier = m.candidates.slice(0, -1).some((record) => record.sha === previous.head)
@@ -196,15 +196,6 @@ export function publishCandidate(m, store, bundle, disposition) {
       }
     }
     let checks = pr.statusCheckRollup
-    const results = (checks ?? [])
-      .filter(check => !isAdvisory(check))
-      .map((check) => check.conclusion || check.state || check.status)
-      .filter((result) => !['SKIPPED', 'NEUTRAL'].includes(result))
-    let ci = results.some((x) => ['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STALE', 'STARTUP_FAILURE'].includes(x))
-      ? 'Failed'
-      : results.length && results.every((x) => x === 'SUCCESS')
-        ? 'Passed'
-        : 'Pending'
     let advisory = 'Pending'
     let verificationChecks = policy ? policy.ci.checks : previous?.head === pr.headRefOid ? previous.verificationChecks : undefined
     const head = gh('pr', 'view', pr.url, '--json', 'headRefOid', '--jq', '.headRefOid')
@@ -223,7 +214,7 @@ export function publishCandidate(m, store, bundle, disposition) {
     if (policy?.review === 'blocking' && observed && !observed.completedReview)
       observed.ready = false
     let recovery = false
-    if (journals.length) {
+    if (journals.length && head === c.sha) {
       if (!observed || policy?.review !== 'blocking') requireNoUncertainResolution(store)
       recovery = reconcileResolution(journals, observed, head, previous, review)
     }
@@ -268,19 +259,12 @@ export function publishCandidate(m, store, bundle, disposition) {
         operatorEvidence = offset >= 0 ? prior.slice(offset + evidenceHeading.length).trim() : 'See saved disposition in ' + previous.file
       }
     }
-    if (policy) {
-      ci = evaluateCI(checks,verificationChecks)
-      if (policy.review === 'skip') advisory = 'Skipped'
-      else if (policy.review === 'advisory') advisory = 'Advisory'
-    } else if (ci === 'Passed' && verificationChecks && !verificationPassed(checks, verificationChecks)) ci = 'Pending'
+    if (policy?.review === 'skip') advisory = 'Skipped'
+    else if (policy?.review === 'advisory') advisory = 'Advisory'
     const required = head === c.sha && policy?.ci.mode !== 'non-blocking' && (policy || verificationChecks)
       ? requiredChecks(gh, repo, pr.url) : null
-    let requiredFailure = false
-    if (head === c.sha && (policy || verificationChecks)) {
-      const observation = verificationObservation(checks, required, verificationChecks, policy)
-      ci = observation.ci
-      requiredFailure = observation.failure
-    }
+    const {ci, failure:requiredFailure} = head !== c.sha ? {ci:'Pending', failure:false} :
+      verificationObservation(checks, required, verificationChecks, policy)
     const findings = observed ? findingDispositions(m, observed.findings, fingerprint) : undefined
     if (recovery) advisory = 'Pending'
     const outcome = recovery ? {state:'classify'} : deliveryOutcome({policy, ci, advisory, observed, findings, head, candidate:c.sha,

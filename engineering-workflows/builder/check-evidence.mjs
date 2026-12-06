@@ -32,8 +32,15 @@ export function requiredChecks(gh, repo, pr) {
 }
 
 export function verificationObservation(checks, required, names, policy) {
-  const ci = evaluateCI(checks, names)
+  // Legacy projects without named checks have informational CI only;
+  // readiness still requires an explicit disposition naming verification jobs.
+  const legacy = !policy && !names
+  const inferred = legacy && Array.isArray(checks) ? checks.filter(c => !isAdvisory(c) &&
+    (c.conclusion || c.state || c.status) === 'SUCCESS').map(c => c.name ?? c.context) : names
+  const ci = evaluateCI(checks, inferred)
+  if (legacy) return {ci:ci === 'Unavailable' ? 'Pending' : ci, failure:false}
   if (policy?.ci.mode === 'non-blocking') return {ci, failure:false}
+  if (!Array.isArray(required)) throw new Error('Host required-check observation unavailable. Refresh CI evidence.')
   const requiredNames = [...(names ?? []), ...required.map(c => c.name)]
   const failure = requiredCheckFailed(checks, requiredNames) || required.some(c => ['fail','cancel'].includes(c.bucket))
   if (failure) return {ci:'Failed', failure}

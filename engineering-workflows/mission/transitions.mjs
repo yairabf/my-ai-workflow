@@ -201,7 +201,7 @@ function review(mission, text, store) {
   const observed = mission.delivery.at(-1)?.findings ?? []
   requireInput(Array.isArray(findings) && findings.every(id => observed.some(f => f.evidence === id)), 'Corroboration must identify saved finding observations.')
   const observation = mission.delivery.at(-1)
-  const summaries = observation?.head === candidate.sha && observation.classificationRequired ? observed.filter(f => f.kind === 'OpenCodeReview summary') : []
+  const summaries = observation?.head === candidate.sha && observation.classificationRequired ? observed.filter(f => observation.resolutionRecovery || f.kind === 'OpenCodeReview summary') : []
   if (verdict === 'Pass' && summaries.length) requireInput(summaries.every(f => findings.includes(f.evidence)), 'Passing summary classification requires corroboration of every summary.')
   candidate.reviews.push({ file, verdict, ...(summaries.length ? {classification: observation.advisoryEvidence} : {}), ...(findings.length ? {findings, observation: mission.delivery.at(-1).file} : {}) })
   if (verdict === 'Pass') {
@@ -259,7 +259,7 @@ function delivery(mission, text, store, observedChange = false) {
       f.verifiedHead === head && head === candidate.sha &&
       f.verifiedReview === candidate.reviews.at(-1)?.file && candidate.reviews.at(-1)?.verdict === 'Pass' &&
       candidate.reviews.at(-1)?.findings?.includes(f.evidence)))), 'Invalid finding dispositions.')
-  mission.delivery.push({ file, pr, head, ci, ciPolicy: policy?.ci.mode, verificationChecks, advisory, advisoryEvidence, changed, findings, advisoryDecision: /^\*\*Advisory decision:\*\* Required$/m.test(text) })
+  mission.delivery.push({ file, pr, head, ci, ciPolicy: policy?.ci.mode, verificationChecks, advisory, advisoryEvidence, changed, findings, resolutionRecovery: /^\*\*Thread resolution recovery:\*\* Required$/m.test(text), advisoryDecision: /^\*\*Advisory decision:\*\* Required$/m.test(text) })
   if (changed) mission.stage = 'delivery-head-changed'
   else if (mission.stage !== 'regression-blocked') mission.stage = deliveryReady(policy,ci,advisory) ? (currentRegression(mission) ? 'delivered' : 'regression') : 'delivery'
 }
@@ -364,7 +364,7 @@ export function record(mission, kind, text, store) {
     case 'delivery-review': {
       delivery(mission, text, store)
       const result = mission.delivery.at(-1)
-      requireInput(!result.changed && result.advisoryEvidence && result.findings?.some(f => f.kind === 'OpenCodeReview summary'), 'Classification requires current summary evidence.')
+      requireInput(!result.changed && result.advisoryEvidence && result.findings?.some(f => result.resolutionRecovery || f.kind === 'OpenCodeReview summary'), 'Classification requires current summary evidence.')
       result.classificationRequired = true
       mission.stage = 'review'
       return

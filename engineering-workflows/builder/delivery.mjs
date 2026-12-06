@@ -1,4 +1,4 @@
-import { resolveVerifiedThreads, requireNoUncertainResolution } from './thread-resolution.mjs'
+import { resolveVerifiedThreads, requireNoUncertainResolution, uncertainResolutions, reconcileResolution } from './thread-resolution.mjs'
 import { readDeliverySettings, confirmedConnection } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { evaluateCI, ready, requiredCheckEvidence, requiredCheckFailed } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 import { execFileSync } from 'node:child_process'
@@ -63,14 +63,18 @@ function deliveryOutcome({policy, ci, advisory, observed, findings, head, candid
 }
 
 export function publishCandidate(m, store, bundle, disposition) {
-  requireNoUncertainResolution(store)
+  const journals = uncertainResolutions(store)
+  if (journals.length && (disposition || !m.candidates?.length)) requireNoUncertainResolution(store)
   if (disposition) matchesTicket(m, disposition)
   const c = m.candidates.at(-1)
   const review = c.reviews.at(-1)
   if (review.verdict !== 'Pass') throw new Error('Delivery requires a passing review.')
   const policy = m.ready.checkout ? readDeliverySettings(m.ready.checkout) : null
   const manual = manualDelivery(m,policy)
-  if (manual) return manual
+  if (manual) {
+    requireNoUncertainResolution(store)
+    return manual
+  }
   const cwd = mkdtempSync(join(tmpdir(), 'ew-deliver-'))
   const exec = (bin, args) => {
     try {
@@ -119,6 +123,7 @@ export function publishCandidate(m, store, bundle, disposition) {
       throw new Error('Reconcile the existing PR before continuing.')
     if (!previous && pr && pr.headRefOid !== c.sha)
       throw new Error('An existing PR has a different head. Confirm its ownership before resuming.')
+    if (journals.length && (!pr || pr.headRefOid !== c.sha)) requireNoUncertainResolution(store)
     if (!disposition && pr && previous && previous.head === pr.headRefOid && c.sha !== previous.head) {
       // A repair reviewed after the prior publication may move its branch
       // forward. A head changed on GitHub follows the fresh-review path below.
@@ -215,7 +220,12 @@ export function publishCandidate(m, store, bundle, disposition) {
     }
     if (policy?.review === 'blocking' && observed && !observed.completedReview)
       observed.ready = false
-    if (!disposition && policy?.review === 'blocking' && observed) {
+    let recovery = false
+    if (journals.length) {
+      if (!observed || policy?.review !== 'blocking') requireNoUncertainResolution(store)
+      recovery = reconcileResolution(journals, observed, head, previous, review)
+    }
+    if (!recovery && !disposition && policy?.review === 'blocking' && observed) {
       const observeCurrent = () => {
         const live = JSON.parse(gh('pr', 'view', pr.url, '--json', prFields))
         if (live.headRefOid !== head || live.state !== 'OPEN')
@@ -262,7 +272,8 @@ export function publishCandidate(m, store, bundle, disposition) {
       else if (policy.review === 'advisory') advisory = 'Advisory'
     } else if (ci === 'Passed' && verificationChecks && !verificationPassed(checks, verificationChecks)) ci = 'Pending'
     const findings = observed ? findingDispositions(m, observed.findings, fingerprint) : undefined
-    const outcome = deliveryOutcome({policy, ci, advisory, observed, findings, head, candidate:c.sha,
+    if (recovery) advisory = 'Pending'
+    const outcome = recovery ? {state:'classify'} : deliveryOutcome({policy, ci, advisory, observed, findings, head, candidate:c.sha,
       disposition, requiredFailure:requiredCheckFailed(checks, verificationChecks)})
     if (outcome.resolved) {
       advisory = 'Resolved'
@@ -277,6 +288,7 @@ export function publishCandidate(m, store, bundle, disposition) {
       '**Advisory review:** ' + advisory,
       ...(policy ? ['**CI policy:** '+policy.ci.mode, '**Delivery readiness:** '+(outcome.state === 'ready' ? 'Pass':'Pending')] : []),
       ...(fingerprint ? ['**Advisory evidence:** ' + fingerprint] : []),
+      ...(recovery ? ['**Thread resolution recovery:** Required'] : []),
       ...(outcome.state === 'decision' ? ['**Advisory decision:** Required'] : []),
       ...(findings ? ['**Finding dispositions:** ' + JSON.stringify(findings)] : []),
       '## Evidence',

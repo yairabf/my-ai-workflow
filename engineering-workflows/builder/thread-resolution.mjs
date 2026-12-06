@@ -1,8 +1,12 @@
-import { existsSync, writeFileSync, unlinkSync, readdirSync } from 'node:fs'
+import { existsSync, writeFileSync, unlinkSync, readdirSync, readFileSync } from 'node:fs'
 import { digest } from '../mission/store.mjs'
 
+export function uncertainResolutions(store) {
+  return store.root ? readdirSync(store.root).filter(name => /^thread-resolution-[a-f0-9]{64}\.json$/.test(name)).map(name => store.root + '/' + name) : []
+}
+
 export function requireNoUncertainResolution(store) {
-  if (store.root && readdirSync(store.root).some(name => /^thread-resolution-[a-f0-9]{64}\.json$/.test(name)))
+  if (uncertainResolutions(store).length)
     throw new Error('Previous thread resolution is uncertain. Reconcile the current PR and obtain fresh independent corroboration before proceeding.')
 }
 
@@ -33,4 +37,24 @@ export function resolveVerifiedThreads(gh, observe, initial, dispositions, head,
     current = after
   }
   return current
+}
+
+// Preserve the journal until a saved independent review corroborates the
+// complete current observation, including comments on an already closed thread.
+export function reconcileResolution(paths, observed, head, previous, review) {
+  const journals = paths.map(path => JSON.parse(readFileSync(path, 'utf8')))
+  for (const journal of journals) {
+    const thread = observed.threads.find(t => t.id === journal.thread)
+    if (journal.head !== head || !thread || !thread.comments.nodes.length)
+      throw new Error('Uncertain thread resolution: current head or thread cannot be reconciled.')
+    for (const comment of thread.comments.nodes) {
+      const finding = {kind:'Unresolved PR review comment',thread:thread.id,id:comment.id,url:comment.url,body:comment.body,updatedAt:comment.updatedAt}
+      if (!observed.findings.some(f => JSON.stringify(f) === JSON.stringify(finding))) observed.findings.push(finding)
+    }
+  }
+  const verified = previous?.resolutionRecovery && previous.head === head &&
+    previous.advisoryEvidence === observed.fingerprint && review.verdict === 'Pass' &&
+    review.observation === previous.file && observed.findings.every(f => review.findings?.includes(digest(JSON.stringify(f))))
+  if (verified) for (const path of paths) unlinkSync(path)
+  return !verified
 }

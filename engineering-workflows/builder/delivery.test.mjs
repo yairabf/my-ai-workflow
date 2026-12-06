@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
@@ -345,6 +345,31 @@ else process.exit(1)
   const afterClosure=publishCandidate(m,store,bundle)
   assert.match(afterClosure.document,/Delivery readiness:\*\* Pass/)
   assert.doesNotMatch(afterClosure.document,/Advisory decision:/)
+  const journal = join(dir,'thread-resolution-'+'a'.repeat(64)+'.json')
+  writeFileSync(journal,JSON.stringify({head:repaired,thread:'fixed-thread',fingerprint:openFingerprint}))
+  const recovery = publishCandidate(m,store,bundle)
+  assert.equal(recovery.kind,'delivery-review')
+  assert.match(recovery.document,/Thread resolution recovery:/)
+  assert.match(recovery.document,/Delivery readiness:\*\* Pending/)
+  assert.ok(existsSync(journal))
+  const recoveryFindings = JSON.parse(recovery.document.match(/\*\*Finding dispositions:\*\* (.+)/)[1])
+  assert.equal(recoveryFindings.length,2)
+  m.delivery.push({pr:url,head:repaired,file:'recovery-observation',advisoryEvidence:closedFingerprint,
+    findings:recoveryFindings,resolutionRecovery:true})
+  Object.assign(candidateReview,{classification:closedFingerprint,observation:'recovery-observation',findings:recoveryFindings.map(f=>f.evidence)})
+  candidateReview.findings = recoveryFindings.slice(0,1).map(f=>f.evidence)
+  assert.equal(publishCandidate(m,store,bundle).kind,'delivery-review')
+  assert.ok(existsSync(journal))
+  candidateReview.findings = recoveryFindings.map(f=>f.evidence)
+  posted.body = 'Changed during reconciliation.'
+  writeFileSync(pr,JSON.stringify(live))
+  assert.equal(publishCandidate(m,store,bundle).kind,'delivery-review')
+  assert.ok(existsSync(journal))
+  posted.body = 'OpenCodeReview completed.'
+  writeFileSync(pr,JSON.stringify(live))
+  const recovered = publishCandidate(m,store,bundle)
+  assert.match(recovered.document,/Delivery readiness:\*\* Pass/)
+  assert.ok(!existsSync(journal))
   saveDeliverySettings(dir,{...settings,account:'other'})
   assert.equal(publishCandidate(m,store,bundle).kind,'manual')
 })

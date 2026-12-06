@@ -734,6 +734,11 @@ test('published failures request repair on the same branch and require fresh rev
   f.reject('delivery', deliver(b,'Passed','Resolved'), /during review/)
   const repaired = store.read(f.revision).mission.candidates.at(-1)
   f.record('review', review(approved,b,'Pass - verified','## Repair review\n\n'+repaired.file+' '+evidence), 'delivery')
+  f.record('delivery-review',deliver(b,'Passed','Pending')+'\n**Thread resolution recovery:** Required\n**Advisory evidence:** '+'e'.repeat(64)+'\n**Finding dispositions:** '+JSON.stringify([{evidence:finding,addressed:null,verifiedHead:null,verifiedReview:null}]),'review')
+  assert.match(missionPacket(f.dir,{repository:'example/demo',number:7}).prompt,/Reconcile the uncertain thread mutation/)
+  const recoveryReview = review(approved,b,'Pass - reconciled','## Repair review\n\n'+repaired.file+' '+evidence)+'\n**Corroborated findings:** '
+  f.reject('review',recoveryReview+'[]',/requires corroboration/)
+  f.record('review',recoveryReview+JSON.stringify([finding]),'delivery')
   f.record('delivery', deliver(b,'Passed','Resolved'), 'regression')
   assert.equal(store.read(f.revision).mission.delivery.at(-1).pr,'https://github.com/example/demo/pull/8')
 })

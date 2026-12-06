@@ -515,5 +515,9 @@ corroboration, not a repair. Classification is bound to the saved observation
 and its advisory fingerprint; a changed observation requires fresh review.
 Passing classification permits automatic disposition only when current evidence
 is complete and no open threads remain. A changed observation requires fresh
-classification. Uncertain thread mutations retain a journal and block delivery
-and merge until reconciled; automated reconciliation is not yet supported.
+classification. Uncertain thread mutations retain a journal that blocks merge
+and owner disposition. Delivery refresh on the same head observes the current
+thread, including already resolved comments, and routes it to independent review.
+Only a passing review corroborating every finding in the unchanged current
+observation clears the journal. A changed head or missing thread requires
+explicit reconciliation rather than another mutation.

@@ -96,7 +96,7 @@ export function advisoryEvidence(gh, repository, pr, head, checks) {
   })
   const findings = [
     ...summaries.map(summary => ({kind:'OpenCodeReview summary',url:summary.url,body:summary.body})),
-    ...threads.filter(thread => !thread.isResolved && !thread.isOutdated).flatMap(thread =>
+    ...threads.filter(thread => !thread.isResolved).flatMap(thread =>
       thread.comments.nodes.map(comment => ({kind:'Unresolved PR review comment',thread:thread.id,id:comment.id,url:comment.url,body:comment.body,updatedAt:comment.updatedAt}))),
   ]
   return {

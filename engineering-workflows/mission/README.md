@@ -485,12 +485,13 @@ commit must pass independent review before publication to the same PR; the
 new head requires its own delivery and regression evidence. Repeated failed
 repairs consume the existing repair budget. Missing logs, findings without a
 justified in-scope correction, and blocking advisory dispositions that cannot
-be established remain operator decisions; the controller does not waive checks
-or resolve GitHub threads automatically.
+be established remain operator decisions; the controller does not waive checks.
+Trusted delivery may resolve threads only when every comment is independently
+corroborated on the current candidate and the registered writer can resolve them.
 
 For a deliberate no-change repair blocker or exhausted automatic repair rounds, use `continue_repair` after reviewing the diagnosis and outstanding evidence. Status distinguishes these pause causes. Each explicit decision permits one further repair without resetting the unsuccessful-repair count. Supply repository, issue, expectedRevision, head, blockerFile (from the pending decision in status), and a nonempty resolution. This authorizes the existing repair on the same job and does not retry an exhausted worker failure.
 
-For blocking advisory policy, an observed completed review awaiting disposition
+For blocking advisory policy, a genuine unresolved disposition blocker
 pauses automatic delivery and exposes `resolve_advisory` as an owner decision.
 Supply repository, issue, expectedRevision, head, pr, fingerprint and resolution
 from the current status with supporting evidence. The trusted delivery writer
@@ -512,4 +513,7 @@ defects route to Developer on the same PR; ambiguous or out-of-scope findings
 block review with the needed decision. A clean summary requires explicit
 corroboration, not a repair. Classification is bound to the saved observation
 and its advisory fingerprint; a changed observation requires fresh review.
-Passing classification does not resolve the configured blocking advisory gate.
+Passing classification permits automatic disposition only when current evidence
+is complete and no open threads remain. A changed observation requires fresh
+classification. Uncertain thread mutations retain a journal and block delivery
+and merge until reconciled; automated reconciliation is not yet supported.

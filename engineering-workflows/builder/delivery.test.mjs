@@ -89,6 +89,7 @@ else if(args[0]==='api' && args[1]==='--paginate'){
 }
 else if(args[0]==='api' && args[1]==='graphql'){
   const d=JSON.parse(fs.readFileSync(path)); if(d.reviewUnavailable) process.exit(1); const page=nodes=>({pageInfo:{hasNextPage:false},nodes})
+  if(args.some(arg=>arg.startsWith('query=mutation'))){const id=args.find(arg=>arg.startsWith('id=')).slice(3);const thread=d.threads.find(t=>t.id===id);if(!thread.viewerCanResolve)process.exit(1);thread.isResolved=true;fs.writeFileSync(path,JSON.stringify(d));console.log(JSON.stringify({data:{resolveReviewThread:{thread:{id,isResolved:true}}}}));process.exit(0)}
   console.log(JSON.stringify({data:{repository:{pullRequest:{headRefOid:d.headRefOid,comments:page(d.comments||[]),reviews:page([]),reviewThreads:page(d.threads||[])}}}}))
 }
 else process.exit(1)
@@ -121,7 +122,7 @@ else process.exit(1)
       },
     ],
   }
-  const store = { artifact: (name) => join(dir, name) }
+  const store = { root: dir, artifact: (name) => join(dir, name) }
   for (const file of ['approved.md', 'checks.md', 'review.md']) writeFileSync(store.artifact(file), file)
   const first = publishCandidate(m, store, bundle)
   assert.equal(first.kind, 'delivery')
@@ -323,6 +324,27 @@ else process.exit(1)
   const resolvedReview=publishCandidate(m,store,bundle,resolution.replace(greenFingerprint,postedFingerprint))
   assert.match(resolvedReview.document,/Delivery readiness:\*\* Pass/)
   assert.equal(runGate(),'Pass')
+  // An outdated but still open thread also requires exact-head corroboration.
+  live.threads=[{id:'fixed-thread',isResolved:false,isOutdated:true,viewerCanResolve:true,
+    comments:page([{id:'fixed-comment',url:url+'#discussion_r2',body:'Missing validation'}])}]
+  writeFileSync(pr,JSON.stringify(live))
+  const open=publishCandidate(m,store,bundle)
+  const openFingerprint=open.document.match(/Advisory evidence:\*\* ([a-f0-9]{64})/)[1]
+  const openFindings=JSON.parse(open.document.match(/Finding dispositions:\*\* (.+)/)[1])
+  assert.equal(openFindings.length,2)
+  m.delivery.push({pr:url,head:repaired,file:'open-observation',advisoryEvidence:openFingerprint,findings:openFindings})
+  Object.assign(candidateReview,{classification:openFingerprint,observation:'open-observation',findings:openFindings.map(f=>f.evidence)})
+  const closed=publishCandidate(m,store,bundle)
+  assert.equal(JSON.parse(readFileSync(pr,'utf8')).threads[0].isResolved,true)
+  assert.doesNotMatch(closed.document,/Advisory decision:/)
+  assert.equal(closed.kind,'delivery-review')
+  const closedFingerprint=closed.document.match(/Advisory evidence:\*\* ([a-f0-9]{64})/)[1]
+  const closedFindings=JSON.parse(closed.document.match(/Finding dispositions:\*\* (.+)/)[1])
+  m.delivery.push({pr:url,head:repaired,file:'closed-observation',advisoryEvidence:closedFingerprint,findings:closedFindings})
+  Object.assign(candidateReview,{classification:closedFingerprint,observation:'closed-observation',findings:closedFindings.map(f=>f.evidence)})
+  const afterClosure=publishCandidate(m,store,bundle)
+  assert.match(afterClosure.document,/Delivery readiness:\*\* Pass/)
+  assert.doesNotMatch(afterClosure.document,/Advisory decision:/)
   saveDeliverySettings(dir,{...settings,account:'other'})
   assert.equal(publishCandidate(m,store,bundle).kind,'manual')
 })

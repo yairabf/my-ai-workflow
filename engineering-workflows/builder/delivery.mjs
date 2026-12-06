@@ -188,7 +188,7 @@ export function publishCandidate(m, store, bundle, disposition) {
         gh('pr', 'edit', pr.url, '--body-file', body)
       }
     }
-    const checks = pr.statusCheckRollup
+    let checks = pr.statusCheckRollup
     const results = (checks ?? [])
       .filter(check => !isAdvisory(check))
       .map((check) => check.conclusion || check.state || check.status)
@@ -216,7 +216,14 @@ export function publishCandidate(m, store, bundle, disposition) {
     if (policy?.review === 'blocking' && observed && !observed.completedReview)
       observed.ready = false
     if (!disposition && policy?.review === 'blocking' && observed) {
-      observed = resolveVerifiedThreads(gh, () => advisoryEvidence(gh, repo, pr.url, head, checks),
+      const observeCurrent = () => {
+        const live = JSON.parse(gh('pr', 'view', pr.url, '--json', prFields))
+        if (live.headRefOid !== head || live.state !== 'OPEN')
+          throw new Error('PR changed during thread resolution. Refresh delivery.')
+        checks = live.statusCheckRollup
+        return advisoryEvidence(gh, repo, pr.url, head, checks)
+      }
+      observed = resolveVerifiedThreads(gh, observeCurrent,
         observed, findingDispositions(m, observed.findings, observed.fingerprint), head,
         store.root && join(store.root, 'thread-resolution-'+digest(review.file)+'.json'))
       if (!observed.completedReview) observed.ready = false

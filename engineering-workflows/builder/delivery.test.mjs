@@ -89,7 +89,7 @@ else if(args[1]==='list') console.log(fs.existsSync(path)?'['+fs.readFileSync(pa
 else if(args[1]==='create'){details.body=fs.readFileSync(args[args.indexOf('--body-file')+1],'utf8');fs.writeFileSync(path,JSON.stringify(details),{flag:'wx'});console.log(details.url)}
 else if(args[1]==='edit'){const d=JSON.parse(fs.readFileSync(path));d.body=fs.readFileSync(args[args.indexOf('--body-file')+1],'utf8');fs.writeFileSync(path,JSON.stringify(d))}
 else if(args[1]==='checks') {const d=JSON.parse(fs.readFileSync(path)); const records=d.required||[{name:'verify',state:'SUCCESS',bucket:'pass'}]; console.log(JSON.stringify(records)); if(records.some(c=>c.bucket==='fail'))process.exit(1); if(records.some(c=>c.bucket==='pending'))process.exit(8)}
-else if(args[1]==='view'){const d=JSON.parse(fs.readFileSync(path)); if(d.followPush){d.headRefOid=require('node:child_process').execFileSync('git',['--git-dir='+${JSON.stringify(remote)},'rev-parse','refs/heads/workflow/issue-7'],{encoding:'utf8'}).trim();fs.writeFileSync(path,JSON.stringify(d))} console.log(args.includes('--jq')?d.headRefOid:JSON.stringify(d))}
+else if(args[1]==='view'){const d=JSON.parse(fs.readFileSync(path)); if(d.followPush){d.headRefOid=require('node:child_process').execFileSync('git',['--git-dir='+${JSON.stringify(remote)},'rev-parse','refs/heads/workflow/issue-7'],{encoding:'utf8'}).trim();fs.writeFileSync(path,JSON.stringify(d))} console.log(args.includes('--jq')?d.headRefOid:JSON.stringify(d.retargetOnView ? {...d,baseRefName:'release'} : d))}
 else if(args[0]==='api' && args[1]==='--paginate'){
   const d=JSON.parse(fs.readFileSync(path)); const isRuns=args.at(-1).includes('/runs?')
   const entries=isRuns?(d.workflowRuns||[]):(d.workflows||[])
@@ -230,6 +230,9 @@ else process.exit(1)
   const live = JSON.parse(readFileSync(pr,'utf8'))
   Object.assign(live,{headRefName:'workflow/issue-7',baseRefName:'main',isCrossRepository:false,isDraft:false})
   live.statusCheckRollup = [{name:'verify',conclusion:'FAILURE'}]
+  writeFileSync(pr,JSON.stringify(live))
+  writeFileSync(pr,JSON.stringify({...live,retargetOnView:true}))
+  assert.throws(() => publishCandidate(m,store,bundle), /Verification evidence changed/)
   writeFileSync(pr,JSON.stringify(live))
   const blocked = publishCandidate(m,store,bundle)
   assert.equal(blocked.kind,'delivery-repair')

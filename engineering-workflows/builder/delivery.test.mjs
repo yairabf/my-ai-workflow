@@ -9,6 +9,7 @@ import { deliver, recordResult } from './mission-role.mjs'
 import { openStore } from '../mission/store.mjs'
 import { serviceCall, serviceTools } from '../mission/service.mjs'
 import { record } from '../mission/transitions.mjs'
+import { requiredChecks } from './check-evidence.mjs'
 import { publishCandidate } from './delivery.mjs'
 import { saveDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { saveRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
@@ -409,7 +410,8 @@ else process.exit(1)
   const interruptDelivery = (revision, journals) => {
     const interrupted = `
     import { deliver } from ${JSON.stringify(new URL('./mission-role.mjs',import.meta.url).href)}
-    import { publishCandidate } from ${JSON.stringify(new URL('./delivery.mjs',import.meta.url).href)}
+    import { requiredChecks } from './check-evidence.mjs'
+import { publishCandidate } from ${JSON.stringify(new URL('./delivery.mjs',import.meta.url).href)}
     deliver(${JSON.stringify(dir)},${JSON.stringify(key)},{revision:${revision}},(mission,state)=> {
       const result = publishCandidate(mission,state,${JSON.stringify(bundle)})
       if (result.resolutionJournals.length !== ${journals}) { console.error(result); process.exit(2) }
@@ -994,4 +996,17 @@ test('open threads cannot authorize merge even when snapshots repeat', () => {
   assert.equal(inspect().ready,false)
   thread.isOutdated = true
   assert.equal(inspect().ready,false)
+})
+
+test('required checks distinguish an empty branch result from a failed lookup', () => {
+  const branch = 'workflow/issue-15'
+  const observe = (status, stderr, stdout = '') => requiredChecks(() => {
+    throw Object.assign(new Error('gh pr checks'), {status, stdout, stderr})
+  }, 'example/project', 'https://github.com/example/project/pull/16', branch)
+  const empty = "no required checks reported on the 'workflow/issue-15' branch"
+  assert.deepEqual(observe(1, empty + '\n'), [])
+  assert.throws(() => observe(1, 'HTTP 403'), /unavailable/)
+  assert.throws(() => observe(1, empty.replace('15', '14')), /unavailable/)
+  assert.throws(() => observe(8, empty), /unavailable/)
+  assert.throws(() => observe(1, empty, 'invalid'), /valid JSON/)
 })

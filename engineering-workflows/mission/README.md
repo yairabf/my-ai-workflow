@@ -409,6 +409,8 @@ records without the submission digest do not provide routing information.
 
 For a plain-language start, omit `issue` and supply a stable `requestId`,
 `repository` and task `markdown` to the registered `submit_mission` tool.
+Plan eligibility checks in the controller and runner use the registered writer's GitHub CLI to verify repository identity. Neither needs local GitHub authentication. An unavailable lookup or changed identity blocks automatic advancement and is reported as an operational blocker, not a plan-scope decision. The writer revalidates authority and identity at advancement.
+
 The trusted controller uses the registered writer's GitHub CLI to create the
 issue. It publishes a creation intent before sending the request and stores the
 returned issue number. On interruption it looks for the exact request marker

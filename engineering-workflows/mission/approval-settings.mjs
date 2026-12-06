@@ -93,9 +93,9 @@ export function resolvedApprovalProject(mission, gh = (...args) => execFileSync(
   try {
     const project = JSON.parse(gh('api','repos/' + mission.repository,'--hostname','github.com','--jq','{id,full_name}'))
     if (project.id !== mission.projectId || project.full_name?.toLowerCase() !== mission.repository)
-      return {allowed:false, reason:'Human decision required: resolved GitHub repository identity changed.'}
+      return {allowed:false, operational:true, reason:'Repository identity changed: verify the registered GitHub project before automatic approval.'}
     return {allowed:true}
   } catch {
-    return {allowed:false, reason:'Human decision required: cannot verify the resolved GitHub repository identity.'}
+    return {allowed:false, operational:true, reason:'Cannot verify the resolved GitHub repository identity; check registered writer access before automatic approval.'}
   }
 }

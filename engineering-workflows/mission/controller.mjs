@@ -29,11 +29,11 @@ function submit(store, key, text, startedRevision) {
 
 const planTemplate = new URL('../.agents/skills/workflow-plan/references/implementation-plan.md', import.meta.url)
 
-export function planDecision(store, mission, remote = false) {
+export function planDecision(store, mission, remote = false, gh) {
   const grant = effectiveApproval(store, mission, 'plan')
   if (!grant.allowed) return grant
   if (remote || mission.projectId !== undefined) {
-    const project = resolvedApprovalProject(mission)
+    const project = resolvedApprovalProject(mission, gh)
     if (!project.allowed) return project
   }
   const text = operatorFile(store.artifact(mission.plans.at(-1).file))

@@ -206,7 +206,8 @@ esac
   assert.throws(()=>tracker.find('marker'),/identity changed/)
 })
 
-for (const automatic of [false,true]) test(`exact human plan approval with configured authority ${automatic}`, async t => {
+for (const mode of ['manual','configured','writer']) test(`exact human plan approval with ${mode} authority`, async t => {
+  const automatic=mode !== 'manual'
   const {saveApprovalSettings}=await import('./approval-settings.mjs')
   const {openStore,digest}=await import('./store.mjs')
   const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
@@ -217,7 +218,12 @@ for (const automatic of [false,true]) test(`exact human plan approval with confi
   const store=openStore(config.state,process.cwd(),true)
   saveApprovalSettings(store,config.repository,{plan:automatic,merge:false},config.projectId)
   const oldPath=process.env.PATH
-  writeFileSync(join(dir,'gh'), `#!/bin/sh\nprintf '%s\\n' '{"id":101,"full_name":"example/project"}'\n`, {mode:0o700})
+  config.writer='writer'
+  writeFileSync(join(dir,'gh'), '#!/bin/sh\nexit 99\n', {mode:0o700})
+  writeFileSync(join(dir,'docker'), `#!/bin/sh
+[ "$1 $2 $3 $4 $5" = "exec writer gh api repos/example/project" ] || exit 99
+printf '%s\\n' '{"id":101,"full_name":"example/project"}'
+`, {mode:0o700})
   process.env.PATH=dir+':'+oldPath
   t.after(()=>{process.env.PATH=oldPath})
   const first=serviceCall(config,submit,request)
@@ -235,6 +241,36 @@ for (const automatic of [false,true]) test(`exact human plan approval with confi
   assert.match(observed.pendingDecision.reason,automatic ? /plan scope/ : /no grant/)
   assert.match(observed.pendingNotification,automatic ? /plan scope/ : /no grant/)
   tick({...config},()=>assert.fail('worker ran before approval'))
+  if (mode === 'writer') {
+    const readyPlan=store.saveArtifact('plan','# Implementation plan\n\n**Decision:** Pending\n**Plan readiness:** Scoped and unambiguous\n')
+    mission.plans=[{file:readyPlan}]
+    store.save(3,digest('ready plan fixture'),mission)
+    const docker=join(dir,'docker')
+    const valid=readFileSync(docker,'utf8')
+    for (const [script,diagnostic] of [['#!/bin/sh\nexit 1\n',/check registered writer access/],
+      [valid.replace('101','102'),/identity changed/]]) {
+      writeFileSync(docker,script)
+      const blocked=serviceCall(config,status,{})
+      assert.equal(blocked.activeRole,null)
+      assert.equal(blocked.pendingDecision,null)
+      assert.match(blocked.blocker,diagnostic)
+      tick(config,()=>assert.fail('worker ran without repository identity'))
+    }
+    writeFileSync(docker,valid)
+    assert.equal(serviceCall(config,status,{}).activeRole,'approval')
+    assert.equal(serviceCall(config,status,{}).pendingDecision,null)
+    const {changeMission}=await import('./controller.mjs')
+    tick(config,()=>{
+      // Model the writer process, where gh is available locally.
+      writeFileSync(join(dir,'gh'),valid.replace(/^\[.*\] \|\| exit 99$/m,''))
+      try { changeMission(store,'advance-plan',[readyPlan],3,true) }
+      finally { writeFileSync(join(dir,'gh'),'#!/bin/sh\nexit 99\n') }
+    })
+    const advanced=serviceCall(config,status,{})
+    assert.equal(advanced.stage,'implementation')
+    assert.match(store.read(4).mission.plans.at(-1).authority,/Advance project grant/)
+    return
+  }
   const decision={repository:config.repository,issue:7,plan,expectedRevision:2}
   assert.throws(()=>serviceCall(config,approve,{...decision,expectedRevision:1}),/State advanced/)
   assert.throws(()=>serviceCall(config,approve,{...decision,plan:'plan-'+'b'.repeat(64)+'.md'}),/current pending plan/)

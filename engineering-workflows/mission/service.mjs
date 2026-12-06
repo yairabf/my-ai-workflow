@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { changeMission, findMission, identity, planDecision } from './controller.mjs'
 import { InputError, openStore } from './store.mjs'
-import { startMission, registeredTracker, startRecords } from './start-issue.mjs'
+import { startMission, registeredTracker, registeredGh, startRecords } from './start-issue.mjs'
 import { completion } from './lifecycle.mjs'
 import { mergeSummary, approveMerge } from './merge-decision.mjs'
 import { currentRegression } from './regression.mjs'
@@ -127,10 +127,14 @@ function conversations(store, mission) {
   return [...ids].sort()
 }
 
+function registeredPlanDecision(config, store, mission) {
+  return planDecision(store, mission, true, (...args) => registeredGh(config, ...args))
+}
+
 function runnable(store, mission, decision) {
   if (advisoryDecision(mission)) return false
   if (automatic.has(mission.stage)) return true
-  if (mission.stage === 'approval') return (decision ?? planDecision(store, mission, true)).allowed
+  if (mission.stage === 'approval') return decision?.allowed === true
   if (mission.stage === 'delivered' && !completion(store, mission))
     return true
   return false
@@ -153,8 +157,8 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const currentDelivery = Boolean(candidate && delivery?.head === candidate.sha && !delivery.changed)
     status.regression = regression ?? null
     status.conversationIds = conversations(store,found.mission)
-    const plan = record.current && status.stage === 'approval' ? planDecision(store,found.mission,true) : null
-    status.pendingDecision = plan && !plan.allowed ? {
+    const plan = record.current && status.stage === 'approval' ? registeredPlanDecision(config,store,found.mission) : null
+    status.pendingDecision = plan && !plan.allowed && !plan.operational ? {
       kind:'plan', revision:found.revision, plan:status.planFile, markdown:status.pendingPlan, reason:plan.reason,
     } : null
     if (plan && !plan.allowed) status.nextAction = plan.reason + ' ' + status.nextAction
@@ -189,7 +193,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const pending = !record.current ? null : paused ? job.error : (automatic.has(status.stage) && !advisory || plan?.allowed) ? null : status.nextAction
     return {...status,jobId:jobId(found.mission),activeRole:record.current && runnable(store,found.mission,plan) && !paused ? status.stage : null,
       pendingNotification:pending, blocker:paused ? job.error : !record.current || status.completion ? null :
-        advisory || ['investigation-waiting','planning-waiting','review-blocked','repair-paused','regression-blocked'].includes(status.stage) ? status.nextAction : null, worker:job}
+        plan?.operational || advisory || ['investigation-waiting','planning-waiting','review-blocked','repair-paused','regression-blocked'].includes(status.stage) ? status.nextAction : null, worker:job}
   }
   const previous = args.expectedRevision === undefined ? 0 : args.expectedRevision
   if (tool.name === 'submit_mission') {
@@ -235,7 +239,9 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
 // The controller can restart independently while an active invocation keeps the lock.
 export function tick(config, execute=execFileSync) {
   const {store,mission,revision}=current(config)
-  if (!mission || !runnable(store,mission)) return
+  if (!mission) return
+  const decision = mission.stage === 'approval' ? registeredPlanDecision(config,store,mission) : null
+  if (!runnable(store,mission,decision)) return
   const {path,data}=checkpoint(config,mission)
   const granted = data.failureId && existsSync(path + '.retry-' + data.failureId)
   if (data.revision === revision && !granted && (data.nextAttempt > Date.now() || data.failures >= 3)) return

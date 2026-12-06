@@ -8,10 +8,14 @@ import { digest, InputError, normalizeMarkdown, publish } from './store.mjs'
 const invalid = message => new InputError(message, 'invalid_input')
 const blocked = () => new InputError('Issue creation outcome uncertain. Reconcile the original request on the registered tracker before retrying; do not create a replacement issue.', 'issue_creation_uncertain')
 
-export function registeredTracker(config) {
-  const api = (...args) => JSON.parse(execFileSync('docker', ['exec', config.writer, 'gh', 'api', ...args], {
+export function registeredGh(config, ...args) {
+  return execFileSync('docker', ['exec', config.writer, 'gh', ...args], {
     encoding:'utf8', stdio:['ignore','pipe','pipe'], maxBuffer:32*1024*1024,
-  }))
+  })
+}
+
+export function registeredTracker(config) {
+  const api = (...args) => JSON.parse(registeredGh(config, 'api', ...args))
   const repository = 'repos/'+config.repository
   const endpoint = repository+'/issues'
   const verify = () => {

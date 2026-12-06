@@ -237,8 +237,8 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
           execution.cleanup = {container: 'Removed', workspace: 'Removed and absence verified'}
         }
         if (['worker-evidence', 'repair-diagnosis'].includes(p.kind)) {
-          const commands = execution.commands.map(({command, exit, sourceHead, finalHead}) =>
-            ({command, exit, sourceHead, finalHead}))
+          const commands = execution.commands.map(({command, exit, output, sourceHead, finalHead}) =>
+            ({command, exit, output, sourceHead, finalHead}))
           document += '\n\n## Builder observations\n' + JSON.stringify({
             sessionId, candidate:p.candidate, environment:execution.environment, cleanup:execution.cleanup, commands,
           })

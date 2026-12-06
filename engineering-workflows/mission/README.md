@@ -498,7 +498,7 @@ be established remain operator decisions; the controller does not waive checks.
 Trusted delivery may resolve threads only when every comment is independently
 corroborated on the current candidate and the registered writer can resolve them.
 
-A newly submitted registered job with manual plan and merge approval sends a blocked review to a fresh investigator. The investigator works from a read-only copy of the candidate. The worker records command observations, hands the result to a fresh reviewer, and routes outstanding findings back to the developer on the same branch. Each changed head goes through review again.
+A newly submitted registered job with manual plan and merge approval sends a blocked review to a fresh investigator. The investigator works from a read-only copy of the candidate. The worker records the observed command output and exit status, then hands the result to a fresh reviewer. A specific requested correction goes back to the developer on the same branch. If the reviewer still lacks an external observation or a scope decision, status reports the reason. Each changed head goes through review again.
 
 When the developer reports a blocker or exhausts the normal repair budget, the worker makes one independent diagnosis for the job. A concrete correction within the approved plan resumes repair. If the diagnosis cannot establish a correction, status reports the outstanding blocker. A blocked regression on the same head and recipe also gets one fresh independent attempt with the earlier report. These recoveries cannot waive checks or authorize a merge.
 

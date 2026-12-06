@@ -233,6 +233,11 @@ test('preserves blocked reviews and counts only completed unsuccessful repairs',
       const stillBlocked = f.record('review', blockedReport, 'review-blocked')
       assert.match(stillBlocked, /Unsuccessful repairs: 0/)
       assert.equal(needsReviewEvidence(mission()), false)
+      const blockedStatus = serviceCall(config,tool('mission_status'),{})
+      assert.equal(blockedStatus.activeRole, null)
+      assert.match(blockedStatus.blocker, /need help output/)
+      tick(config, () => assert.fail('An unresolved evidence blocker dispatched a developer'))
+
       f.record('evidence', '**Candidate:** ' + commits[round] + '\n\nHelp output attached.', 'review')
       assert.equal((f.raw(['status']).stdout.match(/Review \(Blocked\)/g) ?? []).length, 2)
     }
@@ -912,11 +917,8 @@ test('unresolved evidence goes back to the developer with original delivery find
       assert.ok(existsSync(join(f.state, 'session-' + sessionId + '.json')))
     }
     f.record('worker-evidence', '**Candidate:** ' + head + '\n## Evidence\nObserved the failure on the reviewed commit.', 'review')
-    f.record('review', report, 'review-blocked')
+    f.record('review', report.replace('Blocked - missing', 'Changes requested - missing'), round === 1 ? 'repair' : 'repair-paused')
     request = current().reviews.at(-1).file
-    const followup = '**Candidate:** ' + head + '\n**Review:** ' + request
-    f.reject('follow-up-review', followup.replace(head, commits[4]), /outstanding review/)
-    f.record('follow-up-review', followup, round === 1 ? 'repair' : 'repair-paused')
     assert.equal(mission().failedRepairs, round)
     if (round === 2) {
       const diagnosisInputs = roleInputs(mission(), store)
@@ -1004,7 +1006,8 @@ test('builder dispatches evidence collection, fresh review and developer repair 
       } else if (role === 'review') {
         assert.match(prompt, /CLI returned original candidate/)
         assert.match(prompt, /## Builder observations/)
-        result = blocked
+        assert.match(prompt, /"output":"original candidate"/)
+        result = blocked.replace('Blocked - missing CLI evidence', 'Changes requested - missing CLI evidence fixture')
       } else {
         assert.equal(role, 'implement')
         assert.equal(packet.workspace, f.worktree)

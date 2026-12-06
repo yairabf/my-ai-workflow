@@ -10,12 +10,12 @@ import { startMission, registeredTracker, registeredGh, startRecords } from './s
 import { completion } from './lifecycle.mjs'
 import { mergeSummary, approveMerge, deliveryConfiguration } from './merge-decision.mjs'
 import { currentRegression } from './regression.mjs'
-import { needsReviewEvidence, needsRepairDiagnosis, repairPause } from './transitions.mjs'
+import { field, needsReviewEvidence, needsRepairDiagnosis, repairPause } from './transitions.mjs'
 import { callTool, tools } from './tools.mjs'
 
 const pack = fileURLToPath(new URL('../../', import.meta.url))
 const builder = fileURLToPath(new URL('../builder-plan.mjs', import.meta.url))
-const automatic = new Set(['preparation','investigation','planning','implementation','repair','review','review-blocked','delivery','delivery-head-changed','regression'])
+const automatic = new Set(['preparation','investigation','planning','implementation','repair','review','delivery','delivery-head-changed','regression'])
 const invalid = message => new InputError(message, 'invalid_input')
 const sha = /^[0-9a-f]{40}$/
 
@@ -141,7 +141,7 @@ function deliveryPrerequisite(mission) {
 
 function runnable(store, mission, decision) {
   if (deliveryPrerequisite(mission) || advisoryDecision(mission)) return false
-  if (automatic.has(mission.stage) || needsRepairDiagnosis(mission)) return true
+  if (automatic.has(mission.stage) || needsReviewEvidence(mission) || needsRepairDiagnosis(mission)) return true
   if (mission.stage === 'approval') return decision?.allowed === true
   if (mission.stage === 'delivered' && !completion(store, mission))
     return true
@@ -200,16 +200,20 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
       status.pendingDecision = null
       status.nextAction = 'Confirmed merge: ' + status.completion.mergeCommit
     }
-    if (status.stage === 'review-blocked' && !needsReviewEvidence(found.mission)) status.nextAction = 'Return the outstanding review and investigation evidence to the developer.'
-    if (needsReviewEvidence(found.mission)) status.nextAction = 'Collect the missing evidence on the reviewed candidate and resubmit it for independent review.'
+    if (record.current && status.stage === 'review-blocked') {
+      status.nextAction = needsReviewEvidence(found.mission)
+        ? 'Collect the missing evidence on the reviewed candidate and resubmit it for independent review.'
+        : field(readFileSync(store.artifact(review.file), 'utf8'), 'Verdict')
+    }
     const job = checkpoint(config,found.mission).data
     const paused = !status.completion && job.revision === found.revision && job.failures >= 3
     const operationalBlocker = prerequisite || resolutionBlocker || plan?.operational || advisory ||
+      (status.stage === 'review-blocked' && !needsReviewEvidence(found.mission)) ||
       (status.stage === 'repair-paused' && !needsRepairDiagnosis(found.mission)) ||
       ['investigation-waiting','planning-waiting','regression-blocked'].includes(status.stage)
     const blocker = !record.current || status.completion ? null : paused ? job.error : operationalBlocker ? status.nextAction : null
     const pending = !record.current ? null : blocker ??
-      ((automatic.has(status.stage) && !advisory || needsRepairDiagnosis(found.mission) || plan?.allowed) ? null : status.nextAction)
+      ((automatic.has(status.stage) && !advisory || needsReviewEvidence(found.mission) || needsRepairDiagnosis(found.mission) || plan?.allowed) ? null : status.nextAction)
     return {...status,jobId:jobId(found.mission),activeRole:record.current && runnable(store,found.mission,plan) && !paused ? status.stage : null,
       pendingNotification:pending, blocker, worker:job}
   }

@@ -12,6 +12,8 @@ import { advisoryEvidence } from './advisory.mjs'
 import { parseVerificationChecks } from './verification.mjs'
 
 export function manualDelivery(m, policy = m.ready.checkout ? readDeliverySettings(m.ready.checkout) : null) {
+  if (!policy && m.projectId !== undefined) return {kind:'manual',document:
+    'Manual delivery required. Confirm project delivery settings in Initiate, including CI verification policy and review policy, then resume this job.'}
   if (!policy || (policy.connection === 'cli' && policy.repository.toLowerCase() === m.repository &&
       policy.base === m.ready.base && confirmedConnection(m.ready.checkout,policy))) return null
   const candidate = m.candidates.at(-1)

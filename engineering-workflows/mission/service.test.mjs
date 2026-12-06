@@ -532,6 +532,20 @@ test('blocking advisory decisions pause scheduling and use the trusted writer wi
     plans:[{file:artifact,approved:artifact}],candidates:[{file:artifact,evidence:artifact,sha:head,round:0,reviews:[{file:artifact,verdict:'Pass'}]}],
     delivery:[{file:artifact,head,pr,ci:'Passed',advisory:'Pending',advisoryEvidence:fingerprint,advisoryDecision:false}]})
   store.save(2,digest('incomplete'),mission)
+  const {execFileSync}=await import('node:child_process')
+  const {saveDeliverySettings}=await import('../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs')
+  execFileSync('git',['init','-q',dir])
+  const missing=serviceCall(config,status,{})
+  assert.match(missing.blocker,/Initiate/)
+  assert.equal(missing.pendingNotification,missing.blocker)
+  assert.equal(missing.activeRole,null)
+  tick(config,()=>assert.fail('Missing policy must not dispatch delivery'))
+  saveDeliverySettings(dir,{remote:'origin',host:'github.com',repository:config.repository,
+    account:'owner',connection:'cli',base:'main',ci:{mode:'blocking',checks:['Verify']},review:'blocking'})
+  const configured=serviceCall(config,status,{})
+  assert.equal(configured.jobId,missing.jobId)
+  assert.equal(configured.revision,missing.revision)
+  assert.equal(configured.blocker,null)
   assert.equal(serviceCall(config,status,{}).activeRole,'delivery')
   mission.delivery[0].advisoryDecision=true
   store.save(3,digest('ready'),mission)

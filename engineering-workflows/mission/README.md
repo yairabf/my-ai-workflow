@@ -365,6 +365,12 @@ Docker; a kernel file lock serializes ticks. Each tick reads the saved mission
 revision before dispatch, preserves failures and bounds retries at a revision.
 Restarting the controller leaves an in-flight runner and its lock intact.
 
+Registered delivery requires saved project delivery settings. If status reports
+missing or unreadable settings, confirm the connection, CI verification policy
+and review policy through Initiate ([delivery setup](../.agents/skills/workflow-initiate/SKILL.md)).
+Keep existing valid settings and resume the same job; no new mission or candidate
+is required. Incidental successful CI jobs do not establish a verification policy.
+
 Configure the MCP client's stdio command to use the existing authenticated
 SSH host and run `docker exec -i CONTROL node /opt/ew/engineering-workflows/mission-mcp.mjs --service /etc/ew/project.json`.
 The SSH identity and trusted project registration establish scope. Submit the

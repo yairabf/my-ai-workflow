@@ -11,6 +11,7 @@ import { completion } from './lifecycle.mjs'
 import { mergeSummary, approveMerge } from './merge-decision.mjs'
 import { currentRegression } from './regression.mjs'
 import { repairPause } from './transitions.mjs'
+import { readDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { callTool, tools } from './tools.mjs'
 
 const pack = fileURLToPath(new URL('../../', import.meta.url))
@@ -135,8 +136,17 @@ function registeredPlanDecision(config, store, mission) {
   return planDecision(store, mission, true, (...args) => registeredGh(config, ...args))
 }
 
+function deliveryPrerequisite(mission) {
+  if (mission.stage !== 'delivery') return null
+  try {
+    const policy = mission.ready?.checkout && readDeliverySettings(mission.ready.checkout)
+    if (policy) return null
+  } catch { /* Initiate owns repair of unreadable settings. */ }
+  return 'Confirm project delivery settings in Initiate, including CI verification policy and review policy, then resume this job.'
+}
+
 function runnable(store, mission, decision) {
-  if (advisoryDecision(mission)) return false
+  if (deliveryPrerequisite(mission) || advisoryDecision(mission)) return false
   if (automatic.has(mission.stage)) return true
   if (mission.stage === 'approval') return decision?.allowed === true
   if (mission.stage === 'delivered' && !completion(store, mission))
@@ -179,13 +189,15 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
         status.nextAction = 'Revalidate live merge readiness for ' + summary.pr + ' at ' + summary.head + '.'
       }
     }
-    const advisory = record.current && advisoryDecision(found.mission,found.revision)
+    const prerequisite = record.current && deliveryPrerequisite(found.mission)
+    const advisory = record.current && !prerequisite && advisoryDecision(found.mission,found.revision)
     if (advisory) {
       status.pendingDecision = advisory
       status.nextAction = 'Resolve or refresh blocking advisory evidence for ' + advisory.pr + ' at ' + advisory.head + '.'
     }
     const resolutionBlocker = record.current && found.mission.stage === 'delivery' && found.mission.delivery.at(-1)?.resolutionBlocker
     if (resolutionBlocker) status.nextAction = resolutionBlocker
+    if (prerequisite) status.nextAction = prerequisite
     const blocked = record.current && repairPause(found.mission)
     if (blocked) status.pendingDecision = {kind:'continue_repair', revision:found.revision,
       ...blocked}
@@ -196,7 +208,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     }
     const job = checkpoint(config,found.mission).data
     const paused = !status.completion && job.revision === found.revision && job.failures >= 3
-    const operationalBlocker = resolutionBlocker || plan?.operational || advisory ||
+    const operationalBlocker = prerequisite || resolutionBlocker || plan?.operational || advisory ||
       ['investigation-waiting','planning-waiting','review-blocked','repair-paused','regression-blocked'].includes(status.stage)
     const blocker = !record.current || status.completion ? null : paused ? job.error : operationalBlocker ? status.nextAction : null
     const pending = !record.current ? null : blocker ??
@@ -212,6 +224,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
   const key = identity(config.repository,args.issue,config.projectId)
   if (tool.name === 'resolve_advisory') {
     if (!mission || mission.number !== key.number) throw invalid('Specify the active ticket.')
+    if (deliveryPrerequisite(mission)) throw invalid(deliveryPrerequisite(mission))
     resolveAdvisory(config,mission,store.revisions()[0],args,execute)
     return {revision:current(config).revision,jobId:jobId(mission)}
   }

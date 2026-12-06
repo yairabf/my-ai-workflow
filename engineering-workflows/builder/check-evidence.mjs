@@ -17,10 +17,22 @@ export function checkEvidence(head, checks, required, policy) {
 
 // gh pr checks uses exit 1 for failures and 8 for pending checks, even
 // when it has returned a complete JSON observation.
-export function requiredChecks(gh, repo, pr) {
+export function requiredChecks(gh, repo, pr, branch, base) {
   let output
   try { output = gh('pr', 'checks', pr, '--repo', repo, '--required', '--json', 'name,state,bucket') }
   catch (error) {
+    // gh reports a successful lookup with no required checks on stderr.
+    if (branch && error.status === 1 && !error.stdout?.trim() &&
+        error.stderr?.trim() === `no required checks reported on the '${branch}' branch`) {
+      // An unreported check may still be required by base branch protection.
+      const path = 'repos/' + repo
+      const ref = encodeURIComponent(base)
+      const target = JSON.parse(gh('api', path + '/branches/' + ref))
+      const rules = JSON.parse(gh('api', '--paginate', '--slurp', path + '/rules/branches/' + ref + '?per_page=100'))
+      if (target.name === base && target.protected === false &&
+          Array.isArray(rules) && rules.length && rules.every(page => Array.isArray(page) && !page.length)) return []
+      throw new Error('Cannot confirm an unprotected base with no active rules. Refresh host required checks.')
+    }
     if (![1, 8].includes(error.status) || !error.stdout?.trim()) throw new Error('Host required-check observation unavailable. Check repository access and CI configuration.')
     output = error.stdout
   }
@@ -49,6 +61,6 @@ export function verificationObservation(checks, required, names, policy) {
     throw new Error('Host required checks did not report SUCCESS. Confirm required CI configuration.')
   if (ci === 'Unavailable') throw new Error('CI rollup unavailable. Restore current check observations before proceeding.')
   const passed = ci === 'Passed' && verificationPassed(checks, names) &&
-    (policy || required.length > 0) && required.every(c => c.bucket === 'pass' && c.state === 'SUCCESS')
+    required.every(c => c.bucket === 'pass' && c.state === 'SUCCESS')
   return {ci:passed ? 'Passed' : 'Pending', failure:false}
 }

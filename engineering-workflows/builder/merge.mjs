@@ -97,7 +97,7 @@ export function mergeReviewedPR(store, saved, gh = host) {
     if (!manual && !decision.allowed) throw new Error(decision.reason + ' Waiting for confirmed human merge.')
     if (!manual && mission.failedRepairs >= 2) throw new Error('Automatic repair budget exhausted. Human merge decision required.')
     if (readAttempt()) throw new Error('Prior merge request is not confirmed. Inspect the live PR before proceeding manually.')
-    const required = policy?.ci.mode === 'non-blocking' ? null : requiredChecks(gh, mission.repository, delivery.pr)
+    const required = policy?.ci.mode === 'non-blocking' ? null : requiredChecks(gh, mission.repository, delivery.pr, candidate.branch, mission.ready.base)
     live = observe()
     requireIdentity(mission, delivery, candidate, live)
     if (!policy && !delivery.verificationChecks?.length) throw new Error('Project verification check names are missing. Record the expected verification jobs before advance merge.')

@@ -9,6 +9,7 @@ import { deliver, recordResult } from './mission-role.mjs'
 import { openStore } from '../mission/store.mjs'
 import { serviceCall, serviceTools } from '../mission/service.mjs'
 import { record } from '../mission/transitions.mjs'
+import { requiredChecks, verificationObservation } from './check-evidence.mjs'
 import { publishCandidate } from './delivery.mjs'
 import { saveDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { saveRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
@@ -65,6 +66,7 @@ test('publishes only the reviewed bundle, recovers the same PR and detects a mov
   const url = 'https://github.com/example/demo/pull/1'
   const details = {
     url,
+    baseRefName: 'main',
     headRefOid: sha,
     headRepositoryOwner: { login: 'example' },
     headRepository: { name: 'demo' },
@@ -86,8 +88,8 @@ else if(args[0]==='api' && args[1]==='--hostname'){
 else if(args[1]==='list') console.log(fs.existsSync(path)?'['+fs.readFileSync(path,'utf8')+']':'[]')
 else if(args[1]==='create'){details.body=fs.readFileSync(args[args.indexOf('--body-file')+1],'utf8');fs.writeFileSync(path,JSON.stringify(details),{flag:'wx'});console.log(details.url)}
 else if(args[1]==='edit'){const d=JSON.parse(fs.readFileSync(path));d.body=fs.readFileSync(args[args.indexOf('--body-file')+1],'utf8');fs.writeFileSync(path,JSON.stringify(d))}
-else if(args[1]==='checks') {const d=JSON.parse(fs.readFileSync(path)); const records=d.required||[{name:'verify',state:'SUCCESS',bucket:'pass'}]; console.log(JSON.stringify(records)); if(records.some(c=>c.bucket==='fail'))process.exit(1); if(records.some(c=>c.bucket==='pending'))process.exit(8)}
-else if(args[1]==='view'){const d=JSON.parse(fs.readFileSync(path)); if(d.followPush){d.headRefOid=require('node:child_process').execFileSync('git',['--git-dir='+${JSON.stringify(remote)},'rev-parse','refs/heads/workflow/issue-7'],{encoding:'utf8'}).trim();fs.writeFileSync(path,JSON.stringify(d))} console.log(args.includes('--jq')?d.headRefOid:JSON.stringify(d))}
+else if(args[1]==='checks') {const d=JSON.parse(fs.readFileSync(path)); if(d.requiredOnRefresh){if(d.requiredRead)d.required=d.requiredOnRefresh;d.requiredRead=true;fs.writeFileSync(path,JSON.stringify(d))} const records=d.required||[{name:'verify',state:'SUCCESS',bucket:'pass'}]; console.log(JSON.stringify(records)); if(records.some(c=>c.bucket==='fail'))process.exit(1); if(records.some(c=>c.bucket==='pending'))process.exit(8)}
+else if(args[1]==='view'){const d=JSON.parse(fs.readFileSync(path)); if(d.followPush){d.headRefOid=require('node:child_process').execFileSync('git',['--git-dir='+${JSON.stringify(remote)},'rev-parse','refs/heads/workflow/issue-7'],{encoding:'utf8'}).trim();fs.writeFileSync(path,JSON.stringify(d))} console.log(args.includes('--jq')?d.headRefOid:JSON.stringify(d.retargetOnView ? {...d,baseRefName:'release'} : d))}
 else if(args[0]==='api' && args[1]==='--paginate'){
   const d=JSON.parse(fs.readFileSync(path)); const isRuns=args.at(-1).includes('/runs?')
   const entries=isRuns?(d.workflowRuns||[]):(d.workflows||[])
@@ -228,6 +230,11 @@ else process.exit(1)
   const live = JSON.parse(readFileSync(pr,'utf8'))
   Object.assign(live,{headRefName:'workflow/issue-7',baseRefName:'main',isCrossRepository:false,isDraft:false})
   live.statusCheckRollup = [{name:'verify',conclusion:'FAILURE'}]
+  writeFileSync(pr,JSON.stringify(live))
+  writeFileSync(pr,JSON.stringify({...live,requiredOnRefresh:[{name:'new-required',state:'PENDING',bucket:'pending'}]}))
+  assert.throws(() => publishCandidate(m,store,bundle), /Verification evidence changed/)
+  writeFileSync(pr,JSON.stringify({...live,retargetOnView:true}))
+  assert.throws(() => publishCandidate(m,store,bundle), /Verification evidence changed/)
   writeFileSync(pr,JSON.stringify(live))
   const blocked = publishCandidate(m,store,bundle)
   assert.equal(blocked.kind,'delivery-repair')
@@ -994,4 +1001,61 @@ test('open threads cannot authorize merge even when snapshots repeat', () => {
   assert.equal(inspect().ready,false)
   thread.isOutdated = true
   assert.equal(inspect().ready,false)
+})
+
+test('required checks distinguish an empty branch result from a failed lookup', () => {
+  const branch = 'workflow/issue-15'
+  const observe = (status, stderr, stdout = '', protectedBase = false, rules = [[]]) => requiredChecks((...args) => {
+    if (args[0] === 'api') {
+      if (args.at(-1) === 'repos/example/project/branches/main') return JSON.stringify({name:'main', protected:protectedBase})
+      assert.equal(args.at(-1), 'repos/example/project/rules/branches/main?per_page=100')
+      return JSON.stringify(rules)
+    }
+    throw Object.assign(new Error('gh pr checks'), {status, stdout, stderr})
+  }, 'example/project', 'https://github.com/example/project/pull/16', branch, 'main')
+  const empty = "no required checks reported on the 'workflow/issue-15' branch"
+  assert.deepEqual(observe(1, empty + '\n'), [])
+  assert.throws(() => observe(1, empty, '', true), /unprotected base/)
+  assert.throws(() => observe(1, empty, '', false, [[{type:'required_status_checks'}]]), /unprotected base/)
+  assert.throws(() => observe(1, empty, '', false, []), /unprotected base/)
+  assert.throws(() => observe(1, 'HTTP 403'), /unavailable/)
+  assert.throws(() => observe(1, empty.replace('15', '14')), /unavailable/)
+  assert.throws(() => observe(8, empty), /unavailable/)
+  assert.throws(() => observe(1, empty, 'invalid'), /valid JSON/)
+})
+
+test('named legacy verification passes with an observed empty host requirement list', () => {
+  assert.deepEqual(verificationObservation([{name:'Verify',conclusion:'SUCCESS'}], [], ['Verify'], null),
+    {ci:'Passed', failure:false})
+})
+
+test('advisory comments span pages and changing or duplicated pages block delivery', () => {
+  const head='a'.repeat(40), repository='example/demo', pr='https://github.com/example/demo/pull/7'
+  const first=Array.from({length:100}, (_, index) => ({id:String(index),body:'comment'}))
+  let last={id:'100',body:'last comment'}, changedConnection, changedDuringScan=false, editAfterFirstPage=false
+  const gh=(...args) => {
+    if (args[1]!=='graphql') return workflowPages('workflows',[])
+    const next=args.includes('after=cursor')
+    const response=reviewEvidence(head,next ? [last] : first)
+    if (next && editAfterFirstPage) first[0]={...first[0],body:'edited'}
+    if (next) assert.ok(args.includes('withReviews=false'))
+    if (next && changedConnection) changedDuringScan=true
+    if (changedDuringScan && changedConnection && args.includes('withReviews=true'))
+      response.data.repository.pullRequest[changedConnection].nodes.push({id:'new'})
+    response.data.repository.pullRequest.comments.totalCount=101
+    response.data.repository.pullRequest.comments.pageInfo={hasNextPage:!next,endCursor:next ? null : 'cursor'}
+    return JSON.stringify(response)
+  }
+  assert.equal(advisoryEvidence(gh,repository,pr,head,[]).snapshot.comments.length,101)
+  for (const connection of ['reviews','reviewThreads']) {
+    changedDuringScan=false
+    changedConnection=connection
+    assert.throws(() => advisoryEvidence(gh,repository,pr,head,[]), /reviews or threads changed/)
+  }
+  changedConnection=undefined
+  editAfterFirstPage=true
+  assert.throws(() => advisoryEvidence(gh,repository,pr,head,[]), /comments changed/)
+  editAfterFirstPage=false
+  last=first[0]
+  assert.throws(() => advisoryEvidence(gh,repository,pr,head,[]), /changed during lookup/)
 })

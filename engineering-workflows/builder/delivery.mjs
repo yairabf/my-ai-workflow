@@ -229,7 +229,7 @@ export function publishCandidate(m, store, bundle, disposition) {
         (previous?.head !== head || previous.advisoryEvidence === observed.fingerprint)) {
       const observeCurrent = () => {
         const live = JSON.parse(gh('pr', 'view', pr.url, '--json', prFields))
-        if (live.headRefOid !== head || live.state !== 'OPEN')
+        if (live.headRefOid !== head || live.baseRefName !== m.ready.base || live.state !== 'OPEN')
           throw new Error('PR changed during thread resolution. Refresh delivery.')
         checks = live.statusCheckRollup
         return advisoryEvidence(gh, repo, pr.url, head, checks)
@@ -270,7 +270,7 @@ export function publishCandidate(m, store, bundle, disposition) {
     if (policy?.review === 'skip') advisory = 'Skipped'
     else if (policy?.review === 'advisory') advisory = 'Advisory'
     const required = head === c.sha && policy?.ci.mode !== 'non-blocking' && (policy || verificationChecks)
-      ? requiredChecks(gh, repo, pr.url) : null
+      ? requiredChecks(gh, repo, pr.url, branch, m.ready.base) : null
     const {ci, failure:requiredFailure} = head !== c.sha ? {ci:'Pending', failure:false} :
       verificationObservation(checks, required, verificationChecks, policy)
     const findings = observed ? findingDispositions(m, observed.findings, fingerprint) : undefined
@@ -283,8 +283,9 @@ export function publishCandidate(m, store, bundle, disposition) {
     }
     let verificationEvidence
     if (required !== null || outcome.state === 'ready') {
+      const currentRequired = required === null ? null : requiredChecks(gh, repo, pr.url, branch, m.ready.base)
       const live = JSON.parse(gh('pr', 'view', pr.url, '--json', prFields))
-      if (live.headRefOid !== head || checkEvidence(head, live.statusCheckRollup, required, policy) !== checkEvidence(head, checks, required, policy))
+      if (live.headRefOid !== head || live.baseRefName !== m.ready.base || live.state !== 'OPEN' || checkEvidence(head, live.statusCheckRollup, currentRequired, policy) !== checkEvidence(head, checks, required, policy))
         throw new Error('Verification evidence changed during delivery. Refresh delivery.')
       if (outcome.state === 'ready') verificationEvidence = checkEvidence(head, checks, required, policy)
     }

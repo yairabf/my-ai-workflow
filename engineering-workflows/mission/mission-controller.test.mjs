@@ -925,6 +925,7 @@ test('unresolved evidence goes back to the developer with original delivery find
       assert.ok(diagnosisInputs.includes(originalFinding))
       assert.ok(diagnosisInputs.includes(current().requestedBy.file))
       assert.match(diagnosisInputs, /Observed the failure on the reviewed commit/)
+      assert.match(diagnosisInputs, /Help must list the option value/)
     }
     if (round === 1) {
       const inputs = roleInputs(mission(), store)
@@ -1005,6 +1006,7 @@ test('builder dispatches evidence collection, fresh review and developer repair 
         result = '**Candidate:** ' + head + '\n\n## Evidence\nCLI returned ' + output
       } else if (role === 'review') {
         assert.match(prompt, /CLI returned original candidate/)
+        assert.match(prompt, /Blocked - missing CLI evidence/)
         assert.match(prompt, /## Builder observations/)
         assert.match(prompt, /"output":"original candidate"/)
         result = blocked.replace('Blocked - missing CLI evidence', 'Changes requested - missing CLI evidence fixture')
@@ -1064,8 +1066,16 @@ test('new manual-gate jobs investigate a failed repair without asking for anothe
       '## Evidence\nThe smoke command failed with missing fixture.', details].join('\n\n')
     f.reject('repair-diagnosis', report.replace(head, commits[4]), /current repair diagnosis/)
     f.record('repair-diagnosis', report, outcome === 'Repair' ? 'repair' : 'repair-paused')
-    if (outcome === 'Repair') assert.match(roleInputs(store.read(f.revision).mission, store), /Generate the fixture/)
-    else {
+    if (outcome === 'Repair') {
+      assert.match(roleInputs(store.read(f.revision).mission, store), /Generate the fixture/)
+      f.record('repair-blocked', blocked.replace('missing fixture', 'external sample unavailable'), 'repair-paused')
+      const latest = store.read(f.revision).mission.notes.at(-1)
+      f.record('continue', '**Retained commit:** ' + head + '\n**Blocker:** ' + latest.file +
+        '\n## Resolution\nUse the newly available sample.', 'repair')
+      const resumed = roleInputs(store.read(f.revision).mission, store)
+      assert.doesNotMatch(resumed, /Generate the fixture/)
+      assert.match(resumed, /Use the newly available sample/)
+    } else {
       const stopped = serviceCall(config, status, {})
       assert.equal(stopped.pendingDecision, null)
       assert.equal(stopped.activeRole, null)

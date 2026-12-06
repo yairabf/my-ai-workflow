@@ -157,6 +157,51 @@ export function validatedKind(p, git, document, url) {
   return kind
 }
 
+const observationsSection = '\n\n## Builder observations\n'
+const observationByteLimit = 8192
+const observationCountLimit = 16
+
+function excerpt(value, byteLimit) {
+  if (Buffer.byteLength(value) <= byteLimit) return value
+  let end = 0
+  let size = 0
+  for (const character of value) {
+    size += Buffer.byteLength(character)
+    if (size > byteLimit) break
+    end += character.length
+  }
+  return value.slice(0, end)
+}
+
+function attachObservations(document, execution) {
+  // Only the builder may introduce this section in a role handoff.
+  const reservedHeading = /^\s*(?:#{1,6}[ \t]+)?(?:[*_`]+)?Builder[ \t]+observations(?:[*_`]+)?[ \t]*#*[ \t]*$/im
+  if (reservedHeading.test(document)) throw new Error('Role handoff contains the reserved Builder observations heading.')
+
+  const environment = excerpt(execution.environment, 256)
+  const summary = {
+    sessionId: execution.sessionId, candidate: execution.head, environment,
+    environmentOmittedBytes: Buffer.byteLength(execution.environment) - Buffer.byteLength(environment),
+    cleanup: execution.cleanup, commands: [], omittedCommands: execution.commands.length,
+  }
+  let remaining = observationByteLimit - Buffer.byteLength(observationsSection + JSON.stringify(summary))
+  for (const observed of execution.commands.slice(0, observationCountLimit)) {
+    const command = excerpt(observed.command, 384)
+    const output = excerpt(observed.output, 1024)
+    const entry = {
+      command, exit: observed.exit, output, sourceHead: observed.sourceHead, finalHead: observed.finalHead,
+      commandOmittedBytes: Buffer.byteLength(observed.command) - Buffer.byteLength(command),
+      outputOmittedBytes: Buffer.byteLength(observed.output) - Buffer.byteLength(output),
+    }
+    const bytes = Buffer.byteLength(JSON.stringify(entry)) + (summary.commands.length ? 1 : 0)
+    if (bytes > remaining) break
+    summary.commands.push(entry)
+    summary.omittedCommands--
+    remaining -= bytes
+  }
+  return document + observationsSection + JSON.stringify(summary)
+}
+
 export async function drive({ docker, stage, writer, reader, staging, writerStaging, root, source, runRole = roleSession, registered = Boolean(process.env.EW_SERVICE_STATE) }) {
   const image = docker(['inspect', '--format', '{{.Image}}', reader])
   while (true) {
@@ -236,13 +281,8 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
           execution.cleaned = true
           execution.cleanup = {container: 'Removed', workspace: 'Removed and absence verified'}
         }
-        if (['worker-evidence', 'repair-diagnosis'].includes(p.kind)) {
-          const commands = execution.commands.map(({command, exit, output, sourceHead, finalHead}) =>
-            ({command, exit, output, sourceHead, finalHead}))
-          document += '\n\n## Builder observations\n' + JSON.stringify({
-            sessionId, candidate:p.candidate, environment:execution.environment, cleanup:execution.cleanup, commands,
-          })
-        }
+        if (['worker-evidence', 'repair-diagnosis'].includes(p.kind))
+          document = attachObservations(document, execution)
         stage(writer, 'capture', { revision: p.revision, document, sessionId, modelEvidence: handoff.modelEvidence, execution })
       }
       if (['candidate','repair'].includes(p.kind) && /^\*\*Partial commit:\*\* /m.test(document))

@@ -35,7 +35,7 @@ export function roleInputs(m, store) {
     inputs.push(m.brief, plan?.file, ...m.notes.map((n) => n.file))
   else {
     inputs.push(plan.approved)
-    if (['implementation', 'repair'].includes(m.stage)) {
+    if (['implementation', 'repair', 'repair-paused'].includes(m.stage)) {
       inputs.push(plan.file, m.brief, m.ready?.file)
       for (const note of m.notes.filter(n => ['clarification', 'investigation-answer'].includes(n.kind)))
         inputs.push(note.file)
@@ -47,9 +47,11 @@ export function roleInputs(m, store) {
     for (const note of m.notes.filter(n => ['worker-evidence', 'evidence'].includes(n.kind) &&
       n.candidateIndex === m.candidates.length - 1)) inputs.push(note.file)
   }
-  if (m.stage === 'repair')
+  if (m.stage === 'repair') {
+    const last = m.notes.at(-1)
+    if (last?.kind === 'repair-diagnosis' && last.outcome === 'Repair' && last.head === candidate.sha &&
+        last.round === m.round && last.repair === repairEvidence(candidate)) inputs.push(last.file)
     inputs.push(
-      m.notes.findLast(n => n.kind === 'repair-diagnosis' && n.head === candidate.sha)?.file,
       ...m.notes.filter(n => n.kind === 'worker-evidence' && n.candidateIndex === m.candidates.length - 1).map(n => n.file),
       candidate.file,
       repairEvidence(candidate),
@@ -57,8 +59,11 @@ export function roleInputs(m, store) {
       m.notes.findLast(note => note.kind === 'repair-blocked' && note.candidate === candidate.sha && note.repair === repairEvidence(candidate))?.file,
       m.notes.findLast((note) => note.kind === 'continue' && note.candidate === candidate.sha && note.repair === repairEvidence(candidate))?.file,
     )
+  }
   if (['review', 'review-blocked'].includes(m.stage)) {
-    if (m.stage === 'review-blocked') inputs.push(m.ready.file, candidate.reviews.at(-1).file, candidate.file)
+    const previous = candidate.reviews.at(-1)
+    if (previous?.verdict === 'Blocked') inputs.push(previous.file)
+    if (m.stage === 'review-blocked') inputs.push(m.ready.file, candidate.file)
     inputs.push(m.brief, plan.file, candidate.evidence, candidate.requestedBy?.file, m.delivery.at(-1)?.file)
     for (const n of m.notes.filter((n) => ['worker-evidence', 'evidence'].includes(n.kind) && n.candidateIndex === m.candidates.length - 1))
       inputs.push(n.file)

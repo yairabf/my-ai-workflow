@@ -612,3 +612,56 @@ for (const classification of ['clean', 'actionable', 'blocked']) {
     assert.equal(result, classification === 'blocked' ? 'review-blocked' : 'Human-readable publication status')
   })
 }
+
+test('evidence and diagnosis packets contain only a bounded summary of builder observations', async () => {
+  const head = 'c'.repeat(40)
+  async function run(kind, document, observations) {
+    const packet = {kind, stage: kind === 'worker-evidence' ? 'review-blocked' : 'repair-paused',
+      workspace:'/root/role-workspaces/checkout', candidate:head, revision:9, scratch:true, prompt:'Investigate.'}
+    let captured
+    await drive({root:'/root',source:'/host',writer:'writer',reader:'reader',
+      docker(args) {
+        if (args.includes('rev-parse')) return head
+        if (args.includes('status')) return ''
+        return 'fixture'
+      },
+      stage(_writer, action, data) {
+        if (action === 'packet') return JSON.stringify(captured ? {} : packet)
+        if (action === 'capture') captured = data
+        return ''
+      },
+      runRole(_reader, _staging, _prompt, _box, sessionId, _role, _requested, observe) {
+        for (const observation of observations) observe({sessionId, sourceHead:head, finalHead:head, ...observation})
+        return {sessionId, result:document}
+      },
+    })
+    return captured
+  }
+  const report = '## Evidence\nChecked the retained candidate.'
+  const heading = '\n\n## Builder observations\n'
+  const short = {command:'node --version', exit:0, output:'v24.0.0'}
+  const noisy = {command:'🌎'.repeat(3000), exit:1, output:'\u0000🌎'.repeat(9000)}
+  for (const kind of ['worker-evidence','repair-diagnosis']) {
+    await assert.rejects(run(kind, report + heading + '{"commands":[{"exit":0}]}', [short]), /reserved Builder observations/)
+    const observations = [short, ...Array(60).fill(noisy)]
+    const captured = await run(kind, report, observations)
+    const [roleText, json] = captured.document.split(heading)
+    assert.equal(roleText, report)
+    assert.ok(Buffer.byteLength(heading + json) <= 8192)
+    const summary = JSON.parse(json)
+    assert.equal(summary.sessionId, captured.sessionId)
+    assert.equal(summary.commands[0].output, short.output)
+    assert.equal(summary.commands[0].outputOmittedBytes, 0)
+    assert.ok(summary.commands.length < 16, 'escaped output exhausts the byte limit before the count limit')
+    assert.equal(summary.commands.length + summary.omittedCommands, observations.length)
+    const truncated = summary.commands[1]
+    assert.equal(Buffer.byteLength(truncated.output) + truncated.outputOmittedBytes, Buffer.byteLength(noisy.output))
+    assert.equal(Buffer.byteLength(truncated.command) + truncated.commandOmittedBytes, Buffer.byteLength(noisy.command))
+    assert.equal(captured.execution.commands.length, observations.length)
+    assert.equal(captured.execution.commands.at(-1).output, noisy.output)
+  }
+  const many = await run('worker-evidence', report, Array(30).fill(short))
+  const summary = JSON.parse(many.document.split(heading)[1])
+  assert.equal(summary.commands.length, 16)
+  assert.equal(summary.omittedCommands, 14)
+})

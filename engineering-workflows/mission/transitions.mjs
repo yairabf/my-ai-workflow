@@ -387,8 +387,9 @@ export function record(mission, kind, text, store) {
       requireInput(['Repair', 'Blocked'].includes(outcome), 'Expected repair diagnosis outcome Repair or Blocked.')
       const details = populatedSection(text, outcome === 'Repair' ? 'Next correction' : 'Blocker details')
       note(mission, kind, text, store, 'repair-paused', outcome === 'Repair' ? 'repair' : 'repair-paused')
-      Object.assign(mission.notes.at(-1), {head:pause.head, blockerFile:pause.blockerFile, outcome, details})
       if (outcome === 'Repair') mission.round++
+      Object.assign(mission.notes.at(-1), {head:pause.head, blockerFile:pause.blockerFile,
+        repair:repairEvidence(mission.candidates.at(-1)), round:mission.round, outcome, details})
       return
     }
     case 'worker-evidence':

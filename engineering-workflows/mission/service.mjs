@@ -4,13 +4,12 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, renameSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { changeMission, findMission, identity } from './controller.mjs'
+import { changeMission, findMission, identity, planDecision } from './controller.mjs'
 import { InputError, openStore } from './store.mjs'
 import { startMission, registeredTracker, startRecords } from './start-issue.mjs'
 import { completion } from './lifecycle.mjs'
 import { mergeSummary, approveMerge } from './merge-decision.mjs'
 import { currentRegression } from './regression.mjs'
-import { effectiveApproval } from './approval-settings.mjs'
 import { repairPause } from './transitions.mjs'
 import { callTool, tools } from './tools.mjs'
 
@@ -128,10 +127,10 @@ function conversations(store, mission) {
   return [...ids].sort()
 }
 
-function runnable(store, mission) {
+function runnable(store, mission, decision) {
   if (advisoryDecision(mission)) return false
   if (automatic.has(mission.stage)) return true
-  if (mission.stage === 'approval') return effectiveApproval(store, mission, 'plan').allowed
+  if (mission.stage === 'approval') return (decision ?? planDecision(store, mission, true)).allowed
   if (mission.stage === 'delivered' && !completion(store, mission))
     return true
   return false
@@ -154,9 +153,11 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const currentDelivery = Boolean(candidate && delivery?.head === candidate.sha && !delivery.changed)
     status.regression = regression ?? null
     status.conversationIds = conversations(store,found.mission)
-    status.pendingDecision = record.current && status.stage === 'approval' ? {
-      kind:'plan', revision:found.revision, plan:status.planFile, markdown:status.pendingPlan,
+    const plan = record.current && status.stage === 'approval' ? planDecision(store,found.mission,true) : null
+    status.pendingDecision = plan && !plan.allowed ? {
+      kind:'plan', revision:found.revision, plan:status.planFile, markdown:status.pendingPlan, reason:plan.reason,
     } : null
+    if (plan && !plan.allowed) status.nextAction = plan.reason + ' ' + status.nextAction
     status.ci = currentDelivery ? delivery.ci : null
     status.verification = {
       head: candidate?.sha ?? null, review: review?.verdict ?? null,
@@ -185,8 +186,8 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     }
     const job = checkpoint(config,found.mission).data
     const paused = !status.completion && job.revision === found.revision && job.failures >= 3
-    const pending = !record.current ? null : paused ? job.error : automatic.has(status.stage) && !advisory ? null : status.nextAction
-    return {...status,jobId:jobId(found.mission),activeRole:record.current && runnable(store,found.mission) && !paused ? status.stage : null,
+    const pending = !record.current ? null : paused ? job.error : (automatic.has(status.stage) && !advisory || plan?.allowed) ? null : status.nextAction
+    return {...status,jobId:jobId(found.mission),activeRole:record.current && runnable(store,found.mission,plan) && !paused ? status.stage : null,
       pendingNotification:pending, blocker:paused ? job.error : !record.current || status.completion ? null :
         advisory || ['investigation-waiting','planning-waiting','review-blocked','repair-paused','regression-blocked'].includes(status.stage) ? status.nextAction : null, worker:job}
   }

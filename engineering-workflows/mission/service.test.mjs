@@ -206,15 +206,21 @@ esac
   assert.throws(()=>tracker.find('marker'),/identity changed/)
 })
 
-test('reconnected controller waits for exact manual plan approval before implementation', async t => {
+for (const automatic of [false,true]) test(`exact human plan approval with configured authority ${automatic}`, async t => {
+  const {saveApprovalSettings}=await import('./approval-settings.mjs')
   const {openStore,digest}=await import('./store.mjs')
   const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
   const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
   const [submit,status,approve]=serviceTools
   const request={repository:config.repository,issue:7,markdown:'Document installation.',requestId:'initial',conversationId:'chat-1'}
+  const store=openStore(config.state,process.cwd(),true)
+  saveApprovalSettings(store,config.repository,{plan:automatic,merge:false},config.projectId)
+  const oldPath=process.env.PATH
+  writeFileSync(join(dir,'gh'), `#!/bin/sh\nprintf '%s\\n' '{"id":101,"full_name":"example/project"}'\n`, {mode:0o700})
+  process.env.PATH=dir+':'+oldPath
+  t.after(()=>{process.env.PATH=oldPath})
   const first=serviceCall(config,submit,request)
-  const store=openStore(config.state,process.cwd(),false)
   const {mission}=store.read(first.revision)
   const artifact=store.saveArtifact('fixture','Preparation evidence')
   const plan=store.saveArtifact('plan','# Implementation plan\n\n**Decision:** Pending\n')
@@ -224,7 +230,10 @@ test('reconnected controller waits for exact manual plan approval before impleme
   const observed=serviceCall({...config},status,{})
   assert.equal(observed.jobId,first.jobId)
   assert.deepEqual(observed.conversationIds,['chat-1'])
-  assert.deepEqual(observed.pendingDecision,{kind:'plan',revision:2,plan,markdown:observed.pendingPlan})
+  assert.equal(observed.activeRole,null)
+  assert.deepEqual(observed.pendingDecision,{kind:'plan',revision:2,plan,markdown:observed.pendingPlan,reason:observed.pendingDecision.reason})
+  assert.match(observed.pendingDecision.reason,automatic ? /plan scope/ : /no grant/)
+  assert.match(observed.pendingNotification,automatic ? /plan scope/ : /no grant/)
   tick({...config},()=>assert.fail('worker ran before approval'))
   const decision={repository:config.repository,issue:7,plan,expectedRevision:2}
   assert.throws(()=>serviceCall(config,approve,{...decision,expectedRevision:1}),/State advanced/)

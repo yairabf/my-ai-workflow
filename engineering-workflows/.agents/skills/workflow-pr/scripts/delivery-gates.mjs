@@ -12,6 +12,11 @@ export function requiredCheckEvidence(checks, names) {
   })
 }
 
+export function requiredCheckFailed(checks, names) {
+  return Array.isArray(checks) && Array.isArray(names) && checks.some(check =>
+    !reviewCheck(check) && names.includes(checkName(check)) && checkResult(check) === 'FAILURE')
+}
+
 export function evaluateCI(checks, names) {
   if (!Array.isArray(checks)) return 'Unavailable'
   const jobs = checks.filter(check => !reviewCheck(check))

@@ -1,5 +1,5 @@
 import { readDeliverySettings, confirmedConnection } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
-import { evaluateCI, ready, requiredCheckEvidence } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
+import { evaluateCI, ready, requiredCheckEvidence, requiredCheckFailed } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -234,7 +234,7 @@ export function publishCandidate(m, store, bundle, disposition) {
     const classificationNeeded = head === c.sha && findings?.some(f => f.kind === 'OpenCodeReview summary' && f.verifiedHead !== c.sha)
     if (disposition && classificationNeeded) throw new Error('Independent summary classification required before disposition.')
     const repairNeeded = head === c.sha && !disposition && (
-      (policy?.ci.mode !== 'non-blocking' && ci === 'Failed') ||
+      (policy?.ci.mode !== 'non-blocking' && requiredCheckFailed(checks, verificationChecks)) ||
       (advisory !== 'Resolved' && findings?.some(finding => finding.kind !== 'OpenCodeReview summary' && finding.verifiedHead !== c.sha)))
     const document = [
       'https://github.com/' + repo + '/issues/' + m.number,

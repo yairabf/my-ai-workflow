@@ -231,6 +231,21 @@ else process.exit(1)
   const gateArgs = [gate,'example/demo','1','main','workflow/issue-7',repaired,'pending','verify']
   const runGate = () => execFileSync(process.execPath,gateArgs,{cwd:dir,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
   assert.throws(runGate,error=>error.status===1 && error.stdout.trim()==='Diagnose and repair')
+  for (const [checks,ci] of [
+    [[{name:'verify',conclusion:'SUCCESS'},{name:'other',conclusion:'FAILURE'}],'Failed'],
+    [[{name:'verify',conclusion:'CANCELLED'}],'Failed'],
+    [[{name:'other',conclusion:'FAILURE'}],'Failed'],
+    [null,'Unavailable'],
+  ]) {
+    live.statusCheckRollup=checks
+    writeFileSync(pr,JSON.stringify(live))
+    const observation=publishCandidate(m,store,bundle)
+    assert.match(observation.document,new RegExp('CI:\\*\\* '+ci))
+    assert.match(observation.document,/Delivery readiness:\*\* Pending/)
+    assert.equal(observation.kind,'delivery')
+  }
+  live.statusCheckRollup=[{name:'verify',conclusion:'FAILURE'}]
+  writeFileSync(pr,JSON.stringify(live))
   saveDeliverySettings(dir,{...settings,ci:{mode:'non-blocking',checks:null}})
   const nonBlocking = publishCandidate(m,store,bundle)
   assert.equal(nonBlocking.kind,'delivery')

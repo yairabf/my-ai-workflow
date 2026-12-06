@@ -36,9 +36,10 @@ export function findingDispositions(m, findings, fingerprint) {
     const prior = previous?.findings?.find(item => item.evidence === evidence)
     const summary = f.kind === 'OpenCodeReview summary'
     const classified = !summary || review?.classification === fingerprint && Boolean(fingerprint)
-    const corroborated = classified && prior && review?.verdict === 'Pass' &&
-      (((previous.head !== candidate.sha || summary) && review.observation === previous.file && review.findings?.includes(evidence)) ||
-        (previous.head === candidate.sha && prior.verifiedReview === review.file && prior.verifiedHead === candidate.sha))
+    const fresh = prior && review?.observation === previous.file && review?.findings?.includes(evidence)
+    const carried = prior && previous.head === candidate.sha &&
+      prior.verifiedReview === review?.file && prior.verifiedHead === candidate.sha
+    const corroborated = classified && review?.verdict === 'Pass' && (fresh || carried)
     return {evidence, ...(summary ? {kind:f.kind} : {}), addressed: prior?.addressed ?? (corroborated ? candidate.sha : null),
       verifiedHead: corroborated ? candidate.sha : null, verifiedReview: corroborated ? review.file : null}
   })

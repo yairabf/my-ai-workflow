@@ -786,6 +786,26 @@ test('delivery finding origin survives an intervening independent review repair'
   assert.equal(fixed[0].addressed,c)
   f.record('delivery',deliver(c,'Passed','Pending')+'\n**Finding dispositions:** '+JSON.stringify(fixed),'delivery')
   assert.deepEqual(findingDispositions(saved(),[finding]),fixed)
+  const summary = {kind:'OpenCodeReview summary',body:'No findings'}
+  const fingerprint = 'f'.repeat(64)
+  const findings = [finding,summary]
+  const observe = () => deliver(c,'Passed','Pending')+'\n**Advisory evidence:** '+fingerprint+'\n**Finding dispositions:** '+JSON.stringify(findingDispositions(saved(),findings,fingerprint))
+  f.record('delivery-review',observe(),'review')
+  const hashes = saved().delivery.at(-1).findings.map(f=>f.evidence)
+  f.record('review',review(approved,c,'Pass - confirmed correction and clean summary','## Repair review\n\n'+candidate.file+' '+request)+'\n**Corroborated findings:** '+JSON.stringify(hashes),'delivery')
+  const current = saved()
+  const latest = current.candidates.at(-1).reviews.at(-1)
+  const verified = findingDispositions(current,findings,fingerprint)
+  assert.deepEqual(verified.map(f=>f.verifiedHead),[c,c])
+  assert.deepEqual(verified.map(f=>f.verifiedReview),[latest.file,latest.file])
+  assert.equal(findingDispositions(current,findings,'e'.repeat(64))[1].verifiedHead,null)
+  const missing = structuredClone(current)
+  missing.candidates.at(-1).reviews.at(-1).findings = [hashes[1]]
+  assert.equal(findingDispositions(missing,findings,fingerprint)[0].verifiedHead,null)
+  missing.candidates.at(-1).reviews.at(-1).observation = 'stale'
+  assert.equal(findingDispositions(missing,findings,fingerprint)[1].verifiedHead,null)
+  f.record('delivery',observe(),'delivery')
+  assert.deepEqual(findingDispositions(saved(),findings,fingerprint),verified)
   assert.equal(findingDispositions(saved(),[{...finding,body:'changed'}])[0].addressed,null)
 })
 

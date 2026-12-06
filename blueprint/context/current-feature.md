@@ -2,7 +2,7 @@
 
 **Type:** Fix
 
-**Status:** implemented
+**Status:** verified
 
 **Branch:** fix/human-readable-pr-descriptions
 

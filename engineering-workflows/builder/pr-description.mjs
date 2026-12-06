@@ -15,7 +15,7 @@ function firstParagraph(value) {
 export function prDescription(mission, handoff, subject, files) {
   const issue = 'https://github.com/' + mission.repository + '/issues/' + mission.number
   const title = firstParagraph(section(handoff, 'pr title') || subject).slice(0, 100)
-  const summary = firstParagraph(section(handoff, 'pr summary') || section(handoff, 'tasks') || subject)
+  const summary = firstParagraph(section(handoff, 'pr summary') || subject)
   const coverage = section(handoff, 'pr coverage').split('\n')
     .filter(line => /^- \[[ xX]\] .+/.test(line)).slice(0, 4)
   const diagram = section(handoff, 'pr diagram')
@@ -31,7 +31,7 @@ export function prDescription(mission, handoff, subject, files) {
 }
 
 export function revisionComment(handoff, sha) {
-  const change = firstParagraph(section(handoff, 'pr revision') || section(handoff, 'repair details') ||
+  const change = firstParagraph(section(handoff, 'pr revision') ||
     section(handoff, 'pr summary') || 'Published the independently reviewed repair.')
   return 'Revision `' + sha.slice(0, 7) + '`\n\n' + change + '\n\n<!-- workflow-revision:' + sha + ' -->'
 }

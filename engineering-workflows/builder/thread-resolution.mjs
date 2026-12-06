@@ -1,5 +1,10 @@
-import { existsSync, writeFileSync, unlinkSync } from 'node:fs'
+import { existsSync, writeFileSync, unlinkSync, readdirSync } from 'node:fs'
 import { digest } from '../mission/store.mjs'
+
+export function requireNoUncertainResolution(store) {
+  if (store.root && readdirSync(store.root).some(name => /^thread-resolution-[a-f0-9]{64}\.json$/.test(name)))
+    throw new Error('Previous thread resolution is uncertain. Reconcile the current PR and obtain fresh independent corroboration before proceeding.')
+}
 
 export function resolveVerifiedThreads(gh, observe, initial, dispositions, head, journal) {
   if (journal && existsSync(journal)) throw new Error('Previous thread resolution is uncertain. Independently corroborate the current PR before retrying delivery.')

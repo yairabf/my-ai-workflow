@@ -1,4 +1,4 @@
-import { resolveVerifiedThreads } from './thread-resolution.mjs'
+import { resolveVerifiedThreads, requireNoUncertainResolution } from './thread-resolution.mjs'
 import { readDeliverySettings, confirmedConnection } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { evaluateCI, ready, requiredCheckEvidence, requiredCheckFailed } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 import { execFileSync } from 'node:child_process'
@@ -63,6 +63,7 @@ function deliveryOutcome({policy, ci, advisory, observed, findings, head, candid
 }
 
 export function publishCandidate(m, store, bundle, disposition) {
+  requireNoUncertainResolution(store)
   if (disposition) matchesTicket(m, disposition)
   const c = m.candidates.at(-1)
   const review = c.reviews.at(-1)

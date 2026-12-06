@@ -1,3 +1,4 @@
+import { requireNoUncertainResolution } from './thread-resolution.mjs'
 import { manualMergeAllowed } from '../mission/merge-decision.mjs'
 import { currentRegression } from '../mission/regression.mjs'
 import { readDeliverySettings, confirmedConnection } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
@@ -62,6 +63,7 @@ export function hasMergeAttempt(store, mission) {
 // This runs in the trusted writer. Roles never receive host credentials or a
 // merge tool, and the host enforces the exact head and normal protections.
 export function mergeReviewedPR(store, saved, gh = host) {
+  requireNoUncertainResolution(store)
   const {mission, revision} = saved
   const delivery = mission.delivery.at(-1)
   const candidate = mission.candidates.at(-1)

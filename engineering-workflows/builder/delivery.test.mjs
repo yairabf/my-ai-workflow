@@ -380,6 +380,22 @@ else process.exit(1)
       'Observation: '+result.file,
     ].join('\n\n')})
   }
+  const denied = JSON.parse(readFileSync(pr,'utf8'))
+  denied.threads[0].viewerCanResolve = false
+  writeFileSync(pr,JSON.stringify(denied))
+  const deniedClassification = dispatch()
+  assert.equal(deniedClassification.stage,'review')
+  classify(deniedClassification)
+  const permissionWait = dispatch()
+  assert.equal(permissionWait.stage,'delivery')
+  assert.equal(permissionWait.delivery.at(-1).outcome,'wait')
+  assert.match(permissionWait.delivery.at(-1).resolutionBlocker,/Restore permission/)
+  assert.equal(JSON.parse(readFileSync(pr,'utf8')).threads[0].isResolved,false)
+  denied.threads[0].viewerCanResolve = true
+  writeFileSync(pr,JSON.stringify(denied))
+  const restored = dispatch()
+  assert.equal(restored.stage,'review')
+  classify(restored)
   // Fail the writer after the remote closure observation, before controller recording.
   const priorRevision = lifecycle.revisions()[0]
   const interruptDelivery = (revision, journals) => {
@@ -388,7 +404,7 @@ else process.exit(1)
     import { publishCandidate } from ${JSON.stringify(new URL('./delivery.mjs',import.meta.url).href)}
     deliver(${JSON.stringify(dir)},${JSON.stringify(key)},{revision:${revision}},(mission,state)=> {
       const result = publishCandidate(mission,state,${JSON.stringify(bundle)})
-      if (result.resolutionJournals.length !== ${journals}) process.exit(2)
+      if (result.resolutionJournals.length !== ${journals}) { console.error(result); process.exit(2) }
       process.kill(process.pid,'SIGKILL')
     })`
   assert.throws(() => execFileSync(process.execPath,['--input-type=module','-e',interrupted]), error => error.signal === 'SIGKILL')
@@ -516,8 +532,8 @@ else process.exit(1)
   hostCI.required = [{name:'host-required',state:'PENDING',bucket:'pending'}]
   writeFileSync(pr,JSON.stringify(hostCI))
   assert.equal(dispatch().stage,'delivery')
-  hostCI.statusCheckRollup[1] = {name:'host-required',conclusion:'FAILURE'}
-  hostCI.required[0] = {name:'host-required',state:'FAILURE',bucket:'fail'}
+  hostCI.statusCheckRollup[1] = {name:'host-required',conclusion:'TIMED_OUT'}
+  hostCI.required[0] = {name:'host-required',state:'TIMED_OUT',bucket:'fail'}
   writeFileSync(pr,JSON.stringify(hostCI))
   saveDeliverySettings(dir,{...settings,review:'skip',ci:{mode:'non-blocking',checks:null}})
   assert.equal(dispatch().stage,'regression')
@@ -529,7 +545,7 @@ else process.exit(1)
   assert.equal(repairState.stage,'repair')
   assert.equal(repairState.delivery.at(-1).outcome,'repair')
   assert.equal(repairState.delivery.at(-1).pr,url)
-  assert.match(readFileSync(lifecycle.artifact(repairState.delivery.at(-1).file),'utf8'), /Host required: host-required: FAILURE/)
+  assert.match(readFileSync(lifecycle.artifact(repairState.delivery.at(-1).file),'utf8'), /Host required: host-required: TIMED_OUT/)
   saveDeliverySettings(dir,{...settings,review:'blocking'})
   // Restore the external fixture for the focused publication assertions below.
   writeFileSync(pr,JSON.stringify(live))

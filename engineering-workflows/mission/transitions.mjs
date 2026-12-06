@@ -120,7 +120,7 @@ export function repairPause(mission) {
   if (mission.stage !== 'repair-paused') return null
   const candidate = mission.candidates.at(-1)
   const note = mission.notes.at(-1)
-  const deliberate = note?.kind === 'repair-blocked'
+  const deliberate = note?.kind === 'repair-blocked' && note.head === candidate.sha && note.repair === repairEvidence(candidate) && note.round === mission.round
   return {
     cause: deliberate ? 'developer-blocker' : 'repair-budget-exhausted',
     head: candidate.sha,
@@ -272,7 +272,7 @@ function delivery(mission, text, store, kind = 'delivery') {
     (outcome === 'changed') === changed && decision === (outcome === 'decision') && (!recovery || outcome === 'classify'), 'Delivery outcome does not match dispatch or observation.')
   if (explicit) requireInput(field(text, 'Delivery readiness') === (outcome === 'ready' ? 'Pass' : 'Pending') &&
     (outcome !== 'ready' || deliveryReady(policy,ci,advisory)), 'Delivery outcome does not match readiness evidence.')
-  mission.delivery.push({ file, pr, head, ci, outcome, ciPolicy: policy?.ci.mode, verificationChecks, verificationEvidence, advisory, advisoryEvidence, changed, findings, resolutionRecovery: recovery })
+  mission.delivery.push({ file, pr, head, ci, outcome, ciPolicy: policy?.ci.mode, verificationChecks, verificationEvidence, advisory, advisoryEvidence, changed, findings, resolutionRecovery: recovery, resolutionBlocker: /^\*\*Thread resolution blocker:\*\* /m.test(text) ? field(text, 'Thread resolution blocker') : undefined })
   if (changed) mission.stage = 'delivery-head-changed'
   else if (mission.stage !== 'regression-blocked') mission.stage = outcome === 'ready' ? (currentRegression(mission) ? 'delivered' : 'regression') : 'delivery'
 }
@@ -360,7 +360,7 @@ export function record(mission, kind, text, store) {
         field(text, 'Worktree') === retained.worktree, 'Blocked repair must retain the current candidate identity.')
       const diagnosis = field(text, 'Repair blocker')
       note(mission, kind, text, store, 'repair', 'repair-paused')
-      mission.notes.at(-1).diagnosis = diagnosis
+      Object.assign(mission.notes.at(-1), {diagnosis, head:retained.sha, repair:repairEvidence(retained), round:mission.round})
       return
     }
     case 'review': return review(mission, text, store)

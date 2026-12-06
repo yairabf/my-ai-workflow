@@ -43,18 +43,20 @@ export function resolveVerifiedThreads(gh, observe, initial, dispositions, head,
 // complete current observation, including comments on an already closed thread.
 export function reconcileResolution(paths, observed, head, previous, review) {
   const journals = paths.map(path => JSON.parse(readFileSync(path, 'utf8')))
+  const findings = [...observed.findings]
   for (const journal of journals) {
+    if (!/^[a-f0-9]{40}$/.test(journal.head) || !/^[a-f0-9]{64}$/.test(journal.fingerprint))
+      throw new Error('Invalid thread resolution intent. Restore the original mutation receipt.')
     const thread = observed.threads.find(t => t.id === journal.thread)
     if (!thread || !thread.comments.nodes.length)
       throw new Error('Uncertain thread resolution: current head or thread cannot be reconciled.')
     for (const comment of thread.comments.nodes) {
       const finding = {kind:'Unresolved PR review comment',thread:thread.id,id:comment.id,url:comment.url,body:comment.body,updatedAt:comment.updatedAt}
-      if (!observed.findings.some(f => JSON.stringify(f) === JSON.stringify(finding))) observed.findings.push(finding)
+      if (!findings.some(f => JSON.stringify(f) === JSON.stringify(finding))) findings.push(finding)
     }
   }
   const verified = journals.every(journal => journal.review !== review.file) && previous?.resolutionRecovery && previous.head === head &&
     previous.advisoryEvidence === observed.fingerprint && review.verdict === 'Pass' &&
-    review.observation === previous.file && observed.findings.every(f => review.findings?.includes(digest(JSON.stringify(f))))
-  if (verified) observed.findings = observed.findings.filter(f => !f.thread || observed.threads.some(t => t.id === f.thread && !t.isResolved))
-  return !verified
+    review.observation === previous.file && findings.every(f => review.findings?.includes(digest(JSON.stringify(f))))
+  return {required:!verified, findings:verified ? observed.findings : findings}
 }

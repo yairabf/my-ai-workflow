@@ -184,6 +184,8 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
       status.pendingDecision = advisory
       status.nextAction = 'Resolve or refresh blocking advisory evidence for ' + advisory.pr + ' at ' + advisory.head + '.'
     }
+    const resolutionBlocker = record.current && found.mission.stage === 'delivery' && found.mission.delivery.at(-1)?.resolutionBlocker
+    if (resolutionBlocker) status.nextAction = resolutionBlocker
     const blocked = record.current && repairPause(found.mission)
     if (blocked) status.pendingDecision = {kind:'continue_repair', revision:found.revision,
       ...blocked}
@@ -194,10 +196,10 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     }
     const job = checkpoint(config,found.mission).data
     const paused = !status.completion && job.revision === found.revision && job.failures >= 3
-    const pending = !record.current ? null : paused ? job.error : (automatic.has(status.stage) && !advisory || plan?.allowed) ? null : status.nextAction
+    const pending = !record.current ? null : paused ? job.error : resolutionBlocker || (automatic.has(status.stage) && !advisory || plan?.allowed) ? null : status.nextAction
     return {...status,jobId:jobId(found.mission),activeRole:record.current && runnable(store,found.mission,plan) && !paused ? status.stage : null,
       pendingNotification:pending, blocker:paused ? job.error : !record.current || status.completion ? null :
-        plan?.operational || advisory || ['investigation-waiting','planning-waiting','review-blocked','repair-paused','regression-blocked'].includes(status.stage) ? status.nextAction : null, worker:job}
+        resolutionBlocker || plan?.operational || advisory || ['investigation-waiting','planning-waiting','review-blocked','repair-paused','regression-blocked'].includes(status.stage) ? status.nextAction : null, worker:job}
   }
   const previous = args.expectedRevision === undefined ? 0 : args.expectedRevision
   if (tool.name === 'submit_mission') {

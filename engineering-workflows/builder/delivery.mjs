@@ -58,7 +58,7 @@ function deliveryOutcome({policy, ci, advisory, observed, findings, head, candid
   }
   if ((policy?.ci.mode !== 'non-blocking' && requiredFailure) ||
       (blocking && advisory !== 'Resolved' && unverified.length)) return {state:'repair'}
-  if (policy?.review === 'blocking' && observed?.openThreads) return {state:'decision'}
+  if (policy?.review === 'blocking' && observed?.openThreads) return {state:'wait', resolutionBlocked:true}
   const resolved = !disposition && policy?.review === 'blocking' && observed?.ready &&
     observed.completedReview && findings?.length > 0 && !unverified.length
   return {state:ready(policy, ci, resolved ? 'Resolved' : advisory) ? 'ready' : 'wait', resolved}
@@ -219,9 +219,12 @@ export function publishCandidate(m, store, bundle, disposition) {
     let recovery = false
     if (journals.length && head === c.sha) {
       if (!observed || policy?.review !== 'blocking') requireNoUncertainResolution(store)
-      recovery = reconcileResolution(journals, observed, head, previous, review)
+      const reconciled = reconcileResolution(journals, observed, head, previous, review)
+      recovery = reconciled.required
+      observed = {...observed, findings:reconciled.findings}
     }
-    if (!recovery && !disposition && policy?.review === 'blocking' && observed) {
+    if (!recovery && !disposition && policy?.review === 'blocking' && observed &&
+        (previous?.head !== head || previous.advisoryEvidence === observed.fingerprint)) {
       const observeCurrent = () => {
         const live = JSON.parse(gh('pr', 'view', pr.url, '--json', prFields))
         if (live.headRefOid !== head || live.state !== 'OPEN')
@@ -296,6 +299,7 @@ export function publishCandidate(m, store, bundle, disposition) {
       '**Delivery readiness:** '+(outcome.state === 'ready' ? 'Pass':'Pending'),
       ...(fingerprint ? ['**Advisory evidence:** ' + fingerprint] : []),
       ...(recovery ? ['**Thread resolution recovery:** Required'] : []),
+      ...(outcome.resolutionBlocked ? ['**Thread resolution blocker:** Registered writer cannot resolve all corroborated open threads. Restore permission and refresh delivery.'] : []),
       ...(outcome.state === 'decision' ? ['**Advisory decision:** Required'] : []),
       ...(findings ? ['**Finding dispositions:** ' + JSON.stringify(findings)] : []),
       '## Evidence',

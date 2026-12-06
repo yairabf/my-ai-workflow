@@ -20,7 +20,7 @@ const { filename, files } = Array.isArray(pack) ? pack[0] : pack[name]
 assert.equal(filename, name.slice(1).replace("/", "-") + "-" + version + ".tgz")
 const packaged = new Set(files.map(({ path }) => path))
 for (const path of packaged) {
-  assert.match(path, /^(?:package\.json$|engineering-workflows\/|\.agents\/skills\/(?:grill-me|grilling)\/)/)
+  assert.match(path, /^(?:package\.json$|engineering-workflows\/)/)
   assert(!/(?:^|\/)(?:\.npmrc|\.env[^/]*|\.engineering-workflows)(?:\/|$)/.test(path), path)
 }
 for (const root of ['.agents/skills', '.claude/skills']) {
@@ -31,7 +31,7 @@ for (const root of ['.agents/skills', '.claude/skills']) {
 assert(packaged.has('engineering-workflows/.agents/skills/workflow-pr/scripts/check-pr.mjs'))
 assert(packaged.has('engineering-workflows/.agents/skills/workflow-investigate/references/task-source.md'))
 for (const skill of ['grill-me', 'grilling']) {
-  assert(packaged.has(`.agents/skills/${skill}/SKILL.md`))
+  assert(packaged.has(`engineering-workflows/bundled-prerequisites/${skill}/SKILL.md`))
 }
 process.stdout.write(filename)
 JS

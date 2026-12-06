@@ -1,3 +1,4 @@
+import { resolveVerifiedThreads } from './thread-resolution.mjs'
 import { readDeliverySettings, confirmedConnection } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { evaluateCI, ready, requiredCheckEvidence, requiredCheckFailed } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 import { execFileSync } from 'node:child_process'
@@ -213,6 +214,11 @@ export function publishCandidate(m, store, bundle, disposition) {
     }
     if (policy?.review === 'blocking' && observed && !observed.completedReview)
       observed.ready = false
+    if (!disposition && policy?.review === 'blocking' && observed?.openThreads) {
+      observed = resolveVerifiedThreads(gh, () => advisoryEvidence(gh, repo, pr.url, head, checks),
+        observed, findingDispositions(m, observed.findings, observed.fingerprint), head)
+      if (!observed.completedReview) observed.ready = false
+    }
     const fingerprint = observed?.fingerprint
     const evidenceHeading = '\n\n### Operator evidence\n\n'
     let operatorEvidence

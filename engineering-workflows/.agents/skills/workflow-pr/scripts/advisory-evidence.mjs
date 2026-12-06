@@ -9,7 +9,7 @@ const query = `query($owner:String!,$name:String!,$number:Int!){
     comments(first:100){pageInfo{hasNextPage} nodes{id body url author{login} updatedAt}}
     reviews(first:100){pageInfo{hasNextPage} nodes{id body url author{login} state submittedAt commit{oid}}}
     reviewThreads(first:100){pageInfo{hasNextPage} nodes{
-      id isResolved isOutdated comments(first:100){pageInfo{hasNextPage} nodes{id body url author{login} updatedAt}}
+      id isResolved isOutdated viewerCanResolve comments(first:100){pageInfo{hasNextPage} nodes{id body url author{login} updatedAt}}
     }}
   }}
 }`
@@ -102,6 +102,8 @@ export function advisoryEvidence(gh, repository, pr, head, checks) {
   return {
     // Current thread flags cannot prove lifecycle continuity. Require closure
     // before authorizing merge, even if code review corroborated the fix.
+    threads,
+    snapshot: {head, advisory, comments, reviews, threads, workflows},
     openThreads: threads.some(thread => !thread.isResolved),
     ready: !threads.some(thread => !thread.isResolved) && advisory.every(check => ['SUCCESS','SKIPPED','NEUTRAL'].includes(check.result)) &&
       workflows.every(workflow => workflow.runs.every(run => run.status === 'completed')),

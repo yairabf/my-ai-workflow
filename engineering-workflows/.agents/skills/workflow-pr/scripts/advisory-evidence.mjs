@@ -79,25 +79,35 @@ export function advisoryEvidence(gh, repository, pr, head, checks) {
     return live
   }
   const live = readPage()
-  let page = live.comments
-  const comments = []
-  const cursors = new Set()
-  while (page?.pageInfo?.hasNextPage === true) {
-    const cursor = page.pageInfo.endCursor
-    if (!cursor || cursors.has(cursor) || !Array.isArray(page.nodes) || !page.nodes.length ||
-        !Number.isSafeInteger(page.totalCount) || page.totalCount !== live.comments.totalCount)
-      throw new Error('Advisory comment evidence is incomplete. Refresh delivery.')
-    cursors.add(cursor)
-    comments.push(...page.nodes)
-    const next = readPage(cursor)
+  function confirmReviews(next) {
     if (JSON.stringify(next.reviews) !== JSON.stringify(live.reviews) ||
         JSON.stringify(next.reviewThreads) !== JSON.stringify(live.reviewThreads))
       throw new Error('Advisory reviews or threads changed during lookup. Refresh delivery.')
-    page = next.comments
   }
-  comments.push(...completePage(page))
-  if (cursors.size && (comments.length !== live.comments.totalCount || page.totalCount !== comments.length ||
-      new Set(comments.map(comment => comment.id)).size !== comments.length))
+  function readComments(first) {
+    confirmReviews(first)
+    let page = first.comments
+    const comments = []
+    const cursors = new Set()
+    while (page?.pageInfo?.hasNextPage === true) {
+      const cursor = page.pageInfo.endCursor
+      if (!cursor || cursors.has(cursor) || !Array.isArray(page.nodes) || !page.nodes.length ||
+          !Number.isSafeInteger(page.totalCount) || page.totalCount !== live.comments.totalCount)
+        throw new Error('Advisory comment evidence is incomplete. Refresh delivery.')
+      cursors.add(cursor)
+      comments.push(...page.nodes)
+      const next = readPage(cursor)
+      confirmReviews(next)
+      page = next.comments
+    }
+    comments.push(...completePage(page))
+    if (cursors.size && (comments.length !== live.comments.totalCount || page.totalCount !== comments.length ||
+        new Set(comments.map(comment => comment.id)).size !== comments.length))
+      throw new Error('Advisory comments changed during lookup. Refresh delivery.')
+    return comments
+  }
+  const comments = readComments(live)
+  if (live.comments.pageInfo.hasNextPage && JSON.stringify(readComments(readPage())) !== JSON.stringify(comments))
     throw new Error('Advisory comments changed during lookup. Refresh delivery.')
   const reviews = completePage(live.reviews)
   const threads = completePage(live.reviewThreads)

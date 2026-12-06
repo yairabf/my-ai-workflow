@@ -1,7 +1,7 @@
-import { checkEvidence } from './check-evidence.mjs'
+import { checkEvidence, requiredChecks, verificationObservation } from './check-evidence.mjs'
 import { resolveVerifiedThreads, requireNoUncertainResolution, uncertainResolutions, reconcileResolution } from './thread-resolution.mjs'
 import { readDeliverySettings, confirmedConnection } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
-import { evaluateCI, ready, requiredCheckEvidence, requiredCheckFailed } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
+import { evaluateCI, ready, requiredCheckEvidence } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -86,6 +86,7 @@ export function publishCandidate(m, store, bundle, disposition) {
         env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_HOST: 'github.com', GIT_TERMINAL_PROMPT: '0' },
       }).trim()
     } catch (error) {
+      if (bin === 'gh' && args[0] === 'pr' && args[1] === 'checks') throw error
       if (error.status == null && error.code !== 'ENOENT') throw error
       throw new Error(bin+' delivery command failed. Check account access and repository state before resuming.')
     }
@@ -272,21 +273,28 @@ export function publishCandidate(m, store, bundle, disposition) {
       if (policy.review === 'skip') advisory = 'Skipped'
       else if (policy.review === 'advisory') advisory = 'Advisory'
     } else if (ci === 'Passed' && verificationChecks && !verificationPassed(checks, verificationChecks)) ci = 'Pending'
+    const required = head === c.sha && policy?.ci.mode !== 'non-blocking' && (policy || verificationChecks)
+      ? requiredChecks(gh, repo, pr.url) : null
+    let requiredFailure = false
+    if (head === c.sha && (policy || verificationChecks)) {
+      const observation = verificationObservation(checks, required, verificationChecks, policy)
+      ci = observation.ci
+      requiredFailure = observation.failure
+    }
     const findings = observed ? findingDispositions(m, observed.findings, fingerprint) : undefined
     if (recovery) advisory = 'Pending'
     const outcome = recovery ? {state:'classify'} : deliveryOutcome({policy, ci, advisory, observed, findings, head, candidate:c.sha,
-      disposition, requiredFailure:requiredCheckFailed(checks, verificationChecks)})
+      disposition, requiredFailure})
     if (outcome.resolved) {
       advisory = 'Resolved'
       operatorEvidence = 'Current independent classification: '+review.file+'; no open review threads.'
     }
     let verificationEvidence
-    if (outcome.state === 'ready') {
-      const required = policy?.ci.mode === 'non-blocking' ? null : JSON.parse(gh('pr', 'checks', pr.url, '--repo', repo, '--required', '--json', 'name,state,bucket'))
+    if (required !== null || outcome.state === 'ready') {
       const live = JSON.parse(gh('pr', 'view', pr.url, '--json', prFields))
       if (live.headRefOid !== head || checkEvidence(head, live.statusCheckRollup, required, policy) !== checkEvidence(head, checks, required, policy))
         throw new Error('Verification evidence changed during delivery. Refresh delivery.')
-      verificationEvidence = checkEvidence(head, checks, required, policy)
+      if (outcome.state === 'ready') verificationEvidence = checkEvidence(head, checks, required, policy)
     }
     const document = [
       'https://github.com/' + repo + '/issues/' + m.number,
@@ -310,6 +318,7 @@ export function publishCandidate(m, store, bundle, disposition) {
         'Review observation: '+(advisoryUnavailable ? 'Unavailable' : observed?.completedReview ? 'Completed' : 'Pending'),
         ...(observed?.findings ?? []).map(finding => JSON.stringify(finding)),
       ] : []),
+      ...(required ?? []).map(c => 'Host required: '+c.name+': '+c.state+' ('+c.bucket+')'),
       ...(checks ?? []).map(
         (x) =>
           (x.name ?? x.context) +

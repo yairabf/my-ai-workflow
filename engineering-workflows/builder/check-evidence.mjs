@@ -1,3 +1,5 @@
+import { evaluateCI, requiredCheckFailed } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
+import { verificationPassed } from './verification.mjs'
 import { digest } from '../mission/store.mjs'
 import { isAdvisory } from './advisory.mjs'
 
@@ -11,4 +13,35 @@ export function checkEvidence(head, checks, required, policy) {
   const sorted = records => records.map(record => JSON.stringify(canonical(record))).sort()
   return digest(JSON.stringify([head, Array.isArray(checks) ? sorted(checks.filter(c => !isAdvisory(c))) : null,
     Array.isArray(required) ? sorted(required) : null, canonical(policy)]))
+}
+
+// gh pr checks uses exit 1 for failures and 8 for pending checks, even
+// when it has returned a complete JSON observation.
+export function requiredChecks(gh, repo, pr) {
+  let output
+  try { output = gh('pr', 'checks', pr, '--repo', repo, '--required', '--json', 'name,state,bucket') }
+  catch (error) {
+    if (![1, 8].includes(error.status) || !error.stdout?.trim()) throw new Error('Host required-check observation unavailable. Check repository access and CI configuration.')
+    output = error.stdout
+  }
+  let records
+  try { records = JSON.parse(output) } catch { throw new Error('Host required-check observation is not valid JSON. Refresh CI evidence.') }
+  if (!Array.isArray(records) || records.some(c => !c?.name || !c.state || !['pass','fail','pending','skipping','cancel'].includes(c.bucket)))
+    throw new Error('Invalid host required-check observation. Refresh CI evidence.')
+  return records
+}
+
+export function verificationObservation(checks, required, names, policy) {
+  const ci = evaluateCI(checks, names)
+  if (policy?.ci.mode === 'non-blocking') return {ci, failure:false}
+  const requiredNames = [...(names ?? []), ...required.map(c => c.name)]
+  const failure = requiredCheckFailed(checks, requiredNames) || required.some(c => ['fail','cancel'].includes(c.bucket))
+  if (failure) return {ci:'Failed', failure}
+  if (ci === 'Failed') throw new Error('CI failed outside configured or host-required checks. Confirm project CI policy before proceeding.')
+  if (required.some(c => c.bucket === 'skipping' || c.bucket === 'pass' && c.state !== 'SUCCESS'))
+    throw new Error('Host required checks did not report SUCCESS. Confirm required CI configuration.')
+  if (ci === 'Unavailable') throw new Error('CI rollup unavailable. Restore current check observations before proceeding.')
+  const passed = ci === 'Passed' && verificationPassed(checks, names) &&
+    (policy || required.length > 0) && required.every(c => c.bucket === 'pass' && c.state === 'SUCCESS')
+  return {ci:passed ? 'Passed' : 'Pending', failure:false}
 }

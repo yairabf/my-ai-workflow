@@ -84,7 +84,7 @@ if(args[0]==='api' && args[1]==='--hostname'){
 else if(args[1]==='list') console.log(fs.existsSync(path)?'['+fs.readFileSync(path,'utf8')+']':'[]')
 else if(args[1]==='create'){details.body=fs.readFileSync(args[args.indexOf('--body-file')+1],'utf8');fs.writeFileSync(path,JSON.stringify(details),{flag:'wx'});console.log(details.url)}
 else if(args[1]==='edit'){const d=JSON.parse(fs.readFileSync(path));d.body=fs.readFileSync(args[args.indexOf('--body-file')+1],'utf8');fs.writeFileSync(path,JSON.stringify(d))}
-else if(args[1]==='checks') console.log(JSON.stringify([{name:'verify',state:'SUCCESS',bucket:'pass'}]))
+else if(args[1]==='checks') {const d=JSON.parse(fs.readFileSync(path)); const records=d.required||[{name:'verify',state:'SUCCESS',bucket:'pass'}]; console.log(JSON.stringify(records)); if(records.some(c=>c.bucket==='fail'))process.exit(1); if(records.some(c=>c.bucket==='pending'))process.exit(8)}
 else if(args[1]==='view'){const d=JSON.parse(fs.readFileSync(path)); console.log(args.includes('--jq')?d.headRefOid:JSON.stringify(d))}
 else if(args[0]==='api' && args[1]==='--paginate'){
   const d=JSON.parse(fs.readFileSync(path)); const isRuns=args.at(-1).includes('/runs?')
@@ -244,6 +244,10 @@ else process.exit(1)
   ]) {
     live.statusCheckRollup=checks
     writeFileSync(pr,JSON.stringify(live))
+    if (!checks || checks.some(c=>c.name==='other')) {
+      assert.throws(()=>publishCandidate(m,store,bundle), /CI rollup unavailable|CI failed outside/)
+      continue
+    }
     const observation=publishCandidate(m,store,bundle)
     assert.match(observation.document,new RegExp('CI:\\*\\* '+ci))
     assert.match(observation.document,/Delivery readiness:\*\* Pending/)
@@ -395,6 +399,31 @@ else process.exit(1)
   classify(recoveryState)
   assert.equal(dispatch().stage,'regression')
   assert.ok(!existsSync(recoveryJournal))
+  // Drive actual controller delivery with host-required CI outside local names.
+  const ciState = lifecycle.read(lifecycle.revisions()[0]).mission
+  ciState.stage = 'delivery'
+  lifecycle.save(lifecycle.revisions()[0]+1,'c'.repeat(64),ciState)
+  saveDeliverySettings(dir,{...settings,review:'skip'})
+  const hostCI = JSON.parse(readFileSync(pr,'utf8'))
+  hostCI.statusCheckRollup = [{name:'verify',conclusion:'SUCCESS'},{name:'host-required',status:'IN_PROGRESS'}]
+  hostCI.required = [{name:'host-required',state:'PENDING',bucket:'pending'}]
+  writeFileSync(pr,JSON.stringify(hostCI))
+  assert.equal(dispatch().stage,'delivery')
+  hostCI.statusCheckRollup[1] = {name:'host-required',conclusion:'FAILURE'}
+  hostCI.required[0] = {name:'host-required',state:'FAILURE',bucket:'fail'}
+  writeFileSync(pr,JSON.stringify(hostCI))
+  saveDeliverySettings(dir,{...settings,review:'skip',ci:{mode:'non-blocking',checks:null}})
+  assert.equal(dispatch().stage,'regression')
+  const pendingRepair = lifecycle.read(lifecycle.revisions()[0]).mission
+  pendingRepair.stage = 'delivery'
+  lifecycle.save(lifecycle.revisions()[0]+1,'d'.repeat(64),pendingRepair)
+  saveDeliverySettings(dir,{...settings,review:'skip'})
+  const repairState = dispatch()
+  assert.equal(repairState.stage,'repair')
+  assert.equal(repairState.delivery.at(-1).outcome,'repair')
+  assert.equal(repairState.delivery.at(-1).pr,url)
+  assert.match(readFileSync(lifecycle.artifact(repairState.delivery.at(-1).file),'utf8'), /Host required: host-required: FAILURE/)
+  saveDeliverySettings(dir,{...settings,review:'blocking'})
   // Restore the external fixture for the focused publication assertions below.
   writeFileSync(pr,JSON.stringify(live))
   const closed=publishCandidate(m,store,bundle)

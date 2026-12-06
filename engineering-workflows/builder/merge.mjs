@@ -1,4 +1,4 @@
-import { checkEvidence } from './check-evidence.mjs'
+import { checkEvidence, requiredChecks, verificationObservation } from './check-evidence.mjs'
 import { requireNoUncertainResolution } from './thread-resolution.mjs'
 import { manualMergeAllowed } from '../mission/merge-decision.mjs'
 import { currentRegression } from '../mission/regression.mjs'
@@ -9,8 +9,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { digest } from '../mission/store.mjs'
 import { join } from 'node:path'
 import { effectiveApproval, withApprovalLock, resolvedApprovalProject } from '../mission/approval-settings.mjs'
-import { advisoryEvidence, isAdvisory } from './advisory.mjs'
-import { verificationPassed } from './verification.mjs'
+import { advisoryEvidence } from './advisory.mjs'
 
 const fields = 'url,state,baseRefName,headRefName,headRefOid,headRepositoryOwner,headRepository,isCrossRepository,isDraft,mergeStateStatus,statusCheckRollup,mergedAt,mergeCommit'
 const host = (...args) => execFileSync('gh', args, {
@@ -41,15 +40,6 @@ function requireIdentity(mission, delivery, candidate, live) {
 
 function confirmed(live) {
   return live.state === 'MERGED' && Boolean(live.mergedAt) && /^[a-f0-9]{40,64}$/.test(live.mergeCommit?.oid ?? '')
-}
-
-const result = check => check.conclusion || check.state || check.status
-function passing(live, required, verificationChecks, configured = false) {
-  const checks = live.statusCheckRollup?.filter(c => !isAdvisory(c))
-  return live.state === 'OPEN' && !live.isDraft && live.mergeStateStatus === 'CLEAN' &&
-    verificationPassed(checks, verificationChecks) &&
-    checks.every(c => ['SUCCESS','SKIPPED','NEUTRAL'].includes(result(c))) &&
-    Array.isArray(required) && (configured || required.length > 0) && required.every(c => c.bucket === 'pass' && c.state === 'SUCCESS')
 }
 
 function attemptPath(store, mission, delivery) {
@@ -107,13 +97,14 @@ export function mergeReviewedPR(store, saved, gh = host) {
     if (!manual && !decision.allowed) throw new Error(decision.reason + ' Waiting for confirmed human merge.')
     if (!manual && mission.failedRepairs >= 2) throw new Error('Automatic repair budget exhausted. Human merge decision required.')
     if (readAttempt()) throw new Error('Prior merge request is not confirmed. Inspect the live PR before proceeding manually.')
-    const required = policy?.ci.mode === 'non-blocking' ? null : JSON.parse(gh('pr', 'checks', delivery.pr, '--repo', mission.repository, '--required', '--json', 'name,state,bucket'))
+    const required = policy?.ci.mode === 'non-blocking' ? null : requiredChecks(gh, mission.repository, delivery.pr)
     live = observe()
     requireIdentity(mission, delivery, candidate, live)
     if (!policy && !delivery.verificationChecks?.length) throw new Error('Project verification check names are missing. Record the expected verification jobs before advance merge.')
     const checksReady = policy?.ci.mode === 'non-blocking'
       ? live.state === 'OPEN' && !live.isDraft
-      : passing(live, required, policy ? policy.ci.checks : delivery.verificationChecks, Boolean(policy))
+      : live.state === 'OPEN' && !live.isDraft && live.mergeStateStatus === 'CLEAN' &&
+        verificationObservation(live.statusCheckRollup, required, policy ? policy.ci.checks : delivery.verificationChecks, policy).ci === 'Passed'
     if (!checksReady) throw new Error('Live required checks, review or branch protections are not ready for merge.')
     if (!policy || policy.review === 'blocking') {
       if (!delivery.advisoryEvidence) throw new Error('Advisory disposition has no live evidence fingerprint. Refresh delivery and record a current disposition.')

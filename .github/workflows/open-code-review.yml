@@ -83,7 +83,7 @@ jobs:
           llm_protocol: openai-responses
           llm_extra_body: '{"reasoning":{"effort":"high"}}'
           effort: high
-          max_tokens_budget: '200000'
+          max_tokens_budget: ${{ steps.pr.outputs.number == '14' && steps.pr.outputs.head == '6dad3f34a9dd792a593b12cec2130aba962f255f' && '1500000' || '200000' }}
           review_concurrency: '2'
           review_task_timeout: '12'
           upload_artifacts: 'false'

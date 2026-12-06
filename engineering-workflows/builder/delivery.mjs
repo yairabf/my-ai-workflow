@@ -1,16 +1,21 @@
-import { readDeliverySettings, confirmedConnection } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
-import { evaluateCI, ready, requiredCheckEvidence } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
+import { checkEvidence, requiredChecks, verificationObservation } from './check-evidence.mjs'
+import { resolveVerifiedThreads, requireNoUncertainResolution, uncertainResolutions, reconcileResolution } from './thread-resolution.mjs'
+import { deliveryConfiguration } from '../mission/merge-decision.mjs'
+import { confirmedConnection, deliveryEligibility } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
+import { ready, requiredCheckEvidence } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { field, matchesTicket } from '../mission/transitions.mjs'
+import { digest } from '../mission/store.mjs'
 import { join } from 'node:path'
-import { advisoryEvidence, isAdvisory } from './advisory.mjs'
-import { parseVerificationChecks, verificationPassed } from './verification.mjs'
+import { advisoryEvidence } from './advisory.mjs'
+import { parseVerificationChecks } from './verification.mjs'
 
-export function manualDelivery(m, policy = m.ready.checkout ? readDeliverySettings(m.ready.checkout) : null) {
-  if (!policy || (policy.connection === 'cli' && policy.repository.toLowerCase() === m.repository &&
-      policy.base === m.ready.base && confirmedConnection(m.ready.checkout,policy))) return null
+export function manualDelivery(m, policy = deliveryConfiguration(m, m.projectId !== undefined).policy) {
+  if (!policy && m.projectId !== undefined) return {kind:'manual',document:
+    'Manual delivery required. Confirm project delivery settings in Initiate, including CI verification policy and review policy, then resume this job.'}
+  if (!policy || (!deliveryEligibility(m,policy) && confirmedConnection(m.ready.checkout,policy))) return null
   const candidate = m.candidates.at(-1)
   const review = candidate.reviews.at(-1)
   if (review.verdict !== 'Pass') throw new Error('Delivery requires a passing review.')
@@ -25,14 +30,55 @@ export function manualDelivery(m, policy = m.ready.checkout ? readDeliverySettin
   ].join('\n')}
 }
 
+// Historical resolution is not proof that the correction survives a new head.
+export function findingDispositions(m, findings, fingerprint) {
+  const previous = m.delivery.at(-1)
+  const candidate = m.candidates.at(-1)
+  const review = candidate.reviews.at(-1)
+  return findings.map(f => {
+    const evidence = digest(JSON.stringify(f))
+    const prior = previous?.findings?.find(item => item.evidence === evidence)
+    const summary = f.kind === 'OpenCodeReview summary'
+    const classified = !summary || review?.classification === fingerprint && Boolean(fingerprint)
+    const fresh = prior && review?.observation === previous.file && review?.findings?.includes(evidence)
+    const carried = prior && previous.head === candidate.sha &&
+      prior.verifiedReview === review?.file && prior.verifiedHead === candidate.sha
+    const corroborated = classified && review?.verdict === 'Pass' && (fresh || carried)
+    const addressed = m.candidates.some(c => c.sha === prior?.addressed && c.reviews.at(-1)?.verdict === 'Pass') ? prior.addressed : null
+    return {evidence, ...(summary ? {kind:f.kind} : {}), addressed: addressed ?? (corroborated ? candidate.sha : null),
+      verifiedHead: corroborated ? candidate.sha : null, verifiedReview: corroborated ? review.file : null}
+  })
+}
+
+function deliveryOutcome({policy, ci, advisory, observed, findings, head, candidate, disposition, requiredFailure}) {
+  if (head !== candidate) return {state:'changed'}
+  const blocking = !policy || policy.review === 'blocking'
+  const unverified = findings?.filter(f => f.verifiedHead !== candidate) ?? []
+  if (blocking && unverified.some(f => f.kind === 'OpenCodeReview summary')) {
+    if (disposition) throw new Error('Independent summary classification required before disposition.')
+    return {state:'classify'}
+  }
+  if ((policy?.ci.mode !== 'non-blocking' && requiredFailure) ||
+      (blocking && advisory !== 'Resolved' && unverified.length)) return {state:'repair'}
+  if (policy?.review === 'blocking' && observed?.openThreads) return {state:'wait', resolutionBlocked:true}
+  const resolved = !disposition && policy?.review === 'blocking' && observed?.ready &&
+    observed.completedReview && findings?.length > 0 && !unverified.length
+  return {state:ready(policy, ci, resolved ? 'Resolved' : advisory) ? 'ready' : 'wait', resolved}
+}
+
 export function publishCandidate(m, store, bundle, disposition) {
+  const journals = uncertainResolutions(store)
+  if (journals.length && (disposition || !m.candidates?.length)) requireNoUncertainResolution(store)
   if (disposition) matchesTicket(m, disposition)
   const c = m.candidates.at(-1)
   const review = c.reviews.at(-1)
   if (review.verdict !== 'Pass') throw new Error('Delivery requires a passing review.')
-  const policy = m.ready.checkout ? readDeliverySettings(m.ready.checkout) : null
+  const policy = deliveryConfiguration(m, m.projectId !== undefined).policy
   const manual = manualDelivery(m,policy)
-  if (manual) return manual
+  if (manual) {
+    requireNoUncertainResolution(store)
+    return manual
+  }
   const cwd = mkdtempSync(join(tmpdir(), 'ew-deliver-'))
   const exec = (bin, args) => {
     try {
@@ -43,6 +89,7 @@ export function publishCandidate(m, store, bundle, disposition) {
         env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_HOST: 'github.com', GIT_TERMINAL_PROMPT: '0' },
       }).trim()
     } catch (error) {
+      if (bin === 'gh' && args[0] === 'pr' && args[1] === 'checks') throw error
       if (error.status == null && error.code !== 'ENOENT') throw error
       throw new Error(bin+' delivery command failed. Check account access and repository state before resuming.')
     }
@@ -75,13 +122,18 @@ export function publishCandidate(m, store, bundle, disposition) {
         pr.url.toLowerCase().startsWith('https://github.com/' + repo + '/pull/'),
     )
     let pr = previous ? matches.find((p) => p.url === previous.pr) : matches[0]
+    if (m.stage === 'delivered' && pr?.state === 'MERGED' && pr.headRefOid === c.sha)
+      return {kind:'merged'}
     if ((previous && !pr) || matches.length > 1 || (pr && pr.state !== 'OPEN'))
       throw new Error('Reconcile the existing PR before continuing.')
     if (!previous && pr && pr.headRefOid !== c.sha)
       throw new Error('An existing PR has a different head. Confirm its ownership before resuming.')
+    if (journals.length && !pr) requireNoUncertainResolution(store)
     if (!disposition && pr && previous && previous.head === pr.headRefOid && c.sha !== previous.head) {
       // A repair reviewed after the prior publication may move its branch
-      // forward. A head changed on GitHub follows the fresh-review path below.
+      // forward, even during uncertainty recovery. The journal still gates
+      // thread mutations and readiness until fresh current-head corroboration.
+      // A head changed on GitHub follows the fresh-review path below.
       const earlier = m.candidates.slice(0, -1).some((record) => record.sha === previous.head)
       if (earlier) {
         git('init', '--bare', '-q', '.')
@@ -148,16 +200,7 @@ export function publishCandidate(m, store, bundle, disposition) {
         gh('pr', 'edit', pr.url, '--body-file', body)
       }
     }
-    const checks = pr.statusCheckRollup
-    const results = (checks ?? [])
-      .filter(check => !isAdvisory(check))
-      .map((check) => check.conclusion || check.state || check.status)
-      .filter((result) => !['SKIPPED', 'NEUTRAL'].includes(result))
-    let ci = results.some((x) => ['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STALE', 'STARTUP_FAILURE'].includes(x))
-      ? 'Failed'
-      : results.length && results.every((x) => x === 'SUCCESS')
-        ? 'Passed'
-        : 'Pending'
+    let checks = pr.statusCheckRollup
     let advisory = 'Pending'
     let verificationChecks = policy ? policy.ci.checks : previous?.head === pr.headRefOid ? previous.verificationChecks : undefined
     const head = gh('pr', 'view', pr.url, '--json', 'headRefOid', '--jq', '.headRefOid')
@@ -175,6 +218,27 @@ export function publishCandidate(m, store, bundle, disposition) {
     }
     if (policy?.review === 'blocking' && observed && !observed.completedReview)
       observed.ready = false
+    let recovery = false
+    if (journals.length && head === c.sha) {
+      if (!observed || policy?.review !== 'blocking') requireNoUncertainResolution(store)
+      const reconciled = reconcileResolution(journals, observed, head, previous, review)
+      recovery = reconciled.required
+      observed = {...observed, findings:reconciled.findings}
+    }
+    if (!recovery && !disposition && policy?.review === 'blocking' && observed &&
+        (previous?.head !== head || previous.advisoryEvidence === observed.fingerprint)) {
+      const observeCurrent = () => {
+        const live = JSON.parse(gh('pr', 'view', pr.url, '--json', prFields))
+        if (live.headRefOid !== head || live.state !== 'OPEN')
+          throw new Error('PR changed during thread resolution. Refresh delivery.')
+        checks = live.statusCheckRollup
+        return advisoryEvidence(gh, repo, pr.url, head, checks)
+      }
+      observed = resolveVerifiedThreads(gh, observeCurrent,
+        observed, findingDispositions(m, observed.findings, observed.fingerprint), head, review.file,
+        store.root && (thread => join(store.root, 'thread-resolution-'+digest(JSON.stringify([review.file,thread]))+'.json')))
+      if (!observed.completedReview) observed.ready = false
+    }
     const fingerprint = observed?.fingerprint
     const evidenceHeading = '\n\n### Operator evidence\n\n'
     let operatorEvidence
@@ -191,7 +255,7 @@ export function publishCandidate(m, store, bundle, disposition) {
         throw new Error('Missing advisory disposition or evidence.')
       if (advisory === 'Resolved' && (!policy || policy.review === 'blocking')) {
         if (!policy && !verificationChecks) throw new Error('Record the project verification checks as a JSON array of exact check names.')
-        if (!observed.ready) throw new Error('Advisory check is not ready. Resolve current findings before recording a disposition.')
+        if (!observed?.ready) throw new Error('Advisory check is not ready. Resolve current findings before recording a disposition.')
         if (field(disposition, 'Advisory evidence') !== fingerprint)
           throw new Error('Advisory evidence changed since the disposition. Refresh delivery and inspect current findings.')
       }
@@ -203,26 +267,51 @@ export function publishCandidate(m, store, bundle, disposition) {
         operatorEvidence = offset >= 0 ? prior.slice(offset + evidenceHeading.length).trim() : 'See saved disposition in ' + previous.file
       }
     }
-    if (policy) {
-      ci = evaluateCI(checks,verificationChecks)
-      if (policy.review === 'skip') advisory = 'Skipped'
-      else if (policy.review === 'advisory') advisory = 'Advisory'
-    } else if (ci === 'Passed' && verificationChecks && !verificationPassed(checks, verificationChecks)) ci = 'Pending'
+    if (policy?.review === 'skip') advisory = 'Skipped'
+    else if (policy?.review === 'advisory') advisory = 'Advisory'
+    const required = head === c.sha && policy?.ci.mode !== 'non-blocking' && (policy || verificationChecks)
+      ? requiredChecks(gh, repo, pr.url) : null
+    const {ci, failure:requiredFailure} = head !== c.sha ? {ci:'Pending', failure:false} :
+      verificationObservation(checks, required, verificationChecks, policy)
+    const findings = observed ? findingDispositions(m, observed.findings, fingerprint) : undefined
+    if (recovery) advisory = 'Pending'
+    const outcome = recovery ? {state:'classify'} : deliveryOutcome({policy, ci, advisory, observed, findings, head, candidate:c.sha,
+      disposition, requiredFailure})
+    if (outcome.resolved) {
+      advisory = 'Resolved'
+      operatorEvidence = 'Current independent classification: '+review.file+'; no open review threads.'
+    }
+    let verificationEvidence
+    if (required !== null || outcome.state === 'ready') {
+      const live = JSON.parse(gh('pr', 'view', pr.url, '--json', prFields))
+      if (live.headRefOid !== head || checkEvidence(head, live.statusCheckRollup, required, policy) !== checkEvidence(head, checks, required, policy))
+        throw new Error('Verification evidence changed during delivery. Refresh delivery.')
+      if (outcome.state === 'ready') verificationEvidence = checkEvidence(head, checks, required, policy)
+    }
     const document = [
       'https://github.com/' + repo + '/issues/' + m.number,
       '**PR:** ' + pr.url,
       '**Head:** ' + head,
       '**CI:** ' + ci,
+      ...(verificationEvidence ? ['**Verification evidence:** ' + verificationEvidence] : []),
       ...(verificationChecks?.length ? ['**Verification checks:** ' + JSON.stringify(verificationChecks)] : []),
       '**Advisory review:** ' + advisory,
-      ...(policy ? ['**CI policy:** '+policy.ci.mode, '**Delivery readiness:** '+(ready(policy,ci,advisory) ? 'Pass':'Pending')] : []),
+      ...(policy ? ['**CI policy:** '+policy.ci.mode] : []),
+      '**Delivery outcome:** '+outcome.state,
+      '**Delivery readiness:** '+(outcome.state === 'ready' ? 'Pass':'Pending'),
       ...(fingerprint ? ['**Advisory evidence:** ' + fingerprint] : []),
+      ...(recovery ? ['**Thread resolution recovery:** Required'] : []),
+      ...(outcome.resolutionBlocked ? ['**Thread resolution blocker:** Registered writer cannot resolve all corroborated open threads. Restore permission and refresh delivery.'] : []),
+      ...(outcome.state === 'decision' ? ['**Advisory decision:** Required'] : []),
+      ...(findings ? ['**Finding dispositions:** ' + JSON.stringify(findings)] : []),
       '## Evidence',
       ...(policy ? ['CI observation: '+ci,...requiredCheckEvidence(checks,verificationChecks)] : []),
-      ...(policy?.review === 'advisory' ? [
+      ...(observed || advisoryUnavailable ? [
+        ...(observed?.openThreads ? ['Resolve open PR review threads before recording merge readiness.'] : []),
         'Review observation: '+(advisoryUnavailable ? 'Unavailable' : observed?.completedReview ? 'Completed' : 'Pending'),
         ...(observed?.findings ?? []).map(finding => JSON.stringify(finding)),
       ] : []),
+      ...(required ?? []).map(c => 'Host required: '+c.name+': '+c.state+' ('+c.bucket+')'),
       ...(checks ?? []).map(
         (x) =>
           (x.name ?? x.context) +
@@ -233,7 +322,8 @@ export function publishCandidate(m, store, bundle, disposition) {
       ),
     ].join('\n\n')
     return {
-      kind: head !== c.sha && previous ? 'head-changed' : 'delivery',
+      resolutionJournals: !recovery && head === c.sha ? uncertainResolutions(store) : [],
+      kind: ({changed:'head-changed', classify:'delivery-review', repair:'delivery-repair'})[outcome.state] ?? 'delivery',
       document: document + (operatorEvidence
         ? evidenceHeading + operatorEvidence
         : policy?.review === 'skip' || policy?.review === 'advisory' ? '' : '\n\nReview advisory findings for this head and record their disposition with the current advisory evidence fingerprint before merging.'),

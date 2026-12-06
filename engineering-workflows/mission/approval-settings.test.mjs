@@ -54,3 +54,15 @@ test('mission grant snapshots survive restart, but never acquire a later or reis
     assert.equal(effectiveApproval(store, {repository}, 'merge').allowed, false)
   }
 })
+
+test('default project identity resolver invokes the tracker CLI', async t => {
+  const { resolvedApprovalProject } = await import('./approval-settings.mjs')
+  const { writeFileSync } = await import('node:fs')
+  const root = mkdtempSync(join(tmpdir(), 'ew-resolver-'))
+  const previous = process.env.PATH
+  t.after(() => { process.env.PATH = previous; rmSync(root, {recursive:true, force:true}) })
+  process.env.PATH = root
+  writeFileSync(join(root, 'gh'), '#!/bin/sh\nprintf \'%s\\n\' \'{"id":101,"full_name":"example/project"}\'\n', {mode:0o700})
+  assert.deepEqual(resolvedApprovalProject({repository:'example/project',projectId:101}), {allowed:true})
+  assert.equal(resolvedApprovalProject({repository:'example/project',projectId:102}).allowed,false)
+})

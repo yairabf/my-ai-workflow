@@ -1,10 +1,16 @@
 import { execFileSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { changeMission, findMission, identity } from './controller.mjs'
-import { InputError, normalizeMarkdown, openStore } from './store.mjs'
+import { changeMission, findMission, identity, planDecision } from './controller.mjs'
+import { InputError, openStore } from './store.mjs'
+import { startMission, registeredTracker, registeredGh, startRecords } from './start-issue.mjs'
+import { completion } from './lifecycle.mjs'
+import { mergeSummary, approveMerge, deliveryConfiguration } from './merge-decision.mjs'
+import { currentRegression } from './regression.mjs'
+import { repairPause } from './transitions.mjs'
 import { callTool, tools } from './tools.mjs'
 
 const pack = fileURLToPath(new URL('../../', import.meta.url))
@@ -35,7 +41,60 @@ const retry = {
   inputSchema: {type: 'object', additionalProperties: false, required: ['repository','issue','expectedRevision','failureId'],
     properties: {...tools[1].inputSchema.properties, expectedRevision:{type:'integer'}, failureId:{type:'string'}}},
 }
-export const serviceTools = [...tools, approval, retry]
+const submission = {
+  ...tools[0],
+  inputSchema: {...tools[0].inputSchema, required:['repository','markdown','requestId'], properties: {...tools[0].inputSchema.properties,
+    requestId: {type:'string'}, conversationId: {type:'string'}}},
+}
+const mergeApproval = {
+  name:'approve_merge', description:'Authorize the current verified PR head using its decision evidence ID.',
+  inputSchema:{type:'object', additionalProperties:false, required:['repository','issue','expectedRevision','head','evidenceId'],
+    properties:{...tools[1].inputSchema.properties, expectedRevision:{type:'integer'}, head:{type:'string'}, evidenceId:{type:'string'}}},
+}
+const continuation = {
+  name:'continue_repair', description:'Authorize one further paused repair after reviewing its outstanding evidence.',
+  inputSchema:{type:'object', additionalProperties:false, required:['repository','issue','expectedRevision','head','blockerFile','resolution'],
+    properties:{...tools[1].inputSchema.properties, expectedRevision:{type:'integer'}, head:{type:'string'}, blockerFile:{type:'string'}, resolution:{type:'string'}}},
+}
+const advisoryResolution = {
+  name:'resolve_advisory', description:'Record an owner disposition for the current blocking advisory evidence, or refresh it.',
+  inputSchema:{type:'object', additionalProperties:false, required:['repository','issue','expectedRevision','head','pr','fingerprint','resolution'],
+    properties:{...tools[1].inputSchema.properties, expectedRevision:{type:'integer'}, head:{type:'string'}, pr:{type:'string'}, fingerprint:{type:'string'}, resolution:{type:'string'}, refresh:{type:'boolean'}}},
+}
+export const serviceTools = [submission, tools[1], approval, retry, mergeApproval, continuation, advisoryResolution]
+
+function advisoryDecision(mission, revision) {
+  const delivery = mission.delivery.at(-1)
+  const pending = delivery?.outcome === undefined ? delivery?.advisoryDecision === true : delivery.outcome === 'decision'
+  if (mission.stage !== 'delivery' || !pending || delivery.changed ||
+      delivery.head !== mission.candidates.at(-1)?.sha || delivery.advisory !== 'Pending') return null
+  return {kind:'resolve_advisory', revision, head:delivery.head, pr:delivery.pr,
+    fingerprint:delivery.advisoryEvidence, authority:'owner'}
+}
+
+function builderEnvironment(config) {
+  return {...process.env,EW_BUILDER_WRITER:config.writer,EW_BUILDER_READER:config.reader,
+    EW_BUILDER_NAMESPACE:basename(dirname(config.state)),EW_SERVICE_STATE:config.state,EW_PACK_REVISION:config.packRevision}
+}
+
+function resolveAdvisory(config, mission, revision, args, execute) {
+  const decision = advisoryDecision(mission, revision)
+  if (!decision || revision !== args.expectedRevision || decision.head !== args.head ||
+      decision.pr !== args.pr || decision.fingerprint !== args.fingerprint ||
+      typeof args.resolution !== 'string' || (!args.refresh && !args.resolution.trim())) throw invalid('Refresh the blocking advisory decision and supply its supporting evidence.')
+  const invoke = (...operands) => execute(process.execPath,[builder,...operands, String(revision)],{
+    encoding:'utf8',env:builderEnvironment(config),stdio:['ignore','pipe','pipe']})
+  const target = [config.repository,String(mission.number)]
+  if (args.refresh) return invoke('refresh-delivery',...target)
+  const dir = mkdtempSync(join(tmpdir(),'ew-advisory-'))
+  try {
+    const path = join(dir,'disposition.md')
+    const document = `https://github.com/${mission.repository}/issues/${mission.number}\n\n**PR:** ${decision.pr}\n**Head:** ${decision.head}\n**Advisory review:** Resolved\n**Advisory evidence:** ${decision.fingerprint}\n\n## Evidence\n\n${args.resolution}`
+    writeFileSync(path,document,{mode:0o600})
+    invoke('delivery',...target,path)
+  } finally { rmSync(dir,{recursive:true,force:true}) }
+}
+
 
 function current(config) {
   const store = openStore(config.state, pack, true)
@@ -62,7 +121,34 @@ function save(path, data) {
   renameSync(temp,path)
 }
 
-export function serviceCall(config, tool, args) {
+function conversations(store, mission) {
+  const started = store.read(mission.startedRevision)
+  const ids = new Set()
+  for (const record of startRecords(store)) {
+    if (record.previous + 1 === started.revision && record.submission === started.request && record.conversationId)
+      ids.add(record.conversationId)
+  }
+  return [...ids].sort()
+}
+
+function registeredPlanDecision(config, store, mission) {
+  return planDecision(store, mission, true, (...args) => registeredGh(config, ...args))
+}
+
+function deliveryPrerequisite(mission) {
+  return ['delivery','delivered','regression'].includes(mission.stage) ? deliveryConfiguration(mission, true).blocker : null
+}
+
+function runnable(store, mission, decision) {
+  if (deliveryPrerequisite(mission) || advisoryDecision(mission)) return false
+  if (automatic.has(mission.stage)) return true
+  if (mission.stage === 'approval') return decision?.allowed === true
+  if (mission.stage === 'delivered' && !completion(store, mission))
+    return true
+  return false
+}
+
+export function serviceCall(config, tool, args, tracker = registeredTracker(config), execute = execFileSync) {
   if (!args || typeof args !== 'object' || Array.isArray(args) ||
       Object.keys(args).some(k=>!Object.hasOwn(tool.inputSchema.properties,k)) ||
       tool.inputSchema.required?.some(k=>!Object.hasOwn(args,k))) throw invalid('Expected the advertised arguments.')
@@ -74,22 +160,83 @@ export function serviceCall(config, tool, args) {
     const found = record.saved
     const candidate = found.mission.candidates.at(-1)
     const regression = candidate?.regression?.at(-1)
-    if (record.current && status.stage === 'delivered' && regression?.validated && regression.corroborated &&
-        regression.outcome === 'Pass' && regression.head === status.candidateHead && regression.pr === status.prUrl)
-      status.nextAction = 'Await the merge decision for ' + status.prUrl + ' at ' + status.candidateHead + '.'
+    const delivery = found.mission.delivery.at(-1)
+    const review = candidate?.reviews.at(-1)
+    const currentDelivery = Boolean(candidate && delivery?.head === candidate.sha && !delivery.changed)
     status.regression = regression ?? null
-    status.ci = found.mission.delivery.at(-1)?.ci ?? null
+    status.conversationIds = conversations(store,found.mission)
+    const plan = record.current && status.stage === 'approval' ? registeredPlanDecision(config,store,found.mission) : null
+    status.pendingDecision = plan && !plan.allowed && !plan.operational ? {
+      kind:'plan', revision:found.revision, plan:status.planFile, markdown:status.pendingPlan, reason:plan.reason,
+    } : null
+    if (plan && !plan.allowed) status.nextAction = plan.reason + ' ' + status.nextAction
+    status.ci = currentDelivery ? delivery.ci : null
+    status.verification = {
+      head: candidate?.sha ?? null, review: review?.verdict ?? null,
+      ci: status.ci, deliveryCurrent: currentDelivery,
+      regressionCurrent: currentRegression(found.mission),
+    }
+    const prerequisite = record.current && !completion(store,found.mission) && deliveryPrerequisite(found.mission)
+    if (record.current && !prerequisite && !completion(store,found.mission)) {
+      const summary = mergeSummary(found.mission, found.revision, true)
+      if (summary) {
+        status.pendingDecision = summary
+        status.nextAction = 'Revalidate live merge readiness for ' + summary.pr + ' at ' + summary.head + '.'
+      }
+    }
+    const advisory = record.current && !prerequisite && advisoryDecision(found.mission,found.revision)
+    if (advisory) {
+      status.pendingDecision = advisory
+      status.nextAction = 'Resolve or refresh blocking advisory evidence for ' + advisory.pr + ' at ' + advisory.head + '.'
+    }
+    const resolutionBlocker = record.current && found.mission.stage === 'delivery' && found.mission.delivery.at(-1)?.resolutionBlocker
+    if (resolutionBlocker) status.nextAction = resolutionBlocker
+    if (prerequisite) status.nextAction = prerequisite
+    const blocked = record.current && repairPause(found.mission)
+    if (blocked) status.pendingDecision = {kind:'continue_repair', revision:found.revision,
+      ...blocked}
+    status.completion = completion(store,found.mission)
+    if (status.completion) {
+      status.pendingDecision = null
+      status.nextAction = 'Confirmed merge: ' + status.completion.mergeCommit
+    }
     const job = checkpoint(config,found.mission).data
-    const paused = job.revision === found.revision && job.failures >= 3
-    const pending = paused ? job.error : automatic.has(status.stage) ? null : status.nextAction
-    return {...status,jobId:jobId(found.mission),activeRole:automatic.has(status.stage) && !paused ? status.stage : null,
-      pendingNotification:pending, worker:job}
+    const paused = !status.completion && job.revision === found.revision && job.failures >= 3
+    const operationalBlocker = prerequisite || resolutionBlocker || plan?.operational || advisory ||
+      ['investigation-waiting','planning-waiting','review-blocked','repair-paused','regression-blocked'].includes(status.stage)
+    const blocker = !record.current || status.completion ? null : paused ? job.error : operationalBlocker ? status.nextAction : null
+    const pending = !record.current ? null : blocker ??
+      ((automatic.has(status.stage) && !advisory || plan?.allowed) ? null : status.nextAction)
+    return {...status,jobId:jobId(found.mission),activeRole:record.current && runnable(store,found.mission,plan) && !paused ? status.stage : null,
+      pendingNotification:pending, blocker, worker:job}
+  }
+  const previous = args.expectedRevision === undefined ? 0 : args.expectedRevision
+  if (tool.name === 'submit_mission') {
+    const result = startMission(config, store, args, previous, tracker)
+    return {...result,jobId:jobId(store.read(result.revision).mission)}
   }
   const key = identity(config.repository,args.issue,config.projectId)
-  const previous = args.expectedRevision ?? 0
-  if (tool.name === 'submit_mission') {
-    const result = changeMission(store,'submit',[key,normalizeMarkdown(args.markdown)],previous,true)
-    return {...result,jobId:jobId(store.read(result.revision).mission)}
+  if (tool.name === 'resolve_advisory') {
+    if (!mission || mission.number !== key.number) throw invalid('Specify the active ticket.')
+    if (deliveryPrerequisite(mission)) throw invalid(deliveryPrerequisite(mission))
+    resolveAdvisory(config,mission,store.revisions()[0],args,execute)
+    return {revision:current(config).revision,jobId:jobId(mission)}
+  }
+  if (tool.name === 'approve_merge') {
+    if (!mission || mission.number !== key.number || completion(store, mission)) throw invalid('Specify the active unmerged ticket.')
+    const prerequisite = deliveryPrerequisite(mission)
+    if (prerequisite) throw invalid(prerequisite)
+    approveMerge(store, mission, store.revisions()[0], args, true)
+    return {revision:previous,jobId:jobId(mission)}
+  }
+  if (tool.name === 'continue_repair') {
+    const blocked = mission && repairPause(mission)
+    if (!blocked || mission.number !== key.number || store.revisions()[0] !== previous ||
+        blocked.head !== args.head || blocked.blockerFile !== args.blockerFile ||
+        typeof args.resolution !== 'string' || !args.resolution.trim()) throw invalid('Refresh the paused repair decision and supply its resolution.')
+    const document = `https://github.com/${mission.repository}/issues/${mission.number}\n\n**Retained commit:** ${args.head}\n**Blocker:** ${blocked.blockerFile}\n\n## Resolution\n\n${args.resolution}`
+    const result = changeMission(store,'record',['continue',document],previous,true)
+    return {...result,jobId:jobId(mission)}
   }
   if (tool.name === 'retry_mission') {
     if (!mission || key.number !== mission.number || store.revisions()[0] !== previous) throw invalid('Refresh the active mission revision.')
@@ -109,8 +256,10 @@ export function serviceCall(config, tool, args) {
 // Invoked only inside the project's server-owned runner under an OS flock.
 // The controller can restart independently while an active invocation keeps the lock.
 export function tick(config, execute=execFileSync) {
-  const {mission,revision}=current(config)
-  if (!mission || !automatic.has(mission.stage)) return
+  const {store,mission,revision}=current(config)
+  if (!mission) return
+  const decision = mission.stage === 'approval' ? registeredPlanDecision(config,store,mission) : null
+  if (!runnable(store,mission,decision)) return
   const {path,data}=checkpoint(config,mission)
   const granted = data.failureId && existsSync(path + '.retry-' + data.failureId)
   if (data.revision === revision && !granted && (data.nextAttempt > Date.now() || data.failures >= 3)) return
@@ -119,8 +268,7 @@ export function tick(config, execute=execFileSync) {
   save(path,run)
   try {
     execute(process.execPath,[builder,'run',config.repository,String(mission.number)],{
-      encoding:'utf8',maxBuffer:8*1024*1024,stdio:['ignore','ignore','pipe'],env:{...process.env,EW_BUILDER_WRITER:config.writer,EW_BUILDER_READER:config.reader,
-        EW_BUILDER_NAMESPACE:basename(dirname(config.state)),EW_SERVICE_STATE:config.state,EW_PACK_REVISION:config.packRevision},
+      encoding:'utf8',maxBuffer:8*1024*1024,stdio:['ignore','ignore','pipe'],env:builderEnvironment(config),
     })
     const latest = current(config)
     save(path,{revision:latest.revision,stage:latest.mission.stage,failures:0,

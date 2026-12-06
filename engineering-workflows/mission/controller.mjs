@@ -1,3 +1,4 @@
+import { completion } from './lifecycle.mjs'
 import { readFileSync } from 'node:fs'
 import { hasTemplatePlaceholders } from '../builder/handoff.mjs'
 import { captureApprovalSettings, effectiveApproval, withApprovalLock, resolvedApprovalProject } from './approval-settings.mjs'
@@ -28,11 +29,11 @@ function submit(store, key, text, startedRevision) {
 
 const planTemplate = new URL('../.agents/skills/workflow-plan/references/implementation-plan.md', import.meta.url)
 
-export function planDecision(store, mission, remote = false) {
+export function planDecision(store, mission, remote = false, gh) {
   const grant = effectiveApproval(store, mission, 'plan')
   if (!grant.allowed) return grant
   if (remote || mission.projectId !== undefined) {
-    const project = resolvedApprovalProject(mission)
+    const project = resolvedApprovalProject(mission, gh)
     if (!project.allowed) return project
   }
   const text = operatorFile(store.artifact(mission.plans.at(-1).file))
@@ -66,7 +67,7 @@ function change(store, command, payload, previous, remote) {
   requireInput(previous === latest, 'State advanced. Run status before trying again.', 'stale_revision')
   let mission = latest ? store.read(latest).mission : null
   if (command === 'submit') {
-    requireInput(!mission || mission.stage === 'delivered', 'A mission is already active. Run status to resume it.', 'active_mission')
+    requireInput(!mission || completion(store, mission), 'A mission is already active. Run status to resume it.', 'active_mission')
     mission = submit(store, ...payload, latest + 1)
   } else {
     requireInput(mission, 'No saved mission. Use submit first.')

@@ -67,7 +67,7 @@ test('repair receives saved operator instructions', (t) => {
     {
       stage: 'repair',
       file: 'mission',
-      notes: [{ kind: 'continue', file: 'decision' }],
+      notes: [{ kind: 'continue', file: 'decision', repair: 'review' }],
       plans: [{ approved: 'approved' }],
       candidates: [{ file: 'candidate', reviews: [{ file: 'review' }] }],
     },
@@ -107,7 +107,7 @@ test('unchanged PR refresh needs no workspace container or bundle', async () => 
     },
     stage: (_writer, op) =>
       op === 'packet' ? JSON.stringify({kind: 'delivery', refresh: true, revision: 9})
-        : op === 'delivery-role' ? JSON.stringify({document: 'Existing PR handoff'}) : JSON.stringify({status: 'delivery status', revision: 9}),
+        : op === 'delivery-role' ? JSON.stringify({document: 'Existing PR handoff'}) : JSON.stringify({status: 'delivery status', stage: 'delivery', revision: 9}),
   })
   assert.equal(result, 'delivery status')
   assert.deepEqual(calls, ['inspect'])
@@ -364,7 +364,7 @@ test('a PR session failure reports the publication revision and the original rea
   let failure
   const stage = (_writer, op, data) => {
     if (op === 'packet') return JSON.stringify({kind: 'delivery', refresh: true, revision: 9})
-    if (op === 'deliver') return JSON.stringify({status: 'delivered', revision: 10})
+    if (op === 'deliver') return JSON.stringify({status: 'delivered', stage: 'delivered', revision: 10})
     if (op === 'delivery-role') return JSON.stringify({prompt: 'Publication evidence', revision: 10})
     if (op === 'failure') failure = data
   }
@@ -380,7 +380,7 @@ test('run dispatches Complete only after an eligible passing delivery and resume
     docker:() => 'reader-image',
     stage:(_writer, op, data) => {
       if (op === 'packet') return JSON.stringify(resume ? {kind:'complete',revision:10} : {kind:'delivery',refresh:true,revision:9})
-      if (op === 'deliver') return JSON.stringify({status:'passing delivery',revision:10,autoMerge})
+      if (op === 'deliver') return JSON.stringify({status:'passing delivery',stage:'delivered',revision:10,autoMerge})
       if (op === 'delivery-role') {
         roles.push(data.role)
         return JSON.stringify({document:data.role + ' handoff'})
@@ -529,3 +529,86 @@ test('scratch preflight distinguishes environment failure from a candidate check
     assert.match(failure, restricted ? /fixture probe failed \(exit 126\)/ : /^Builder operation failed with exit 126$/)
   }
 })
+
+test('blocked repair retains a clean candidate without requiring a new commit', () => {
+  const p = {kind:'repair',candidate:'a'.repeat(40),branch:'workflow/issue-7',workspace:'/work'}
+  const document = `**Retained commit:** ${p.candidate}\n**Branch:** ${p.branch}\n**Worktree:** ${p.workspace}\n**Repair blocker:** Need required CI logs.`
+  const git = command => ({'rev-parse':p.candidate,status:'',branch:p.branch})[command]
+  assert.equal(validatedKind(p,git,document),'repair-blocked')
+  assert.throws(()=>validatedKind(p,command=>command==='status'?' M file':git(command),document),/retained candidate workspace/)
+})
+
+for (const classification of ['clean', 'actionable', 'blocked']) {
+  test(`delivery classification dispatches Reviewer and follows the ${classification} path`, async () => {
+    const base = 'a'.repeat(40), original = 'b'.repeat(40), revised = 'c'.repeat(40)
+    const branch = 'workflow/issue-7', workspace = '/root/role-workspaces/implementation'
+    const pr = 'https://github.com/example/demo/pull/8', approved = 'approved-plan.md'
+    let state = 'delivery', head = original, revision = 9, observed = false, workspaceHead
+    const calls = []
+    const result = await drive({
+      root: '/root', source: '/host', writer: 'writer', reader: 'reader',
+      docker(args) {
+        if (args.includes('rev-parse')) return workspaceHead
+        if (args.includes('branch')) return branch
+        if (args.includes('status')) return ''
+        return 'fixture'
+      },
+      stage(_writer, op, data) {
+        if (op === 'packet') {
+          if (state === 'review-blocked') return '{}'
+          workspaceHead = head
+          const kind = state === 'review' ? 'review' : state === 'repair' ? 'repair' : 'delivery'
+          return JSON.stringify({kind, stage: state, revision, base, candidate: head, branch, workspace,
+            refresh: kind === 'delivery', role: kind === 'repair' ? 'implement' : kind,
+            prompt: `${pr} ${approved} saved summary observation ${original}`})
+        }
+        if (op === 'deliver') {
+          assert.equal(state, 'delivery')
+          assert.equal(data.revision, revision)
+          calls.push(`delivery:${head}`)
+          if (!observed) { observed = true; state = 'review'; revision++ }
+          return JSON.stringify({stage: state, revision, status: 'Human-readable publication status', autoMerge: false})
+        }
+        if (op === 'capture') return ''
+        if (op === 'result') {
+          assert.equal(data.revision, revision++)
+          if (data.kind === 'repair') {
+            assert.equal(state, 'repair')
+            head = revised
+            state = 'review'
+          } else {
+            assert.equal(data.kind, 'review')
+            state = data.document.includes('Changes requested') ? 'repair' :
+              data.document.includes('Blocked') ? 'review-blocked' : 'delivery'
+          }
+          return state
+        }
+        if (op === 'delivery-role') {
+          assert.equal(state, 'delivery')
+          assert.equal(data.role, 'pr')
+          calls.push('pr')
+          return JSON.stringify({document: 'PR handoff'})
+        }
+        if (op === 'resume') return state
+        throw Error('Unexpected operation: ' + op)
+      },
+      runRole(_reader, _staging, prompt, _box, sessionId, role) {
+        assert.ok(prompt.includes(pr) && prompt.includes(approved) && prompt.includes(original))
+        calls.push(`${role}:${head}`)
+        if (role === 'implement') {
+          workspaceHead = revised
+          return {sessionId, result: `**Candidate commit:** ${revised}\n**Branch:** ${branch}\n**Worktree:** ${workspace}`}
+        }
+        assert.equal(role, 'review')
+        const verdict = head === revised || classification === 'clean' ? 'Pass' :
+          classification === 'blocked' ? 'Blocked' : 'Changes requested'
+        return {sessionId, result: `**Base commit:** ${base}\n**Verdict:** ${verdict}`}
+      },
+    })
+    const expected = [`delivery:${original}`, `review:${original}`]
+    if (classification === 'actionable') expected.push(`implement:${original}`, `review:${revised}`)
+    if (classification !== 'blocked') expected.push(`delivery:${classification === 'actionable' ? revised : original}`, 'pr')
+    assert.deepEqual(calls, expected)
+    assert.equal(result, classification === 'blocked' ? 'review-blocked' : 'Human-readable publication status')
+  })
+}

@@ -46,7 +46,7 @@ export function deliveryRole(store, saved, role, handoff, observe = observePR) {
   const pointer = receiptPath(role, evidence)
   if (existsSync(pointer)) {
     const receipt = JSON.parse(readFileSync(pointer, 'utf8'))
-    if (role !== 'complete' || authority === undefined || receipt.mergeAuthority === authority)
+    if (role !== 'complete' || authority === undefined || (receipt.mergeAuthority === authority && receipt.mergeCommit === merge && receipt.startedRevision === mission.startedRevision))
       return {document: readFileSync(store.artifact(receipt.file), 'utf8'), sessionId: receipt.sessionId, modelEvidence: receipt.modelEvidence}
   }
   const fields = ['**PR:** ' + url, '**Head:** ' + sha]
@@ -75,7 +75,7 @@ export function deliveryRole(store, saved, role, handoff, observe = observePR) {
   if (authority && field(handoff.document, 'Merge authority') !== authority)
     throw new Error('Completion handoff differs from the observed merge authority.')
   const file = store.saveArtifact(role, handoff.document)
-  const receipt = {revision, role, sessionId: handoff.sessionId, file, head: sha, mergeAuthority: authority, modelEvidence: handoff.modelEvidence}
+  const receipt = {revision, role, sessionId: handoff.sessionId, file, head: sha, startedRevision: mission.startedRevision, mergeCommit: merge, mergeAuthority: authority, modelEvidence: handoff.modelEvidence}
   const scratch = mkdtempSync(join(store.root, '.delivery-role-'))
   try {
     writeFileSync(join(scratch, 'receipt'), JSON.stringify(receipt), {mode: 0o600})

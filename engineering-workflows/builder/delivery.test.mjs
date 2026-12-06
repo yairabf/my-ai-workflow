@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
+import { deliver, recordResult } from './mission-role.mjs'
+import { openStore } from '../mission/store.mjs'
+import { serviceCall, serviceTools } from '../mission/service.mjs'
+import { record } from '../mission/transitions.mjs'
 import { publishCandidate } from './delivery.mjs'
 import { saveDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { saveRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
@@ -72,7 +76,8 @@ test('publishes only the reviewed bundle, recovers the same PR and detects a mov
     `#!/usr/bin/env node
 const fs=require('node:fs')
 const args=process.argv.slice(2), path=${JSON.stringify(pr)}, details=${JSON.stringify(details)}
-if(args[0]==='api' && args[1]==='--hostname'){
+if(args[0]==='api' && args[1]==='repos/example/demo') console.log('{"id":101,"full_name":"example/demo"}')
+else if(args[0]==='api' && args[1]==='--hostname'){
   if(args.includes('user')) console.log(process.env.EW_TEST_ACCOUNT || 'alice')
   else if(args.at(-1).includes('/rules/')) console.log('[]')
   else if(args.at(-1).endsWith('/protection')) console.log('{}')
@@ -81,7 +86,8 @@ if(args[0]==='api' && args[1]==='--hostname'){
 else if(args[1]==='list') console.log(fs.existsSync(path)?'['+fs.readFileSync(path,'utf8')+']':'[]')
 else if(args[1]==='create'){details.body=fs.readFileSync(args[args.indexOf('--body-file')+1],'utf8');fs.writeFileSync(path,JSON.stringify(details),{flag:'wx'});console.log(details.url)}
 else if(args[1]==='edit'){const d=JSON.parse(fs.readFileSync(path));d.body=fs.readFileSync(args[args.indexOf('--body-file')+1],'utf8');fs.writeFileSync(path,JSON.stringify(d))}
-else if(args[1]==='view'){const d=JSON.parse(fs.readFileSync(path)); console.log(args.includes('--jq')?d.headRefOid:JSON.stringify(d))}
+else if(args[1]==='checks') {const d=JSON.parse(fs.readFileSync(path)); const records=d.required||[{name:'verify',state:'SUCCESS',bucket:'pass'}]; console.log(JSON.stringify(records)); if(records.some(c=>c.bucket==='fail'))process.exit(1); if(records.some(c=>c.bucket==='pending'))process.exit(8)}
+else if(args[1]==='view'){const d=JSON.parse(fs.readFileSync(path)); if(d.followPush){d.headRefOid=require('node:child_process').execFileSync('git',['--git-dir='+${JSON.stringify(remote)},'rev-parse','refs/heads/workflow/issue-7'],{encoding:'utf8'}).trim();fs.writeFileSync(path,JSON.stringify(d))} console.log(args.includes('--jq')?d.headRefOid:JSON.stringify(d))}
 else if(args[0]==='api' && args[1]==='--paginate'){
   const d=JSON.parse(fs.readFileSync(path)); const isRuns=args.at(-1).includes('/runs?')
   const entries=isRuns?(d.workflowRuns||[]):(d.workflows||[])
@@ -89,6 +95,7 @@ else if(args[0]==='api' && args[1]==='--paginate'){
 }
 else if(args[0]==='api' && args[1]==='graphql'){
   const d=JSON.parse(fs.readFileSync(path)); if(d.reviewUnavailable) process.exit(1); const page=nodes=>({pageInfo:{hasNextPage:false},nodes})
+  if(args.some(arg=>arg.startsWith('query=mutation'))){const id=args.find(arg=>arg.startsWith('id=')).slice(3);const thread=d.threads.find(t=>t.id===id);if(!thread.viewerCanResolve)process.exit(1);thread.isResolved=true;d.mutations=(d.mutations||0)+1;fs.writeFileSync(path,JSON.stringify(d));console.log(JSON.stringify({data:{resolveReviewThread:{thread:{id,isResolved:true}}}}));process.exit(0)}
   console.log(JSON.stringify({data:{repository:{pullRequest:{headRefOid:d.headRefOid,comments:page(d.comments||[]),reviews:page([]),reviewThreads:page(d.threads||[])}}}}))
 }
 else process.exit(1)
@@ -121,7 +128,7 @@ else process.exit(1)
       },
     ],
   }
-  const store = { artifact: (name) => join(dir, name) }
+  const store = { root: dir, artifact: (name) => join(dir, name) }
   for (const file of ['approved.md', 'checks.md', 'review.md']) writeFileSync(store.artifact(file), file)
   const first = publishCandidate(m, store, bundle)
   assert.equal(first.kind, 'delivery')
@@ -169,7 +176,7 @@ else process.exit(1)
   const fingerprint = resolved.document.match(/\*\*Advisory evidence:\*\* ([a-f0-9]{64})/)[1]
   m.delivery.push({ pr: url, head: sha, advisory: 'Resolved', advisoryEvidence:fingerprint, verificationChecks:['verify'], file: 'resolved.md' })
   writeFileSync(store.artifact('resolved.md'), resolved.document + '\n')
-  assert.deepEqual(publishCandidate(m, store, bundle), resolved)
+  assert.deepEqual(publishCandidate(m, store, bundle), {...resolved, kind: 'delivery-repair'})
   changed.statusCheckRollup[0].conclusion = 'SUCCESS'
   writeFileSync(pr, JSON.stringify(changed))
   const refreshed = publishCandidate(m, store, bundle)
@@ -223,6 +230,7 @@ else process.exit(1)
   live.statusCheckRollup = [{name:'verify',conclusion:'FAILURE'}]
   writeFileSync(pr,JSON.stringify(live))
   const blocked = publishCandidate(m,store,bundle)
+  assert.equal(blocked.kind,'delivery-repair')
   assert.match(blocked.document,/CI:\*\* Failed/)
   assert.match(blocked.document,/Delivery readiness:\*\* Pending/)
   assert.match(blocked.document,/Advisory review:\*\* Skipped/)
@@ -230,8 +238,28 @@ else process.exit(1)
   const gateArgs = [gate,'example/demo','1','main','workflow/issue-7',repaired,'pending','verify']
   const runGate = () => execFileSync(process.execPath,gateArgs,{cwd:dir,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
   assert.throws(runGate,error=>error.status===1 && error.stdout.trim()==='Diagnose and repair')
+  for (const [checks,ci] of [
+    [[{name:'verify',conclusion:'SUCCESS'},{name:'other',conclusion:'FAILURE'}],'Failed'],
+    ...['ERROR','CANCELLED','TIMED_OUT','ACTION_REQUIRED','STALE','STARTUP_FAILURE'].map(conclusion => [[{name:'verify',conclusion}],'Failed']),
+    [[{name:'other',conclusion:'FAILURE'}],'Failed'],
+    [null,'Unavailable'],
+  ]) {
+    live.statusCheckRollup=checks
+    writeFileSync(pr,JSON.stringify(live))
+    if (!checks || checks.some(c=>c.name==='other')) {
+      assert.throws(()=>publishCandidate(m,store,bundle), /CI rollup unavailable|CI failed outside/)
+      continue
+    }
+    const observation=publishCandidate(m,store,bundle)
+    assert.match(observation.document,new RegExp('CI:\\*\\* '+ci))
+    assert.match(observation.document,/Delivery readiness:\*\* Pending/)
+    assert.equal(observation.kind, checks?.length === 1 && checks[0].name === 'verify' ? 'delivery-repair' : 'delivery')
+  }
+  live.statusCheckRollup=[{name:'verify',conclusion:'FAILURE'}]
+  writeFileSync(pr,JSON.stringify(live))
   saveDeliverySettings(dir,{...settings,ci:{mode:'non-blocking',checks:null}})
   const nonBlocking = publishCandidate(m,store,bundle)
+  assert.equal(nonBlocking.kind,'delivery')
   assert.match(nonBlocking.document,/CI:\*\* Failed/)
   assert.match(nonBlocking.document,/Delivery readiness:\*\* Pass/)
   assert.equal(runGate(),'Pass')
@@ -239,8 +267,23 @@ else process.exit(1)
   live.threads=[{id:'thread',isResolved:false,isOutdated:false,comments:page([{id:'thread-comment',url:url+'#discussion_r1',body:'Consider checking null handling.'}])}]
   writeFileSync(pr,JSON.stringify(live))
   const advisoryResult=publishCandidate(m,store,bundle)
+  assert.equal(advisoryResult.kind,'delivery')
   assert.match(advisoryResult.document,/Consider checking null handling/)
   assert.match(advisoryResult.document,/Delivery readiness:\*\* Pass/)
+  const findingHistory = JSON.parse(advisoryResult.document.match(/\*\*Finding dispositions:\*\* (.+)/)[1])
+  assert.equal(findingHistory.length,1)
+  m.delivery.push({pr:url,head:sha,file:'historical.md',advisory:'Resolved',
+    findings:findingHistory.map(f=>({...f,addressed:sha}))})
+  saveDeliverySettings(dir,{...settings,review:'blocking'})
+  live.statusCheckRollup=[{name:'verify',status:'IN_PROGRESS'}]
+  writeFileSync(pr,JSON.stringify(live))
+  const unrelatedRepair=publishCandidate(m,store,bundle)
+  assert.equal(unrelatedRepair.kind,'delivery-repair')
+  assert.match(unrelatedRepair.document,/CI:\*\* Pending/)
+  assert.match(unrelatedRepair.document,/Delivery readiness:\*\* Pending/)
+  assert.equal(JSON.parse(unrelatedRepair.document.match(/\*\*Finding dispositions:\*\* (.+)/)[1])[0].verifiedHead,null)
+  m.delivery.pop()
+  saveDeliverySettings(dir,{...settings,ci:{mode:'non-blocking',checks:null},review:'advisory'})
   live.reviewUnavailable=true
   writeFileSync(pr,JSON.stringify(live))
   const unavailable=publishCandidate(m,store,bundle)
@@ -252,22 +295,343 @@ else process.exit(1)
   saveDeliverySettings(dir,{...settings,review:'blocking'})
   const greenWithoutReview=publishCandidate(m,store,bundle)
   assert.match(greenWithoutReview.document,/Delivery readiness:\*\* Pending/)
+  assert.doesNotMatch(greenWithoutReview.document,/Advisory decision:/)
   const greenFingerprint=greenWithoutReview.document.match(/Advisory evidence:\*\* ([a-f0-9]{64})/)[1]
   const resolution='https://github.com/example/demo/issues/7\n**PR:** '+url+'\n**Head:** '+repaired+'\n**Advisory review:** Resolved\n**Advisory evidence:** '+greenFingerprint+'\n## Evidence\nObserved green job.'
   assert.throws(()=>publishCandidate(m,store,bundle,resolution),/Advisory check is not ready/)
   gateArgs[6]='resolved'
   assert.throws(runGate,error=>error.status===1 && error.stdout.trim()==='Pending')
   const posted={id:'posted',url:url+'#issuecomment-42',body:'OpenCodeReview completed.'}
+  live.threads=[]
   live.comments=[posted,{id:'completion',author:{login:'github-actions'},body:
     '<!-- ew-ocr:v1 '+repaired+' 456 1 -->\nOpenCodeReview summary: '+posted.url}]
   live.workflows=[detachedWorkflow]
   live.workflowRuns=[detachedRun()]
   writeFileSync(pr,JSON.stringify(live))
+  saveDeliverySettings(dir,{...settings,review:'advisory'})
+  const advisorySummary=publishCandidate(m,store,bundle)
+  assert.equal(advisorySummary.kind,'delivery')
+  assert.match(advisorySummary.document,/OpenCodeReview completed/)
+  saveDeliverySettings(dir,{...settings,review:'blocking'})
   const postedReview=publishCandidate(m,store,bundle)
+  assert.equal(postedReview.kind,'delivery-review')
+  assert.doesNotMatch(postedReview.document,/Advisory decision:/)
   const postedFingerprint=postedReview.document.match(/Advisory evidence:\*\* ([a-f0-9]{64})/)[1]
+  const summaries = JSON.parse(postedReview.document.match(/\*\*Finding dispositions:\*\* (.+)/)[1])
+  assert.throws(()=>publishCandidate(m,store,bundle,resolution.replace(greenFingerprint,postedFingerprint)),/Independent summary classification/)
+  m.delivery.push({pr:url,head:repaired,file:'summary-observation',advisoryEvidence:postedFingerprint,findings:summaries})
+  const candidateReview = m.candidates.at(-1).reviews.at(-1)
+  Object.assign(candidateReview,{classification:postedFingerprint,observation:'summary-observation',findings:summaries.map(f=>f.evidence)})
+  const classified = publishCandidate(m,store,bundle)
+  assert.equal(classified.kind,'delivery')
+  assert.doesNotMatch(classified.document,/Advisory decision:/)
+  assert.match(classified.document,/Delivery readiness:\*\* Pass/)
+  posted.body='Actionable missing null handling.'
+  writeFileSync(pr,JSON.stringify(live))
+  assert.equal(publishCandidate(m,store,bundle).kind,'delivery-review')
+  posted.body='OpenCodeReview completed.'
+  writeFileSync(pr,JSON.stringify(live))
   const resolvedReview=publishCandidate(m,store,bundle,resolution.replace(greenFingerprint,postedFingerprint))
   assert.match(resolvedReview.document,/Delivery readiness:\*\* Pass/)
   assert.equal(runGate(),'Pass')
+  // An outdated but still open thread also requires exact-head corroboration.
+  live.threads=[{id:'fixed-thread',isResolved:false,isOutdated:true,viewerCanResolve:true,
+    comments:page([{id:'fixed-comment',url:url+'#discussion_r2',body:'Missing validation'}])}]
+  writeFileSync(pr,JSON.stringify(live))
+  const open=publishCandidate(m,store,bundle)
+  const openFingerprint=open.document.match(/Advisory evidence:\*\* ([a-f0-9]{64})/)[1]
+  const openFindings=JSON.parse(open.document.match(/Finding dispositions:\*\* (.+)/)[1])
+  assert.equal(openFindings.length,2)
+  m.delivery.push({pr:url,head:repaired,file:'open-observation',advisoryEvidence:openFingerprint,findings:openFindings})
+  Object.assign(candidateReview,{classification:openFingerprint,observation:'open-observation',findings:openFindings.map(f=>f.evidence)})
+  // Exercise the actual writer dispatch and durable controller recording after independent review.
+  const lifecycle = openStore(join(dir,'mission-state'),fileURLToPath(new URL('../',import.meta.url)),true)
+  const seed = structuredClone(m)
+  const artifact = (kind, text) => lifecycle.saveArtifact(kind,text)
+  Object.assign(seed,{projectId:101,stage:'delivery',file:artifact('mission','Fixture mission'),brief:artifact('brief','Fixture brief'),notes:[],round:0,failedRepairs:0,startedRevision:1})
+  seed.ready.file=artifact('ready','Fixture ready')
+  seed.plans=[{file:artifact('plan','Fixture plan'),approved:artifact('approved-plan','Fixture approved plan')}]
+  seed.delivery=[]
+  for (const c of seed.candidates) {
+    c.worktree=join(dir,'implementation')
+    c.round=0
+    c.file=artifact('candidate',c.sha)
+    c.evidence=artifact('checks',c.sha)
+    c.reviews=[{verdict:'Pass',file:artifact('review',c.sha)}]
+  }
+  const current=seed.candidates.at(-1)
+  const observation=artifact('delivery',open.document)
+  seed.delivery.push({pr:url,head:repaired,file:observation,advisoryEvidence:openFingerprint,findings:openFindings})
+  Object.assign(current.reviews[0],{classification:openFingerprint,observation,findings:openFindings.map(f=>f.evidence)})
+  lifecycle.save(1,'a'.repeat(64),seed)
+  const key={repository:m.repository,number:m.number}
+  const dispatch=()=> {
+    deliver(dir,key,{revision:lifecycle.revisions()[0]},(mission,state)=>publishCandidate(mission,state,bundle))
+    return lifecycle.read(lifecycle.revisions()[0]).mission
+  }
+  const classify=(state, verdict='Pass')=> {
+    const result=state.delivery.at(-1)
+    recordResult(dir,key,{revision:lifecycle.revisions()[0],kind:'review',document:[
+      'https://github.com/example/demo/issues/7',
+      '**Candidate:** '+state.candidates.at(-1).sha,'**Mission and approved plan:** '+seed.plans[0].approved,
+      '**Target and base:** example/demo','**Base branch:** main','**Base commit:** '+base,
+      '**Verdict:** '+verdict+' - fixture independent review',
+      ...(state.candidates.at(-1).round ? ['## Repair review',state.candidates.at(-1).file+' '+state.candidates.at(-1).requestedBy.file] : []),
+      '**Corroborated findings:** '+JSON.stringify((result.findings ?? []).map(f=>f.evidence)),
+      '## Acceptance criteria','Fixture passed','## Thermo review and required changes','None',
+      'Observation: '+result.file,
+    ].join('\n\n')})
+  }
+  const denied = JSON.parse(readFileSync(pr,'utf8'))
+  denied.threads[0].viewerCanResolve = false
+  writeFileSync(pr,JSON.stringify(denied))
+  const deniedClassification = dispatch()
+  assert.equal(deniedClassification.stage,'review')
+  classify(deniedClassification)
+  const permissionWait = dispatch()
+  assert.equal(permissionWait.stage,'delivery')
+  assert.equal(permissionWait.delivery.at(-1).outcome,'wait')
+  assert.match(permissionWait.delivery.at(-1).resolutionBlocker,/Restore permission/)
+  const status = () => serviceCall({state:lifecycle.root,repository:m.repository,projectId:101},serviceTools[1],{})
+  const waiting = status()
+  assert.equal(waiting.blocker,permissionWait.delivery.at(-1).resolutionBlocker)
+  assert.equal(waiting.pendingNotification,waiting.blocker)
+  assert.equal(waiting.pendingDecision,null)
+  assert.equal(waiting.activeRole,'delivery')
+  assert.equal(JSON.parse(readFileSync(pr,'utf8')).threads[0].isResolved,false)
+  denied.threads[0].viewerCanResolve = true
+  writeFileSync(pr,JSON.stringify(denied))
+  const restored = dispatch()
+  assert.equal(restored.stage,'review')
+  classify(restored)
+  // Fail the writer after the remote closure observation, before controller recording.
+  const priorRevision = lifecycle.revisions()[0]
+  const interruptDelivery = (revision, journals) => {
+    const interrupted = `
+    import { deliver } from ${JSON.stringify(new URL('./mission-role.mjs',import.meta.url).href)}
+    import { publishCandidate } from ${JSON.stringify(new URL('./delivery.mjs',import.meta.url).href)}
+    deliver(${JSON.stringify(dir)},${JSON.stringify(key)},{revision:${revision}},(mission,state)=> {
+      const result = publishCandidate(mission,state,${JSON.stringify(bundle)})
+      if (result.resolutionJournals.length !== ${journals}) { console.error(result); process.exit(2) }
+      process.kill(process.pid,'SIGKILL')
+    })`
+  assert.throws(() => execFileSync(process.execPath,['--input-type=module','-e',interrupted]), error => error.signal === 'SIGKILL')
+  }
+  interruptDelivery(priorRevision,1)
+  assert.equal(lifecycle.revisions()[0],priorRevision)
+  const reopened = JSON.parse(readFileSync(pr,'utf8'))
+  assert.equal(reopened.threads[0].isResolved,true)
+  reopened.threads[0].isResolved=false
+  writeFileSync(pr,JSON.stringify(reopened))
+  const restarted = dispatch()
+  assert.equal(restarted.delivery.at(-1).resolutionRecovery,true)
+  assert.equal(JSON.parse(readFileSync(pr,'utf8')).threads[0].isResolved,false)
+  assert.equal(JSON.parse(readFileSync(pr,'utf8')).mutations,reopened.mutations)
+  classify(restarted)
+  // Interrupt the reconciliation mutation too; its new journal must invalidate
+  // the very review that just authorized it if the thread reopens again.
+  interruptDelivery(lifecycle.revisions()[0],2)
+  const reopenedAgain = JSON.parse(readFileSync(pr,'utf8'))
+  assert.equal(reopenedAgain.threads[0].isResolved,true)
+  reopenedAgain.threads[0].isResolved=false
+  writeFileSync(pr,JSON.stringify(reopenedAgain))
+  const recoveredAgain=dispatch()
+  assert.equal(recoveredAgain.delivery.at(-1).resolutionRecovery,true)
+  assert.equal(JSON.parse(readFileSync(pr,'utf8')).mutations,reopenedAgain.mutations)
+  classify(recoveredAgain)
+  const closedState=dispatch()
+  assert.equal(closedState.stage,'review')
+  assert.equal(closedState.delivery.at(-1).outcome,'classify')
+  assert.equal(JSON.parse(readFileSync(pr,'utf8')).threads[0].isResolved,true)
+  classify(closedState)
+  const readyState=dispatch()
+  assert.equal(readyState.stage,'regression')
+  assert.equal(readyState.delivery.at(-1).outcome,'ready')
+  assert.equal(status().blocker,null)
+  assert.equal(status().pendingNotification,null)
+  const recoveryJournal=join(lifecycle.root,'thread-resolution-'+'b'.repeat(64)+'.json')
+  writeFileSync(recoveryJournal,JSON.stringify({head:repaired,thread:'fixed-thread',fingerprint:openFingerprint}))
+  // Resume delivery with an uncertain prior mutation, as after a controller restart.
+  readyState.stage='delivery'
+  lifecycle.save(lifecycle.revisions()[0]+1,'b'.repeat(64),readyState)
+  const recoveryState=dispatch()
+  assert.equal(recoveryState.stage,'review')
+  assert.equal(recoveryState.delivery.at(-1).outcome,'classify')
+  assert.equal(recoveryState.delivery.at(-1).resolutionRecovery,true)
+  assert.ok(existsSync(recoveryJournal))
+  classify(recoveryState)
+  assert.equal(dispatch().stage,'regression')
+  assert.ok(!existsSync(recoveryJournal))
+  // A recovery review can require a code correction before reconciliation.
+  const needsRepair = lifecycle.read(lifecycle.revisions()[0]).mission
+  needsRepair.stage = 'delivery'
+  lifecycle.save(lifecycle.revisions()[0]+1,'f'.repeat(64),needsRepair)
+  writeFileSync(recoveryJournal,JSON.stringify({head:repaired,thread:'fixed-thread',fingerprint:openFingerprint}))
+  const rejectedRecovery = dispatch()
+  classify(rejectedRecovery,'Changes requested')
+  const requested = lifecycle.read(lifecycle.revisions()[0]).mission
+  assert.equal(requested.stage,'repair')
+  const priorCandidate = requested.candidates.at(-1)
+  git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','recovery repair','--allow-empty')
+  const correction = git('rev-parse','HEAD')
+  git('bundle','create',bundle,'HEAD')
+  recordResult(dir,key,{revision:lifecycle.revisions()[0],kind:'repair',document:[
+    'https://github.com/example/demo/issues/7',
+    '**Approved plan:** '+seed.plans[0].approved,
+    '**Target:** example/demo','**Branch:** '+priorCandidate.branch,
+    '**Worktree:** '+priorCandidate.worktree,'**Candidate commit:** '+correction,
+    '## Repair details',priorCandidate.reviews.at(-1).file+' '+repaired,
+    '## Verification','Fixture correction tested.',
+  ].join('\n\n')})
+  classify(lifecycle.read(lifecycle.revisions()[0]).mission)
+  const repairPR = JSON.parse(readFileSync(pr,'utf8'))
+  repairPR.followPush = true
+  repairPR.threads[0].isResolved = false
+  repairPR.statusCheckRollup = [{name:'verify',status:'IN_PROGRESS'}]
+  repairPR.required = [{name:'verify',state:'PENDING',bucket:'pending'}]
+  writeFileSync(pr,JSON.stringify(repairPR))
+  const published = dispatch()
+  assert.equal(git('--git-dir='+remote,'rev-parse','refs/heads/workflow/issue-7'),correction)
+  assert.equal(published.stage,'review')
+  assert.equal(published.delivery.at(-1).head,correction)
+  assert.equal(published.delivery.at(-1).pr,url)
+  assert.equal(published.delivery.at(-1).resolutionRecovery,true)
+  assert.equal(published.delivery.at(-1).ci,'Pending')
+  assert.equal(JSON.parse(readFileSync(pr,'utf8')).threads[0].isResolved,false)
+  assert.ok(existsSync(recoveryJournal))
+  classify(published)
+  assert.equal(dispatch().stage,'delivery')
+  assert.ok(!existsSync(recoveryJournal))
+  const correctedPR = JSON.parse(readFileSync(pr,'utf8'))
+  assert.equal(correctedPR.threads[0].isResolved,true)
+  delete correctedPR.followPush
+  writeFileSync(pr,JSON.stringify(correctedPR))
+  // A different observed PR head must enter fresh review, not retry the mutation.
+  const movedState = lifecycle.read(lifecycle.revisions()[0]).mission
+  movedState.stage = 'delivery'
+  lifecycle.save(lifecycle.revisions()[0]+1,'e'.repeat(64),movedState)
+  writeFileSync(recoveryJournal,JSON.stringify({head:repaired,thread:'fixed-thread',fingerprint:openFingerprint}))
+  const movedPR = JSON.parse(readFileSync(pr,'utf8'))
+  delete movedPR.required
+  movedPR.headRefOid = sha
+  writeFileSync(pr,JSON.stringify(movedPR))
+  assert.equal(dispatch().stage,'delivery-head-changed')
+  assert.ok(existsSync(recoveryJournal))
+  recordResult(dir,key,{revision:lifecycle.revisions()[0],kind:'candidate',document:[
+    'https://github.com/example/demo/issues/7',
+    '**Approved plan:** '+seed.plans[0].approved,
+    '**Target:** example/demo','**Branch:** workflow/issue-7',
+    '**Worktree:** '+join(dir,'recovered-head'), '**Candidate commit:** '+sha,
+    '## Verification','Fixture fetched current head.',
+  ].join('\n\n')})
+  classify(lifecycle.read(lifecycle.revisions()[0]).mission)
+  const movedRecovery = dispatch()
+  assert.equal(movedRecovery.stage,'review')
+  assert.equal(movedRecovery.delivery.at(-1).resolutionRecovery,true)
+  assert.ok(existsSync(recoveryJournal))
+  classify(movedRecovery)
+  assert.equal(dispatch().stage,'delivery')
+  assert.ok(!existsSync(recoveryJournal))
+  // Drive actual controller delivery with host-required CI outside local names.
+  const ciState = lifecycle.read(lifecycle.revisions()[0]).mission
+  ciState.stage = 'delivery'
+  lifecycle.save(lifecycle.revisions()[0]+1,'c'.repeat(64),ciState)
+  saveDeliverySettings(dir,{...settings,review:'skip'})
+  const hostCI = JSON.parse(readFileSync(pr,'utf8'))
+  hostCI.statusCheckRollup = [{name:'verify',conclusion:'SUCCESS'},{name:'host-required',status:'IN_PROGRESS'}]
+  hostCI.required = [{name:'host-required',state:'PENDING',bucket:'pending'}]
+  writeFileSync(pr,JSON.stringify(hostCI))
+  assert.equal(dispatch().stage,'delivery')
+  hostCI.statusCheckRollup[1] = {name:'host-required',conclusion:'TIMED_OUT'}
+  hostCI.required[0] = {name:'host-required',state:'TIMED_OUT',bucket:'fail'}
+  writeFileSync(pr,JSON.stringify(hostCI))
+  saveDeliverySettings(dir,{...settings,review:'skip',ci:{mode:'non-blocking',checks:null}})
+  assert.equal(dispatch().stage,'regression')
+  const pendingRepair = lifecycle.read(lifecycle.revisions()[0]).mission
+  pendingRepair.stage = 'delivery'
+  lifecycle.save(lifecycle.revisions()[0]+1,'d'.repeat(64),pendingRepair)
+  saveDeliverySettings(dir,{...settings,review:'skip'})
+  const repairState = dispatch()
+  assert.equal(repairState.stage,'repair')
+  assert.equal(repairState.delivery.at(-1).outcome,'repair')
+  assert.equal(repairState.delivery.at(-1).pr,url)
+  assert.match(readFileSync(lifecycle.artifact(repairState.delivery.at(-1).file),'utf8'), /Host required: host-required: TIMED_OUT/)
+  saveDeliverySettings(dir,{...settings,review:'blocking'})
+  // Restore the external fixture for the focused publication assertions below.
+  writeFileSync(pr,JSON.stringify(live))
+  const closed=publishCandidate(m,store,bundle)
+  assert.equal(JSON.parse(readFileSync(pr,'utf8')).threads[0].isResolved,true)
+  assert.doesNotMatch(closed.document,/Advisory decision:/)
+  assert.equal(closed.kind,'delivery-review')
+  for (const path of closed.resolutionJournals) rmSync(path)
+  const closedFingerprint=closed.document.match(/Advisory evidence:\*\* ([a-f0-9]{64})/)[1]
+  const closedFindings=JSON.parse(closed.document.match(/Finding dispositions:\*\* (.+)/)[1])
+  m.delivery.push({pr:url,head:repaired,file:'closed-observation',advisoryEvidence:closedFingerprint,findings:closedFindings})
+  Object.assign(candidateReview,{classification:closedFingerprint,observation:'closed-observation',findings:closedFindings.map(f=>f.evidence)})
+  const afterClosure=publishCandidate(m,store,bundle)
+  const recorded = structuredClone(m)
+  const recordingStore = {...store, saveArtifact: (kind, text) => {
+    const name = kind+'-recorded.md'
+    writeFileSync(store.artifact(name),text)
+    return name
+  }}
+  recorded.stage = 'delivery'
+  record(recorded,afterClosure.kind,afterClosure.document,recordingStore)
+  assert.equal(recorded.delivery.at(-1).outcome,'ready')
+  assert.equal(recorded.stage,'regression')
+  recorded.stage = 'delivery'
+  assert.throws(() => record(recorded,afterClosure.kind,
+    afterClosure.document.replace('**Delivery readiness:** Pass','**Delivery readiness:** Pending'),recordingStore), /readiness evidence/)
+  const before = structuredClone(recorded)
+  for (const contradictory of [
+    afterClosure.document.replace('**Delivery outcome:** ready','**Delivery outcome:** decision')
+      .replace('**Delivery readiness:** Pass','**Delivery readiness:** Pending'),
+    afterClosure.document.replace('## Evidence','**Advisory decision:** Required\n\n## Evidence'),
+  ]) {
+    assert.throws(() => record(recorded,afterClosure.kind,contradictory,recordingStore), /outcome does not match dispatch/)
+    assert.deepEqual(recorded,before)
+  }
+  const decisionDocument = afterClosure.document.replace('**Delivery outcome:** ready','**Delivery outcome:** decision')
+    .replace('**Delivery readiness:** Pass','**Delivery readiness:** Pending')
+    .replace(/^\*\*Advisory review:\*\* .+$/m,'**Advisory review:** Pending')
+    .replace('## Evidence','**Advisory decision:** Required\n\n## Evidence')
+  for (const document of [decisionDocument, decisionDocument.replace('**Delivery outcome:** decision\n','')]) {
+    const decisionMission = structuredClone(before)
+    record(decisionMission,afterClosure.kind,document,recordingStore)
+    assert.equal(decisionMission.delivery.at(-1).outcome,'decision')
+    assert.equal(decisionMission.delivery.at(-1).advisoryDecision,undefined)
+    assert.equal(decisionMission.stage,'delivery')
+  }
+  assert.match(afterClosure.document,/Delivery readiness:\*\* Pass/)
+  assert.doesNotMatch(afterClosure.document,/Advisory decision:/)
+  const journal = join(dir,'thread-resolution-'+'a'.repeat(64)+'.json')
+  writeFileSync(journal,JSON.stringify({head:repaired,thread:'fixed-thread',fingerprint:openFingerprint}))
+  const recovery = publishCandidate(m,store,bundle)
+  assert.equal(recovery.kind,'delivery-review')
+  assert.match(recovery.document,/Thread resolution recovery:/)
+  assert.match(recovery.document,/Delivery readiness:\*\* Pending/)
+  assert.ok(existsSync(journal))
+  const recoveryFindings = JSON.parse(recovery.document.match(/\*\*Finding dispositions:\*\* (.+)/)[1])
+  assert.equal(recoveryFindings.length,2)
+  m.delivery.push({pr:url,head:repaired,file:'recovery-observation',advisoryEvidence:closedFingerprint,
+    findings:recoveryFindings,resolutionRecovery:true})
+  Object.assign(candidateReview,{classification:closedFingerprint,observation:'recovery-observation',findings:recoveryFindings.map(f=>f.evidence)})
+  candidateReview.findings = recoveryFindings.slice(0,1).map(f=>f.evidence)
+  assert.equal(publishCandidate(m,store,bundle).kind,'delivery-review')
+  assert.ok(existsSync(journal))
+  candidateReview.findings = recoveryFindings.map(f=>f.evidence)
+  live.threads[0].isResolved = true
+  posted.body = 'Changed during reconciliation.'
+  writeFileSync(pr,JSON.stringify(live))
+  assert.equal(publishCandidate(m,store,bundle).kind,'delivery-review')
+  assert.ok(existsSync(journal))
+  posted.body = 'OpenCodeReview completed.'
+  writeFileSync(pr,JSON.stringify(live))
+  const recovered = publishCandidate(m,store,bundle)
+  assert.match(recovered.document,/Delivery readiness:\*\* Pass/)
+  assert.ok(existsSync(journal))
+  assert.ok(recovered.resolutionJournals.includes(journal))
+  rmSync(journal)
   saveDeliverySettings(dir,{...settings,account:'other'})
   assert.equal(publishCandidate(m,store,bundle).kind,'manual')
 })
@@ -322,13 +686,13 @@ test('trusted merge gate checks grants, live required CI, moved heads, and host 
   const { mergeReviewedPR } = await import('./merge.mjs')
   const { saveApprovalSettings, readApprovalSettings } = await import('../mission/approval-settings.mjs')
   const { openStore } = await import('../mission/store.mjs')
-  for (const scenario of ['pass','late-grant','revoked','reissued','pending','failed','moved','refused','lost','repair-limit','human','advisory-rerun','new-finding','reopened-thread','incomplete-review','legacy-disposition','detached-rerun','detached-queued','detached-other','skipped-verify','missing-verify','replaced-project','configured-skip','configured-nonblocking','configured-protected','configured-blocking-no-summary']) {
+  for (const scenario of ['manual-pass','manual-stale','manual-failed','manual-rerun','manual-required-changed','manual-renewed','legacy-verification','pass','late-grant','revoked','reissued','pending','failed','moved','refused','lost','repair-limit','human','advisory-rerun','new-finding','reopened-thread','incomplete-review','legacy-disposition','detached-rerun','detached-queued','detached-other','skipped-verify','missing-verify','replaced-project','configured-skip','configured-nonblocking','configured-protected','configured-blocking-no-summary']) {
     const dir = mkdtempSync(join(tmpdir(), 'ew-merge-' + scenario + '-'))
     t.after(() => rmSync(dir, {recursive:true, force:true}))
     const store = openStore(join(dir,'state'), process.cwd(), true)
     const projectId = 42
     const repository = 'example/demo', sha = 'a'.repeat(40), url = 'https://github.com/example/demo/pull/1'
-    saveApprovalSettings(store, repository, {plan:false, merge: !['late-grant','human'].includes(scenario)},projectId)
+    saveApprovalSettings(store, repository, {plan:false, merge: !scenario.startsWith('manual-') && !['late-grant','human'].includes(scenario)},projectId)
     const live = {url, headRefOid:sha, headRefName:'workflow/issue-7', baseRefName:'main', isCrossRepository:false,
       headRepositoryOwner:{login:'example'}, headRepository:{name:'demo'}, state:'OPEN', isDraft:false,
       mergeStateStatus:'CLEAN', statusCheckRollup:[{name:'verify',conclusion:'SUCCESS'}]}
@@ -381,10 +745,22 @@ console.log(args.includes('user')?'alice':args.at(-1).includes('/rules/')?'[]':a
     }
     if (!mission.ready.checkout) execFileSync('git',['init','-q',dir])
     acceptedRegression(mission, mission.ready.checkout ?? dir)
+    const {checkEvidence} = await import('./check-evidence.mjs')
+    const {readDeliverySettings} = await import('../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs')
+    const policy = configured ? readDeliverySettings(mission.ready.checkout) : null
+    mission.delivery[0].verificationEvidence = checkEvidence(sha, live.statusCheckRollup,
+      policy?.ci.mode === 'non-blocking' ? null : [{name:'verify',bucket:'pass',state:'SUCCESS'}],policy)
     store.save(1, 'fixture', mission)
     if (['revoked','reissued'].includes(scenario)) saveApprovalSettings(store, repository, {plan:false, merge:false},projectId)
     if (['late-grant','reissued'].includes(scenario)) saveApprovalSettings(store, repository, {plan:false, merge:true},projectId)
     const saved = {revision:1, mission}
+    if (!configured) {
+      const prior = process.env.EW_REGISTERED_DELIVERY
+      process.env.EW_REGISTERED_DELIVERY = '1'
+      try {
+        assert.throws(()=>mergeReviewedPR(store,saved,()=>assert.fail('Contacted host without policy')), /Initiate/)
+      } finally { if (prior === undefined) delete process.env.EW_REGISTERED_DELIVERY; else process.env.EW_REGISTERED_DELIVERY = prior }
+    }
     const passingRegression = mission.candidates[0].regression
     for (const regression of [[], [{...passingRegression[0],head:'f'.repeat(40)}], [{...passingRegression[0],outcome:'Blocked'}]]) {
       mission.candidates[0].regression = regression
@@ -393,6 +769,20 @@ console.log(args.includes('user')?'alice':args.at(-1).includes('/rules/')?'[]':a
       assert.equal(contacted,false)
     }
     mission.candidates[0].regression = passingRegression
+    if (scenario.startsWith('manual-')) {
+      const {mergeSummary, approveMerge} = await import('../mission/merge-decision.mjs')
+      const summary = mergeSummary(mission, 1)
+      approveMerge(store, mission, 1, {expectedRevision:1, head:sha, evidenceId:summary.evidenceId})
+      if (['manual-rerun','manual-renewed'].includes(scenario)) live.statusCheckRollup[0].detailsUrl = 'https://example.invalid/run/2'
+      if (scenario === 'manual-renewed') {
+        mission.delivery[0].verificationEvidence = checkEvidence(sha, live.statusCheckRollup,
+          [{name:'verify',bucket:'pass',state:'SUCCESS'}],policy)
+        assert.throws(()=>approveMerge(store,mission,1,{expectedRevision:1,head:sha,evidenceId:summary.evidenceId}),/Refresh/)
+        approveMerge(store,mission,1,{expectedRevision:1,head:sha,evidenceId:mergeSummary(mission,1).evidenceId})
+      }
+      if (scenario === 'manual-stale') mission.delivery[0].advisoryEvidence = 'changed'
+    }
+    if (scenario === 'legacy-verification') delete mission.delivery[0].verificationEvidence
     let calls = 0, views = 0
     const merged = () => Object.assign(live,{state:'MERGED',mergedAt:'2026-01-01',mergeCommit:{oid:'b'.repeat(40)}})
     if (scenario === 'human') merged()
@@ -415,7 +805,7 @@ console.log(args.includes('user')?'alice':args.at(-1).includes('/rules/')?'[]':a
         if (scenario === 'incomplete-review') evidence.data.repository.pullRequest.comments.pageInfo.hasNextPage=true
         return JSON.stringify(evidence)
       }
-      if (args[1] === 'checks') return JSON.stringify([{name:scenario === 'skipped-verify' ? 'triage-labels' : 'verify',bucket:scenario === 'pending' ? 'pending' : scenario === 'failed' ? 'fail' : 'pass',state:scenario === 'pending' ? 'PENDING' : scenario === 'failed' ? 'FAILURE' : 'SUCCESS'}])
+      if (args[1] === 'checks') return JSON.stringify([{name:scenario === 'skipped-verify' ? 'triage-labels' : scenario === 'manual-required-changed' ? 'other' : 'verify',bucket:scenario === 'pending' ? 'pending' : ['failed','manual-failed'].includes(scenario) ? 'fail' : 'pass',state:scenario === 'pending' ? 'PENDING' : ['failed','manual-failed'].includes(scenario) ? 'FAILURE' : 'SUCCESS'}])
       assert.equal(args[1], 'merge')
       assert.equal(args[args.indexOf('--match-head-commit')+1],sha)
       assert.ok(!args.includes('--admin') && !args.includes('--auto'))
@@ -425,9 +815,9 @@ console.log(args.includes('user')?'alice':args.at(-1).includes('/rules/')?'[]':a
       if (scenario === 'lost') throw new Error('Lost response')
       return ''
     }
-    if (['pass','lost','human','detached-other','configured-skip','configured-nonblocking'].includes(scenario)) {
+    if (['manual-pass','manual-renewed','pass','lost','human','detached-other','configured-skip','configured-nonblocking'].includes(scenario)) {
       const result = mergeReviewedPR(store,saved,gh)
-      assert.match(result.authority, scenario === 'human' ? /^Human merge observed$/ : scenario === 'lost' ? /^Merge observed; attribution uncertain/ : /^Advance project grant/)
+      assert.match(result.authority, scenario.startsWith('manual-') ? /^Human exact-head decision$/ : scenario === 'human' ? /^Human merge observed$/ : scenario === 'lost' ? /^Merge observed; attribution uncertain/ : /^Advance project grant/)
       const resumed = mergeReviewedPR(store,saved,gh)
       assert.equal(resumed.live.state,'MERGED')
       assert.equal(resumed.authority,result.authority)
@@ -548,4 +938,60 @@ test('standalone delivery failures retain the role, revision and failure reason'
     await assert.rejects(dispatchDeliveryRole({stage,runRole},role), /Reader unavailable/)
     assert.deepEqual(failure,{revision:7,reason:role+' session: Reader unavailable'})
   }
+})
+
+test('reviewed repair dispositions survive refresh but not changed or reopened observations', async () => {
+  const {findingDispositions} = await import('./delivery.mjs')
+  const old = 'a'.repeat(40), head = 'b'.repeat(40)
+  const finding = {kind:'Unresolved PR review comment',id:'one',body:'missing example'}
+  const mission = {delivery:[], candidates:[{sha:old,reviews:[{verdict:'Pass'}]}]}
+  const initial = findingDispositions(mission,[finding])
+  assert.equal(initial[0].addressed,null)
+  mission.delivery.push({head:old,file:'dispatch',findings:initial})
+  mission.candidates.push({sha:head,deliveryOrigin:{sha:old,file:'dispatch'},reviews:[{verdict:'Pass',file:'review',observation:'dispatch',findings:[initial[0].evidence]}]})
+  const fixed = findingDispositions(mission,[finding])
+  assert.equal(fixed[0].addressed,head)
+  mission.delivery.push({head,findings:fixed})
+  assert.deepEqual(findingDispositions(mission,[finding]),fixed)
+  assert.equal(findingDispositions(mission,[{...finding,id:'two'}])[0].addressed,null)
+  assert.equal(findingDispositions(mission,[{...finding,body:'changed'}])[0].addressed,null)
+  mission.delivery.push({head,findings:undefined})
+  assert.equal(findingDispositions(mission,[finding])[0].addressed,null)
+  mission.delivery.push({head,findings:[]})
+  assert.equal(findingDispositions(mission,[finding])[0].addressed,null)
+})
+
+test('historical resolution requires explicit current review corroboration', async () => {
+  const {findingDispositions} = await import('./delivery.mjs')
+  const a = 'a'.repeat(40), b = 'b'.repeat(40)
+  const finding = {kind:'Unresolved PR review comment',id:'one',body:'missing example'}
+  const mission = {delivery:[],candidates:[{sha:a,reviews:[{file:'review-a',verdict:'Pass'}]}]}
+  const initial = findingDispositions(mission,[finding])[0]
+  mission.delivery.push({head:a,file:'observation',findings:[{...initial,addressed:a}]})
+  const review = {file:'review-b',verdict:'Pass',observation:'observation',findings:[initial.evidence]}
+  mission.candidates.push({sha:b,reviews:[review]})
+  assert.equal(findingDispositions(mission,[finding])[0].verifiedHead,b)
+  review.findings=[]
+  assert.equal(findingDispositions(mission,[finding])[0].addressed,a)
+  assert.equal(findingDispositions(mission,[finding])[0].verifiedHead,null)
+  review.findings=[initial.evidence]
+  review.observation='stale'
+  assert.equal(findingDispositions(mission,[finding])[0].verifiedHead,null)
+})
+
+
+test('open threads cannot authorize merge even when snapshots repeat', () => {
+  const head = 'a'.repeat(40), pr = 'https://github.com/example/demo/pull/1'
+  const thread = {id:'thread',isResolved:false,isOutdated:false,comments:page([{id:'comment',body:'Concern'}])}
+  const inspect = () => advisoryEvidence((...args) => args[1] === 'graphql' ?
+    JSON.stringify(reviewEvidence(head,[],[thread])) : workflowPages('workflows',[]), 'example/demo',pr,head,[])
+  const first = inspect()
+  assert.equal(first.ready,false)
+  thread.isResolved = true
+  assert.equal(inspect().ready,true)
+  thread.isResolved = false
+  assert.equal(inspect().fingerprint,first.fingerprint)
+  assert.equal(inspect().ready,false)
+  thread.isOutdated = true
+  assert.equal(inspect().ready,false)
 })

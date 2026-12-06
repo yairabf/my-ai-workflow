@@ -3,7 +3,10 @@
 Run the controller from the pack root with Node 22 or later. Choose a dedicated
 state directory on a local filesystem that supports hard links. Its parent
 must exist and the directory must be outside the pack and the target checkout.
-Each directory tracks one active mission and retains delivered missions. Keep
+Each directory tracks one active mission and retains completed missions. A delivered
+but unmerged mission remains active until its confirmed completion receipt is
+saved. New submissions cannot replace it or create a new tracker issue, but
+replays of accepted requests remain available. Keep
 the directory private, since it contains the original handoffs. Leave
 credentials in the role or GitHub runtime's credential store.
 
@@ -362,10 +365,19 @@ Docker; a kernel file lock serializes ticks. Each tick reads the saved mission
 revision before dispatch, preserves failures and bounds retries at a revision.
 Restarting the controller leaves an in-flight runner and its lock intact.
 
+Registered delivery, regression and merge decisions require saved project delivery settings with a CLI connection matching the mission repository and base. Confirmed completion stays available even if those settings later become unreadable. If status reports
+missing, unreadable or incompatible settings, confirm the connection, CI verification policy
+and review policy through Initiate ([delivery setup](../.agents/skills/workflow-initiate/SKILL.md)).
+Keep existing valid settings and resume the same job; no new mission or candidate
+is required. If the trusted writer cannot confirm its live connection, registered delivery
+records a worker failure instead of returning manual publication instructions. After
+three failed attempts, restore the connection in Initiate and use `retry_mission`
+with the current failure identifier. Incidental successful CI jobs do not establish a verification policy.
+
 Configure the MCP client's stdio command to use the existing authenticated
 SSH host and run `docker exec -i CONTROL node /opt/ew/engineering-workflows/mission-mcp.mjs --service /etc/ew/project.json`.
 The SSH identity and trusted project registration establish scope. Submit the
-ticket's repository, issue and Markdown using `submit_mission`. Retrieve the
+ticket's repository, issue, stable requestId and Markdown using `submit_mission`. Retrieve the
 exact pending plan with `mission_status`, then send its filename and observed
 revision to `approve_plan`. Reconnecting to the same registration returns the
 same job identifier. Read status for the active stage, stored diagnostics and
@@ -383,3 +395,138 @@ the normal conflict-preserving upgrade before selecting a different pack pin.
 Run both trusted service containers as the mission-state owner with access to the Docker socket group. Mount the same state directory and registration in both. Role containers receive neither the registration nor the socket.
 
 After three failures at one revision, inspect the stored diagnostic. Once the cause is addressed, call `retry_mission` with the repository, issue, expected revision and the worker’s failureId. An old grant cannot authorize another retry.
+
+All registered submissions require a stable `requestId` and can optionally include
+`conversationId`. Keep the same identifiers, ticket and Markdown when retrying
+an interrupted request; changing the task or conversation under the same
+request identifier is rejected. The server retains the original expected
+revision, so replay does not resubmit against a newer mission revision. Use a
+new identifier for an intentionally new start. A request that cannot proceed
+at its original revision reports a conflict rather than silently starting a
+new mission.
+
+Conversation association is persisted but does not establish visible chat
+notification delivery. MCP resource updates alone do not demonstrate that an
+idle Codex conversation receives a message. That requires separate host
+integration and live acceptance evidence.
+
+Status includes `conversationIds` for identified submissions whose saved
+submission digest matches the original mission revision, and a structured
+`pendingDecision` for the current plan approval. These fields support host-side
+routing and reconnect recovery; they do not send a chat message. Older request
+records without the submission digest do not provide routing information.
+
+For a plain-language start, omit `issue` and supply a stable `requestId`,
+`repository` and task `markdown` to the registered `submit_mission` tool.
+Plan eligibility checks in the controller and runner use the registered writer's GitHub CLI to verify repository identity. Neither needs local GitHub authentication. An unavailable lookup or changed identity blocks automatic advancement and is reported as an operational blocker, not a plan-scope decision. The writer revalidates authority and identity at advancement.
+
+The trusted controller uses the registered writer's GitHub CLI to create the
+issue. It publishes a creation intent before sending the request and stores the
+returned issue number. On interruption it looks for the exact request marker
+in the registered repository's issues, including closed issues. If no unique
+match can be established, the tool reports `issue_creation_uncertain`; it does
+not send a second creation request. Preserve the original identifier and marker
+while the operator reconciles the tracker outcome. A new request identifier is
+for a deliberately different start, not recovery of an uncertain creation.
+The submission module owns the request lifecycle. Existing record names are
+retained for restart compatibility. The project-scoped request digest binds
+both submission modes. An immutable `admission-<revision>.json` reserves the
+project admission slot for one request until its mission revision is published.
+Other starts (including existing issues) receive `admission_pending` while
+that slot is occupied. Retry the original request; its saved admission revision
+is authoritative. `request-*.json` reserves the input fingerprint before
+any external side effect. `create-*.json` is the exclusive POST intent and
+its `.issue` receipt records the tracker outcome independently of mission
+revision publication. `start-<id>-<revision>.json` records a revision-specific submission attempt
+and conversation. Legacy `start-<id>.json` records remain readable. Only a
+matching committed mission revision establishes acceptance; a rejected attempt
+can be retried with the same identifier and refreshed revision. The mission
+revision is the authoritative job outcome.
+The intent and receipt must remain independently publishable because a crash
+between POST and receipt must never authorize another POST. Keeping the
+original record layout avoids rewriting existing immutable request evidence.
+
+The writer must have issue creation and listing permissions. This integration
+requires live verification on the registered deployment.
+
+Registered status includes the candidate verification summary and saved decision
+references. CI is omitted when its delivery evidence belongs to another head.
+Regression freshness includes the configured recipe revision. A saved merge
+summary is not live merge authorization: the writer must still revalidate the
+host and authority. Resource notifications report changes in these summaries;
+they do not establish visible delivery in an idle Codex conversation.
+
+Registered status includes `completion` when a builder Complete receipt confirms
+the merged candidate. The receipt identifies the original mission, delivered
+head and observed merge commit, and includes the saved completion Markdown.
+Older receipts without these identity fields require Complete to reconcile the
+host again. Reading status does not request a merge or send a chat message.
+
+Status also exposes `blocker` for an exhausted worker or a stage requiring
+missing evidence or a decision to resume. A successful completion has no
+blocker. Resource subscribers receive updates when the saved completion or
+worker status changes even if the mission revision stays unchanged. This is
+transport-level evidence only; the chat host remains responsible for routing
+and presenting a visible message to the originating conversation.
+
+The controller resumes saved approval stages when the captured plan grant is
+still effective, and refreshes delivered but unmerged missions regardless of
+merge authority. Dispatch is not
+approval: the builder still evaluates plan readiness, live repository identity,
+current verification, and merge authorization. A revoked grant stops automatic decisions, not verification refreshes. A confirmed completion receipt stops further automatic dispatch.
+
+For a manual merge, use the `pendingDecision` returned by `mission_status`.
+Call `approve_merge` with the repository, issue, `expectedRevision`, `head`
+and `evidenceId` from that decision. The server preserves the decision across
+reconnects and revalidates the saved evidence and live merge gates before any
+merge request. A new mission revision or changed evidence identity requires a new
+decision, even when the candidate head stays the same. Decisions are immutable
+and stored by evidence identity; older revision-only records authorize only
+matching evidence. Resource updates
+are not proof of visible idle-chat delivery.
+
+### Published candidate repairs
+
+A failed blocking CI observation or an unresolved current PR review comment
+routes the saved delivery evidence back to Developer on the existing branch and
+worktree. The repair handoff must cite that evidence and its head. A revised
+commit must pass independent review before publication to the same PR; the
+new head requires its own delivery and regression evidence. Repeated failed
+repairs consume the existing repair budget. Missing logs, findings without a
+justified in-scope correction, and blocking advisory dispositions that cannot
+be established remain operator decisions; the controller does not waive checks.
+Trusted delivery may resolve threads only when every comment is independently
+corroborated on the current candidate and the registered writer can resolve them.
+
+For a deliberate no-change repair blocker or exhausted automatic repair rounds, use `continue_repair` after reviewing the diagnosis and outstanding evidence. Status distinguishes these pause causes. Each explicit decision permits one further repair without resetting the unsuccessful-repair count. Supply repository, issue, expectedRevision, head, blockerFile (from the pending decision in status), and a nonempty resolution. This authorizes the existing repair on the same job and does not retry an exhausted worker failure.
+
+For blocking advisory policy, a genuine unresolved disposition blocker
+pauses automatic delivery and exposes `resolve_advisory` as an owner decision.
+Supply repository, issue, expectedRevision, head, pr, fingerprint and resolution
+from the current status with supporting evidence. The trusted delivery writer
+rechecks the live head and fingerprint. If evidence has changed, use the same
+operation with `refresh: true` to collect a fresh observation, then inspect the
+new decision. Incomplete review execution remains eligible for automatic refresh.
+For blocking review, open threads (including outdated threads) must be closed
+on GitHub before a disposition can authorize merge. A repeated thread snapshot
+cannot establish uninterrupted lifecycle continuity. Reviewed code corrections
+remain recorded; closing a thread does not require another code commit. Refresh
+using `refresh-delivery REVISION` after closure.
+Historical finding resolution is retained separately from current corroboration;
+independent review must explicitly confirm corrections on each revised head.
+
+Completed OpenCodeReview summaries are saved as raw evidence with their finding
+hashes. Under blocking review policy, a new summary observation sends the exact published head to independent
+Reviewer for classification before delivery can advance. Confirmed in-scope
+defects route to Developer on the same PR; ambiguous or out-of-scope findings
+block review with the needed decision. A clean summary requires explicit
+corroboration, not a repair. Classification is bound to the saved observation
+and its advisory fingerprint; a changed observation requires fresh review.
+Passing classification permits automatic disposition only when current evidence
+is complete and no open threads remain. A changed observation requires fresh
+classification. Uncertain thread mutations retain a journal that blocks merge
+and owner disposition. Delivery refresh on the same head observes the current
+thread, including already resolved comments, and routes it to independent review.
+Only a passing review corroborating every finding in the unchanged current
+observation clears the journal. A changed head or missing thread requires
+explicit reconciliation rather than another mutation.

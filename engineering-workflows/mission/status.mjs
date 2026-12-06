@@ -1,3 +1,4 @@
+import { repairEvidence, repairPause } from './transitions.mjs'
 import { currentRegression } from './regression.mjs'
 import { effectiveApproval, resolvedApprovalProject } from './approval-settings.mjs'
 import { planDecision } from './controller.mjs'
@@ -93,7 +94,7 @@ export function showStatus(store, { mission, revision }, current = true, remote 
   if (['review', 'review-blocked'].includes(stage)) displayReview(mission, show, candidate)
   if (['repair', 'repair-paused'].includes(stage)) {
     show('Latest implementation handoff', candidate.file)
-    show('Outstanding findings', candidate.regression?.at(-1)?.outcome === 'Product failure' ? candidate.regression.at(-1).file : candidate.reviews.at(-1).file)
+    show('Outstanding findings', repairEvidence(candidate))
     const decision = mission.notes.findLast((note) => note.kind === 'continue')
     if (stage === 'repair') show('Operator repair decision', decision?.file)
     if (stage === 'repair-paused') displayRepairs(mission, show)
@@ -124,6 +125,8 @@ export function nextAction(mission, current) {
   const { stage } = mission
   const candidate = mission.candidates.at(-1)
   let action = next[stage]
+  const pause = repairPause(mission)
+  if (pause) return pause.diagnosis + ' ' + action
   if (stage === 'delivered' && !currentRegression(mission)) return next.regression
   if (stage === 'delivery' && mission.delivery.at(-1)?.head === candidate.sha && !mission.delivery.at(-1).changed) {
     const { ci, advisory } = mission.delivery.at(-1)

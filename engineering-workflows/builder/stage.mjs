@@ -1,3 +1,4 @@
+import { manualMergeAllowed, deliveryConfiguration } from '../mission/merge-decision.mjs'
 import { parseRegressionEvidence } from '../mission/regression.mjs'
 import { observeCI } from './regression-ci.mjs'
 import { readRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
@@ -353,8 +354,8 @@ async function run() {
     const status = deliver(root, key, JSON.parse(readFileSync(0, 'utf8')))
     const store = openStore(join(root, 'mission-state'), dirname(here), false)
     const {saved} = findMission(store, key)
-    const autoMerge = saved.mission.stage === 'delivered' && Number.isSafeInteger(saved.mission.projectId) && effectiveApproval(store, saved.mission, 'merge').allowed && saved.mission.failedRepairs < 2
-    return JSON.stringify({status, revision: saved.revision, autoMerge})
+    const autoMerge = saved.mission.stage === 'delivered' && !deliveryConfiguration(saved.mission).blocker && (manualMergeAllowed(store, saved.mission, saved.revision) || (Number.isSafeInteger(saved.mission.projectId) && effectiveApproval(store, saved.mission, 'merge').allowed && saved.mission.failedRepairs < 2))
+    return JSON.stringify({status, stage: saved.mission.stage, revision: saved.revision, autoMerge})
   }
   if (operation === 'operator') {
     const saved = savedMission()
@@ -375,9 +376,9 @@ async function run() {
       const file = capture(saved, revision, document)
       return 'Saved replacement ' + file + '. Use run to validate it against the existing candidate.'
     }
-    if (command === 'delivery') {
+    if (command === 'delivery' || command === 'refresh-delivery') {
       if (!saved.mission.delivery.length) throw new Error('Run delivery first to identify the PR.')
-      return deliver(root, key, {revision, disposition: document})
+      return deliver(root, key, {revision, disposition: command === 'delivery' ? document : undefined})
     }
     if (command === 'approve') return controller(['approve', name, '--at', String(revision)])
     if (!['investigation-answer','clarification','plan-feedback','continue','evidence','delivery'].includes(command))

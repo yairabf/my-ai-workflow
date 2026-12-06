@@ -131,6 +131,13 @@ export function validatedKind(p, git, document, url) {
     const template = new URL('../.agents/skills/workflow-plan/references/implementation-plan.md', import.meta.url)
     checkHandoff(document, readFileSync(template, 'utf8'), url, true, p.briefName)
   }
+  if (kind === 'repair' && /^\*\*Repair blocker:\*\* /m.test(document)) {
+    if (git('rev-parse', 'HEAD') !== p.candidate || git('status', '--porcelain') ||
+        git('branch', '--show-current') !== p.branch || field(document, 'Retained commit') !== p.candidate ||
+        field(document, 'Branch') !== p.branch || field(document, 'Worktree') !== p.workspace)
+      throw new Error('Blocked repair differs from the retained candidate workspace.')
+    return 'repair-blocked'
+  }
   if (kind === 'repair' || kind === 'candidate') {
     const sha = git('rev-parse', 'HEAD')
     const start = kind === 'repair' ? p.candidate : p.base
@@ -150,7 +157,7 @@ export function validatedKind(p, git, document, url) {
   return kind
 }
 
-export async function drive({ docker, stage, writer, reader, staging, writerStaging, root, source, runRole = roleSession }) {
+export async function drive({ docker, stage, writer, reader, staging, writerStaging, root, source, runRole = roleSession, registered = Boolean(process.env.EW_SERVICE_STATE) }) {
   const image = docker(['inspect', '--format', '{{.Image}}', reader])
   while (true) {
     const p = JSON.parse(stage(writer, 'packet'))
@@ -185,10 +192,16 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
         const {status} = delivery
         revision = delivery.revision
         role = 'pr'
-        if (status.startsWith('Manual delivery required.')) return status
-        if (status.split('\n')[0].includes(' · delivery-head-changed · ')) continue
+        if (status === 'Confirmed merge requires completion reconciliation.')
+          return await dispatchDeliveryRole({stage, writer, reader, staging, runRole}, 'complete')
+        if (status.startsWith('Manual delivery required.')) {
+          if (registered) throw new Error('Confirm the trusted writer connection, project identity and delivery settings in Initiate, then retry the same mission.')
+          return status
+        }
+        if (['delivery-head-changed', 'repair', 'review'].includes(delivery.stage)) continue
+        if (!['delivery', 'delivered', 'regression'].includes(delivery.stage)) return status
         await dispatchDeliveryRole({stage, writer, reader, staging, runRole}, 'pr')
-        if (status.split('\n')[0].includes(' · regression · ')) continue
+        if (delivery.stage === 'regression') continue
         if (delivery.autoMerge) {
           role = 'complete'
           return await dispatchDeliveryRole({stage, writer, reader, staging, runRole}, 'complete')
@@ -198,7 +211,7 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
       let document = p.captured
       if (document && ['candidate', 'repair'].includes(p.kind)) {
         const start = p.kind === 'repair' ? p.candidate : p.base
-        if (git('rev-parse', 'HEAD') === start) document = undefined
+        if (git('rev-parse', 'HEAD') === start && !(p.kind === 'repair' && /^\*\*Repair blocker:\*\* /m.test(document))) document = undefined
       }
       if (!document) {
         verifyStartingPoint(p, git)

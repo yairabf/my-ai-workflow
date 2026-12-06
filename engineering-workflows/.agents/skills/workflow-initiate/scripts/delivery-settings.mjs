@@ -76,6 +76,13 @@ function validate(value) {
   return {remote,host,repository,account,connection,...(['mcp','skill'].includes(connection) ? {connectionRef} : {}),base,ci:{mode:ci.mode,checks:ci.checks},review}
 }
 
+export function deliveryEligibility(mission, policy) {
+  if (policy.connection !== 'cli') return 'Registered delivery requires a CLI connection.'
+  if (policy.repository.toLowerCase() !== mission.repository) return 'Delivery repository does not match the mission repository.'
+  if (policy.base !== mission.ready.base) return 'Delivery base does not match the mission base.'
+  return null
+}
+
 export function confirmedConnection(checkout, settings) {
   const targets = discover(checkout).filter(target => target.remote === settings.remote)
   if (targets.length !== 1 || targets[0].host !== settings.host || targets[0].repository?.toLowerCase() !== settings.repository.toLowerCase()) return false

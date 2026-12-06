@@ -28,7 +28,7 @@ import {
 import { basename, dirname, join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { openTicket, projectDirectory, resolveTicket, ticketIdentity } from '../builder-project.mjs'
+import { issueUrl, openTicket, projectDirectory, resolveTicket, ticketIdentity } from '../builder-project.mjs'
 import { verifyHarness } from '../readiness.mjs'
 import { command, graphifyRuntime, prerequisites } from '../prerequisites.mjs'
 
@@ -342,7 +342,7 @@ async function run() {
         throw error
       }
       const document = [
-        'https://github.com/' + saved.mission.repository + '/issues/' + saved.mission.number,
+        issueUrl(saved.mission),
         '**PR:** ' + saved.mission.delivery.at(-1).pr,
         '**Head:** ' + error.head, '**CI:** Pending', '**Advisory review:** Pending',
         '## Evidence', 'Live host head changed during merge readiness. Fresh review and CI required.',
@@ -392,7 +392,7 @@ async function run() {
     if (saved.revision !== revision) throw new Error('Mission changed before recording failure.')
     // A rejected read-only handoff can be regenerated. A candidate may already
     // have committed changes and requires the existing reconciliation path.
-    if (['investigation', 'planning', 'review', 'regression'].includes(saved.mission.stage))
+    if (['investigation', 'planning', 'review', 'review-blocked', 'repair-paused', 'regression'].includes(saved.mission.stage))
       rmSync(join(root, 'mission-state', 'role-result-' + revision), {force: true})
     saveFailure(saved, reason)
     return 'Failure recorded.'

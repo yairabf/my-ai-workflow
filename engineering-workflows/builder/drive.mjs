@@ -99,7 +99,7 @@ export function checkoutReview(git, workspace, bundle, sha) {
 }
 
 function verifyStartingPoint(p, git) {
-  if (['review', 'repair', 'regression'].includes(p.stage) && !p.partial && git('rev-parse', 'HEAD') !== p.candidate)
+  if (['review', 'review-blocked', 'repair-paused', 'repair', 'regression'].includes(p.stage) && !p.partial && git('rev-parse', 'HEAD') !== p.candidate)
     throw new Error('Workspace HEAD differs from the recorded candidate. Reconcile it before resuming.')
   if (['implementation', 'repair'].includes(p.stage)) {
     const start = p.stage === 'repair' ? p.candidate : p.base
@@ -157,6 +157,51 @@ export function validatedKind(p, git, document, url) {
   return kind
 }
 
+const observationsSection = '\n\n## Builder observations\n'
+const observationByteLimit = 8192
+const observationCountLimit = 16
+
+function excerpt(value, byteLimit) {
+  if (Buffer.byteLength(value) <= byteLimit) return value
+  let end = 0
+  let size = 0
+  for (const character of value) {
+    size += Buffer.byteLength(character)
+    if (size > byteLimit) break
+    end += character.length
+  }
+  return value.slice(0, end)
+}
+
+function attachObservations(document, execution) {
+  // Only the builder may introduce this section in a role handoff.
+  const reservedHeading = /^\s*(?:#{1,6}[ \t]+)?(?:[*_`]+)?Builder[ \t]+observations(?:[*_`]+)?[ \t]*#*[ \t]*$/im
+  if (reservedHeading.test(document)) throw new Error('Role handoff contains the reserved Builder observations heading.')
+
+  const environment = excerpt(execution.environment, 256)
+  const summary = {
+    sessionId: execution.sessionId, candidate: execution.head, environment,
+    environmentOmittedBytes: Buffer.byteLength(execution.environment) - Buffer.byteLength(environment),
+    cleanup: execution.cleanup, commands: [], omittedCommands: execution.commands.length,
+  }
+  let remaining = observationByteLimit - Buffer.byteLength(observationsSection + JSON.stringify(summary))
+  for (const observed of execution.commands.slice(0, observationCountLimit)) {
+    const command = excerpt(observed.command, 384)
+    const output = excerpt(observed.output, 1024)
+    const entry = {
+      command, exit: observed.exit, output, sourceHead: observed.sourceHead, finalHead: observed.finalHead,
+      commandOmittedBytes: Buffer.byteLength(observed.command) - Buffer.byteLength(command),
+      outputOmittedBytes: Buffer.byteLength(observed.output) - Buffer.byteLength(output),
+    }
+    const bytes = Buffer.byteLength(JSON.stringify(entry)) + (summary.commands.length ? 1 : 0)
+    if (bytes > remaining) break
+    summary.commands.push(entry)
+    summary.omittedCommands--
+    remaining -= bytes
+  }
+  return document + observationsSection + JSON.stringify(summary)
+}
+
 export async function drive({ docker, stage, writer, reader, staging, writerStaging, root, source, runRole = roleSession, registered = Boolean(process.env.EW_SERVICE_STATE) }) {
   const image = docker(['inspect', '--format', '{{.Image}}', reader])
   while (true) {
@@ -169,7 +214,7 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
     let role = p.stage
     try {
       if (p.reviewSource) {
-        const input = startWorkspace(docker, image, root, source, { ...p, workspace: p.reviewSource })
+        const input = startWorkspace(docker, image, root, source, { ...p, workspace: p.reviewSource, readonly: true })
         try {
           copyBundle(docker, input, writer, writerStaging)
         } finally {
@@ -218,8 +263,8 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
         verifyExecutableScratch(docker, box)
         const sessionId = randomUUID()
         let execution
-        if (p.kind === 'regression') {
-          if (git('status', '--porcelain')) throw new Error('Regression checkout is not clean.')
+        if (p.kind === 'regression' || ['worker-evidence', 'repair-diagnosis'].includes(p.kind)) {
+          if (git('status', '--porcelain')) throw new Error('Verification checkout is not clean.')
           execution = {head:p.candidate, artifact:p.candidate, clean:true, sessionId, commands:[],
             environment: docker(['exec', box, 'sh', '-c', 'uname -sm; node --version']).trim()}
         }
@@ -236,6 +281,8 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
           execution.cleaned = true
           execution.cleanup = {container: 'Removed', workspace: 'Removed and absence verified'}
         }
+        if (['worker-evidence', 'repair-diagnosis'].includes(p.kind))
+          document = attachObservations(document, execution)
         stage(writer, 'capture', { revision: p.revision, document, sessionId, modelEvidence: handoff.modelEvidence, execution })
       }
       if (['candidate','repair'].includes(p.kind) && /^\*\*Partial commit:\*\* /m.test(document))

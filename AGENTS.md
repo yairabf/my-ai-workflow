@@ -84,7 +84,7 @@ explicit-only `autopilot` and `continuous`.
 ## Commands
 
 - Verify: `bash .github/scripts/engineering-verify` from the repository root.
-  It checks Git whitespace and the syntax of Engineering Workflows JavaScript helpers.
+  It checks Git whitespace and JavaScript syntax, then runs the offline issue-to-merge acceptance test.
   Set `EW_VERIFY_BASE` to a base commit to also check committed changes against it.
 - Check an individual helper with `node --check path/to/helper.mjs`.
 

@@ -1,4 +1,4 @@
-import { repairEvidence, repairPause } from './transitions.mjs'
+import { repairEvidence, repairPause, needsRepairDiagnosis } from './transitions.mjs'
 import { currentRegression } from './regression.mjs'
 import { effectiveApproval, resolvedApprovalProject } from './approval-settings.mjs'
 import { planDecision } from './controller.mjs'
@@ -10,7 +10,7 @@ function displayReview(mission, show, candidate) {
     console.log('Repair handoff reference: ' + candidate.file)
     show('Prior review requesting changes', candidate.requestedBy.file)
   }
-  const supplemental = mission.notes.filter((note) => note.kind === 'evidence' && note.candidateIndex === mission.candidates.length - 1)
+  const supplemental = mission.notes.filter((note) => ['evidence', 'worker-evidence'].includes(note.kind) && note.candidateIndex === mission.candidates.length - 1)
   for (const note of supplemental) show('Supplemental evidence', note.file)
 }
 
@@ -126,6 +126,13 @@ export function nextAction(mission, current) {
   const candidate = mission.candidates.at(-1)
   let action = next[stage]
   const pause = repairPause(mission)
+  if (pause && mission.automaticRepairDiagnosis) {
+    if (needsRepairDiagnosis(mission)) return 'Investigate the unsuccessful repairs in a fresh session on the retained candidate.'
+    const diagnosis = mission.notes.findLast(note => note.kind === 'repair-diagnosis')
+    return 'Automatic repair could not complete. ' + (diagnosis?.outcome === 'Blocked' ? diagnosis.details : pause.diagnosis)
+  }
+  if (stage === 'regression-blocked' && mission.automaticRepairDiagnosis)
+    return 'Regression remains blocked after independent verification. See ' + candidate.regression.at(-1).file
   if (pause) return pause.diagnosis + ' ' + action
   if (stage === 'delivered' && !currentRegression(mission)) return next.regression
   if (stage === 'delivery' && mission.delivery.at(-1)?.head === candidate.sha && !mission.delivery.at(-1).changed) {

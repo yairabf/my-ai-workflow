@@ -1,3 +1,5 @@
+import { issueUrl } from '../builder-project.mjs'
+export { issueUrl } from '../builder-project.mjs'
 import { validateRegressionEvidence, currentRegression, parseRegressionEvidence } from './regression.mjs'
 import { readRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import { readDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
@@ -8,10 +10,6 @@ import { isAbsolute, resolve, join } from 'node:path'
 import { containsPath, InputError, operatorFile, requireInput } from './store.mjs'
 
 const shaPattern = /^[a-f0-9]{40}$|^[a-f0-9]{64}$/i
-
-export function issueUrl({ repository, number }) {
-  return `https://github.com/${repository}/issues/${number}`
-}
 
 function populatedSection(text, title) {
   const [, ...matches] = text.split('\n## ' + title + '\n')
@@ -127,6 +125,11 @@ export function repairPause(mission) {
     blockerFile: deliberate ? note.file : repairEvidence(candidate),
     diagnosis: deliberate ? note.diagnosis : 'Automatic repair budget exhausted; review the outstanding findings.',
   }
+}
+
+export function needsRepairDiagnosis(mission) {
+  return mission.stage === 'repair-paused' && mission.automaticRepairDiagnosis === true &&
+    !mission.notes.some(note => note.kind === 'repair-diagnosis')
 }
 
 function candidate(mission, text, store, repair) {
@@ -302,7 +305,18 @@ function regression(mission, text, store) {
     if (candidate.round) mission.failedRepairs++
     mission.stage = mission.failedRepairs >= 2 ? 'repair-paused' : 'repair'
     if (mission.stage === 'repair') mission.round++
-  } else mission.stage = outcome === 'Pass' ? (delivery.outcome === 'ready' ? 'delivered' : 'delivery') : 'regression-blocked'
+  } else if (outcome === 'Pass') {
+    mission.stage = delivery.outcome === 'ready' ? 'delivered' : 'delivery'
+  } else {
+    const attempts = candidate.regression.filter(run => run.outcome === 'Blocked' && run.recipe === revision)
+    mission.stage = mission.automaticRepairDiagnosis && attempts.length === 1 ? 'regression' : 'regression-blocked'
+  }
+}
+
+// Keep automatic evidence collection bounded per candidate, including across service restarts.
+export function needsReviewEvidence(mission) {
+  return mission.stage === 'review-blocked' && !mission.notes.some(note =>
+    note.kind === 'worker-evidence' && note.candidateIndex === mission.candidates.length - 1)
 }
 
 function note(mission, kind, text, store, stage, next = stage) {
@@ -314,7 +328,7 @@ function note(mission, kind, text, store, stage, next = stage) {
     entry.candidate = candidate.sha
     entry.repair = repairEvidence(candidate)
   }
-  if (kind === 'evidence') {
+  if (kind === 'evidence' || kind === 'worker-evidence') {
     entry.candidate = mission.candidates.at(-1).sha
     entry.candidateIndex = mission.candidates.length - 1
     requireInput(sha(field(text, 'Candidate')) === entry.candidate,
@@ -364,6 +378,24 @@ export function record(mission, kind, text, store) {
       return
     }
     case 'review': return review(mission, text, store)
+    case 'repair-diagnosis': {
+      const pause = repairPause(mission)
+      requireInput(needsRepairDiagnosis(mission) && field(text, 'Candidate') === pause.head &&
+        field(text, 'Blocker') === pause.blockerFile, 'Expected current repair diagnosis on the retained candidate.')
+      populatedSection(text, 'Evidence')
+      const outcome = field(text, 'Outcome')
+      requireInput(['Repair', 'Blocked'].includes(outcome), 'Expected repair diagnosis outcome Repair or Blocked.')
+      const details = populatedSection(text, outcome === 'Repair' ? 'Next correction' : 'Blocker details')
+      note(mission, kind, text, store, 'repair-paused', outcome === 'Repair' ? 'repair' : 'repair-paused')
+      if (outcome === 'Repair') mission.round++
+      Object.assign(mission.notes.at(-1), {head:pause.head, blockerFile:pause.blockerFile,
+        repair:repairEvidence(mission.candidates.at(-1)), round:mission.round, outcome, details})
+      return
+    }
+    case 'worker-evidence':
+      requireInput(needsReviewEvidence(mission), 'Automatic evidence collection already completed for this candidate.')
+      populatedSection(text, 'Evidence')
+      return note(mission, kind, text, store, 'review-blocked', 'review')
     case 'evidence': return note(mission, kind, text, store, 'review-blocked', 'review')
     case 'continue':
       if (mission.stage === 'regression-blocked') {

@@ -16,6 +16,10 @@ function run(binary, args, cwd, failure) {
   }
 }
 
+export function issueUrl({ repository, number }) {
+  return `https://github.com/${repository}/issues/${number}`
+}
+
 export function ticketIdentity(repository, number) {
   const parts = repository?.split('/') ?? []
   if (
@@ -58,7 +62,7 @@ export function resolveTicket(root, input, number) {
   const repo = api('repos/' + ticket.repository)
   const identity = ticketIdentity(repo.full_name, number)
   const issue = api('repos/' + identity.repository + '/issues/' + identity.number)
-  const url = 'https://github.com/' + identity.repository + '/issues/' + identity.number
+  const url = issueUrl(identity)
   if (
     issue.pull_request ||
     issue.number !== identity.number ||

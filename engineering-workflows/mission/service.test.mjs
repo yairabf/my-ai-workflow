@@ -699,3 +699,75 @@ if(args[0]==='exec' && args[1]==='writer' && args[4]==='repos/example/project') 
   assert.throws(()=>serviceCall(other,submit,request),/outcome uncertain/)
   assert.throws(()=>serviceCall(other,submit,next),/owns project admission/)
 })
+
+test('registered writer connection failure exhausts retries and recovers on the same job', async t => {
+  const {openStore,digest}=await import('./store.mjs')
+  const {execFileSync}=await import('node:child_process')
+  const {saveDeliverySettings}=await import('../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs')
+  const {deliver}=await import('../builder/mission-role.mjs')
+  const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const [submit,status]=serviceTools
+  const first=serviceCall(config,submit,{repository:config.repository,issue:7,requestId:'connection',markdown:'Document installation.'})
+  const store=openStore(config.state,process.cwd(),false)
+  const {mission}=store.read(1)
+  const artifact=store.saveArtifact('fixture','Verification fixture')
+  const head='a'.repeat(40)
+  Object.assign(mission,{stage:'delivery',ready:{file:artifact,base:'main',checkout:dir},brief:artifact,
+    plans:[{file:artifact,approved:artifact}],candidates:[{file:artifact,evidence:artifact,sha:head,round:0,reviews:[{file:artifact,verdict:'Pass'}]}]})
+  store.save(2,digest('delivery'),mission)
+  execFileSync('git',['init','-q',dir])
+  saveDeliverySettings(dir,{remote:'origin',host:'github.com',repository:config.repository,account:'owner',connection:'cli',base:'main',ci:{mode:'blocking',checks:['Verify']},review:'blocking'})
+  const guidance=deliver(dir,{repository:config.repository,number:7},{revision:2},()=>assert.fail('Unconfirmed writer published'))
+  assert.match(guidance,/^Manual delivery required/)
+  const module=new URL('../builder/drive.mjs',import.meta.url).href
+  const run=(registered,output)=>execFileSync(process.execPath,['--input-type=module','-e',`
+    import {drive} from ${JSON.stringify(module)};
+    console.log(await drive({registered:${registered},docker:()=> 'image',stage:(_w,op)=>{
+      if(op==='packet') return JSON.stringify({kind:'delivery',refresh:true,revision:2});
+      if(op==='deliver') return JSON.stringify({status:${JSON.stringify(output)},revision:2,stage:'repair-paused'});
+      if(op==='failure') return 'Failure recorded';
+      throw Error(op);
+    }}));`],{encoding:'utf8',stdio:['ignore','pipe','pipe']})
+  assert.equal(run(false,guidance).trim(),guidance)
+  const path=join(config.state,'job-'+first.jobId+'.json')
+  for(let i=0;i<3;i++) {
+    tick(config,()=>run(true,guidance))
+    const observed=serviceCall(config,status,{})
+    assert.equal(observed.worker.failures,i+1)
+    assert.match(observed.worker.error,/trusted writer connection.*Initiate/)
+    assert.doesNotMatch(observed.worker.error,/Destination:/)
+    writeFileSync(path,JSON.stringify({...observed.worker,nextAttempt:0}))
+  }
+  const paused=serviceCall(config,status,{})
+  assert.equal(paused.jobId,first.jobId)
+  assert.equal(paused.revision,2)
+  assert.equal(paused.activeRole,null)
+  assert.equal(paused.blocker,paused.pendingNotification)
+  tick(config,()=>assert.fail('Exhausted delivery dispatched'))
+  const retry=serviceTools.find(tool=>tool.name==='retry_mission')
+  serviceCall(config,retry,{repository:config.repository,issue:7,expectedRevision:2,failureId:paused.worker.failureId})
+  const {confirmedConnection,readDeliverySettings}=await import('../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs')
+  execFileSync('git',['-C',dir,'remote','add','origin','https://github.com/example/project.git'])
+  writeFileSync(join(dir,'gh'),`#!/bin/sh
+case "$*" in
+  *'/rules/branches/'*) echo '[]';;
+  *'/protection'*) echo '{}';;
+  *'repos/example/project'*) echo '{"permissions":{"push":true}}';;
+  *'user'*) echo owner;;
+  *) exit 1;;
+esac
+`,{mode:0o700})
+  const previousPath=process.env.PATH
+  try {
+    process.env.PATH=dir+':'+previousPath
+    assert.equal(confirmedConnection(dir,readDeliverySettings(dir)),true)
+    tick(config,()=>run(true,'Delivery observed'))
+  } finally { process.env.PATH=previousPath }
+  const recovered=serviceCall(config,status,{})
+  assert.equal(recovered.jobId,first.jobId)
+  assert.equal(recovered.worker.failures,0)
+  assert.equal(recovered.blocker,null)
+  assert.equal(store.read(2).mission.candidates.at(-1).sha,head)
+})

@@ -157,7 +157,7 @@ export function validatedKind(p, git, document, url) {
   return kind
 }
 
-export async function drive({ docker, stage, writer, reader, staging, writerStaging, root, source, runRole = roleSession }) {
+export async function drive({ docker, stage, writer, reader, staging, writerStaging, root, source, runRole = roleSession, registered = Boolean(process.env.EW_SERVICE_STATE) }) {
   const image = docker(['inspect', '--format', '{{.Image}}', reader])
   while (true) {
     const p = JSON.parse(stage(writer, 'packet'))
@@ -194,7 +194,10 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
         role = 'pr'
         if (status === 'Confirmed merge requires completion reconciliation.')
           return await dispatchDeliveryRole({stage, writer, reader, staging, runRole}, 'complete')
-        if (status.startsWith('Manual delivery required.')) return status
+        if (status.startsWith('Manual delivery required.')) {
+          if (registered) throw new Error('Confirm the trusted writer connection, project identity and delivery settings in Initiate, then retry the same mission.')
+          return status
+        }
         if (['delivery-head-changed', 'repair', 'review'].includes(delivery.stage)) continue
         if (!['delivery', 'delivered', 'regression'].includes(delivery.stage)) return status
         await dispatchDeliveryRole({stage, writer, reader, staging, runRole}, 'pr')

@@ -369,7 +369,10 @@ Registered delivery, regression and merge decisions require saved project delive
 missing, unreadable or incompatible settings, confirm the connection, CI verification policy
 and review policy through Initiate ([delivery setup](../.agents/skills/workflow-initiate/SKILL.md)).
 Keep existing valid settings and resume the same job; no new mission or candidate
-is required. Incidental successful CI jobs do not establish a verification policy.
+is required. If the trusted writer cannot confirm its live connection, registered delivery
+records a worker failure instead of returning manual publication instructions. After
+three failed attempts, restore the connection in Initiate and use `retry_mission`
+with the current failure identifier. Incidental successful CI jobs do not establish a verification policy.
 
 Configure the MCP client's stdio command to use the existing authenticated
 SSH host and run `docker exec -i CONTROL node /opt/ew/engineering-workflows/mission-mcp.mjs --service /etc/ew/project.json`.

@@ -361,6 +361,7 @@ else process.exit(1)
   assert.equal(publishCandidate(m,store,bundle).kind,'delivery-review')
   assert.ok(existsSync(journal))
   candidateReview.findings = recoveryFindings.map(f=>f.evidence)
+  live.threads[0].isResolved = true
   posted.body = 'Changed during reconciliation.'
   writeFileSync(pr,JSON.stringify(live))
   assert.equal(publishCandidate(m,store,bundle).kind,'delivery-review')

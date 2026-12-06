@@ -14,7 +14,7 @@ export function requiredCheckEvidence(checks, names) {
 
 export function requiredCheckFailed(checks, names) {
   return Array.isArray(checks) && Array.isArray(names) && checks.some(check =>
-    !reviewCheck(check) && names.includes(checkName(check)) && checkResult(check) === 'FAILURE')
+    !reviewCheck(check) && names.includes(checkName(check)) && failed.includes(checkResult(check)))
 }
 
 export function evaluateCI(checks, names) {

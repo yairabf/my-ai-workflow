@@ -67,7 +67,7 @@ test('repair receives saved operator instructions', (t) => {
     {
       stage: 'repair',
       file: 'mission',
-      notes: [{ kind: 'continue', file: 'decision' }],
+      notes: [{ kind: 'continue', file: 'decision', repair: 'review' }],
       plans: [{ approved: 'approved' }],
       candidates: [{ file: 'candidate', reviews: [{ file: 'review' }] }],
     },

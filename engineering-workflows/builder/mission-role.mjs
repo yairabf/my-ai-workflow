@@ -40,8 +40,8 @@ export function roleInputs(m, store) {
       candidate.file,
       repairEvidence(candidate),
       m.delivery?.at(-1)?.file !== repairEvidence(candidate) ? m.delivery?.at(-1)?.file : undefined,
-      m.notes.findLast(note => note.kind === 'repair-blocked')?.file,
-      m.notes.findLast((note) => note.kind === 'continue')?.file,
+      m.notes.findLast(note => note.kind === 'repair-blocked' && note.candidate === candidate.sha && note.repair === repairEvidence(candidate))?.file,
+      m.notes.findLast((note) => note.kind === 'continue' && note.candidate === candidate.sha && note.repair === repairEvidence(candidate))?.file,
     )
   if (m.stage === 'review') {
     inputs.push(plan.file, candidate.evidence, candidate.requestedBy?.file, m.delivery.at(-1)?.file)

@@ -233,7 +233,7 @@ else process.exit(1)
   assert.throws(runGate,error=>error.status===1 && error.stdout.trim()==='Diagnose and repair')
   for (const [checks,ci] of [
     [[{name:'verify',conclusion:'SUCCESS'},{name:'other',conclusion:'FAILURE'}],'Failed'],
-    [[{name:'verify',conclusion:'CANCELLED'}],'Failed'],
+    ...['ERROR','CANCELLED','TIMED_OUT','ACTION_REQUIRED','STALE','STARTUP_FAILURE'].map(conclusion => [[{name:'verify',conclusion}],'Failed']),
     [[{name:'other',conclusion:'FAILURE'}],'Failed'],
     [null,'Unavailable'],
   ]) {
@@ -242,7 +242,7 @@ else process.exit(1)
     const observation=publishCandidate(m,store,bundle)
     assert.match(observation.document,new RegExp('CI:\\*\\* '+ci))
     assert.match(observation.document,/Delivery readiness:\*\* Pending/)
-    assert.equal(observation.kind,'delivery')
+    assert.equal(observation.kind, checks?.length === 1 && checks[0].name === 'verify' ? 'delivery-repair' : 'delivery')
   }
   live.statusCheckRollup=[{name:'verify',conclusion:'FAILURE'}]
   writeFileSync(pr,JSON.stringify(live))
@@ -256,7 +256,7 @@ else process.exit(1)
   live.threads=[{id:'thread',isResolved:false,isOutdated:false,comments:page([{id:'thread-comment',url:url+'#discussion_r1',body:'Consider checking null handling.'}])}]
   writeFileSync(pr,JSON.stringify(live))
   const advisoryResult=publishCandidate(m,store,bundle)
-  assert.equal(advisoryResult.kind,'delivery-repair')
+  assert.equal(advisoryResult.kind,'delivery')
   assert.match(advisoryResult.document,/Consider checking null handling/)
   assert.match(advisoryResult.document,/Delivery readiness:\*\* Pass/)
   const findingHistory = JSON.parse(advisoryResult.document.match(/\*\*Finding dispositions:\*\* (.+)/)[1])
@@ -297,6 +297,11 @@ else process.exit(1)
   live.workflows=[detachedWorkflow]
   live.workflowRuns=[detachedRun()]
   writeFileSync(pr,JSON.stringify(live))
+  saveDeliverySettings(dir,{...settings,review:'advisory'})
+  const advisorySummary=publishCandidate(m,store,bundle)
+  assert.equal(advisorySummary.kind,'delivery')
+  assert.match(advisorySummary.document,/OpenCodeReview completed/)
+  saveDeliverySettings(dir,{...settings,review:'blocking'})
   const postedReview=publishCandidate(m,store,bundle)
   assert.equal(postedReview.kind,'delivery-review')
   assert.doesNotMatch(postedReview.document,/Advisory decision:/)
@@ -642,4 +647,21 @@ test('historical resolution requires explicit current review corroboration', asy
   review.findings=[initial.evidence]
   review.observation='stale'
   assert.equal(findingDispositions(mission,[finding])[0].verifiedHead,null)
+})
+
+
+test('open threads cannot authorize merge even when snapshots repeat', () => {
+  const head = 'a'.repeat(40), pr = 'https://github.com/example/demo/pull/1'
+  const thread = {id:'thread',isResolved:false,isOutdated:false,comments:page([{id:'comment',body:'Concern'}])}
+  const inspect = () => advisoryEvidence((...args) => args[1] === 'graphql' ?
+    JSON.stringify(reviewEvidence(head,[],[thread])) : workflowPages('workflows',[]), 'example/demo',pr,head,[])
+  const first = inspect()
+  assert.equal(first.ready,false)
+  thread.isResolved = true
+  assert.equal(inspect().ready,true)
+  thread.isResolved = false
+  assert.equal(inspect().fingerprint,first.fingerprint)
+  assert.equal(inspect().ready,false)
+  thread.isOutdated = true
+  assert.equal(inspect().ready,false)
 })

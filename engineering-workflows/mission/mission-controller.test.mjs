@@ -704,13 +704,29 @@ test('builder regression demonstrations through packet, capture and controller r
   assert.ok(manualMergeAllowed(store,saved().mission,saved().revision))
 })
 
-test('published failures request repair on the same branch and require fresh review', t => {
+test('published failures request repair on the same branch and require fresh review', async t => {
   const f = fixture(t)
+  f.setup += '\n**Starting commit:** '+commits[4]
+  execFileSync('git',['init','-q',f.target])
+  const skill = '.agents/skills/thermo-nuclear-code-quality-review/SKILL.md'
+  mkdirSync(join(f.target,skill,'..'),{recursive:true})
+  writeFileSync(join(f.target,skill),'Fixture review instructions')
   f.record('plan', prepare(f), 'approval')
   const approved = filename(f.accept(['approve', f.saved('plan')], 'implementation'), 'Approved plan')
   const [a,b] = commits
   f.record('candidate', implementation(f,approved,a), 'review')
   f.record('review', review(approved,a,'Pass - verified'), 'delivery')
+  const finding = 'f'.repeat(64)
+  f.record('delivery-review', deliver(a,'Passed','Pending') + '\n**Advisory evidence:** ' + 'e'.repeat(64) + '\n**Finding dispositions:** ' + JSON.stringify([{kind:'OpenCodeReview summary',evidence:finding,addressed:null,verifiedHead:null,verifiedReview:null}]), 'review')
+  const {missionPacket,roleInputs} = await import('../builder/mission-role.mjs')
+  const classificationStore = fixtureStore(f.state,process.cwd(),false)
+  assert.match(roleInputs(classificationStore.read(f.revision).mission,classificationStore),new RegExp(finding))
+  const packet = missionPacket(f.dir,{repository:'example/demo',number:7})
+  assert.equal(packet.kind,'review')
+  assert.equal(packet.candidate,a)
+  assert.match(packet.prompt,/Classify every saved OpenCodeReview summary/)
+  assert.match(packet.prompt,new RegExp(finding))
+  f.record('review', review(approved,a,'Pass - classified summary') + '\n**Corroborated findings:** ' + JSON.stringify([finding]), 'delivery')
   f.record('delivery-repair', deliver(a,'Failed','Pending'), 'repair')
   const store = fixtureStore(f.state,process.cwd(),false)
   const evidence = store.read(f.revision).mission.delivery.at(-1).file
@@ -756,6 +772,18 @@ test('no-change repair blocker persists its diagnosis and requires authorized co
   assert.equal(mission.candidates.at(-1).worktree,f.worktree)
   assert.equal(mission.plans.at(-1).approved,approved)
   assert.equal(mission.notes.at(-2).file,decision.blockerFile)
+  const {roleInputs} = await import('../builder/mission-role.mjs')
+  const store = fixtureStore(f.state,process.cwd(),false)
+  assert.ok(roleInputs(mission,store).includes(decision.blockerFile))
+  const continuation = mission.notes.at(-1).file
+  f.syncRevision(resumed.revision)
+  const repair = mission.candidates.at(-1).reviews.at(-1).file
+  f.record('repair', implementation(f,approved,commits[1],'## Repair details\n\n'+repair+' '+commits[0]),'review')
+  const revised = store.read(f.revision).mission.candidates.at(-1)
+  f.record('review',review(approved,commits[1],'Changes requested - new concern','## Repair review\n\n'+revised.file+' '+repair),'repair')
+  const nextInputs = roleInputs(store.read(f.revision).mission,store)
+  assert.ok(!nextInputs.includes(decision.blockerFile))
+  assert.ok(!nextInputs.includes(continuation))
 })
 
 

@@ -546,6 +546,7 @@ test('blocking advisory decisions pause scheduling and use the trusted writer wi
     assert.throws(()=>serviceCall(config,tool,{...args,...change},undefined,reject))
   serviceCall(config,tool,{...args,refresh:true},undefined,(_node,argv)=>{
     assert.equal(argv[1],'refresh-delivery')
+    assert.equal(argv.length,5)
     assert.equal(argv.at(-1),'3')
   })
   serviceCall(config,tool,args,undefined,(_node,argv)=>{

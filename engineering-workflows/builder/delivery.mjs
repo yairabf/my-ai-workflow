@@ -231,11 +231,12 @@ export function publishCandidate(m, store, bundle, disposition) {
       else if (policy.review === 'advisory') advisory = 'Advisory'
     } else if (ci === 'Passed' && verificationChecks && !verificationPassed(checks, verificationChecks)) ci = 'Pending'
     const findings = observed ? findingDispositions(m, observed.findings, fingerprint) : undefined
-    const classificationNeeded = head === c.sha && findings?.some(f => f.kind === 'OpenCodeReview summary' && f.verifiedHead !== c.sha)
+    const blockingReview = !policy || policy.review === 'blocking'
+    const classificationNeeded = blockingReview && head === c.sha && findings?.some(f => f.kind === 'OpenCodeReview summary' && f.verifiedHead !== c.sha)
     if (disposition && classificationNeeded) throw new Error('Independent summary classification required before disposition.')
     const repairNeeded = head === c.sha && !disposition && (
       (policy?.ci.mode !== 'non-blocking' && requiredCheckFailed(checks, verificationChecks)) ||
-      (advisory !== 'Resolved' && findings?.some(finding => finding.kind !== 'OpenCodeReview summary' && finding.verifiedHead !== c.sha)))
+      (blockingReview && advisory !== 'Resolved' && findings?.some(finding => finding.kind !== 'OpenCodeReview summary' && finding.verifiedHead !== c.sha)))
     const document = [
       'https://github.com/' + repo + '/issues/' + m.number,
       '**PR:** ' + pr.url,
@@ -245,11 +246,12 @@ export function publishCandidate(m, store, bundle, disposition) {
       '**Advisory review:** ' + advisory,
       ...(policy ? ['**CI policy:** '+policy.ci.mode, '**Delivery readiness:** '+(!classificationNeeded && ready(policy,ci,advisory) ? 'Pass':'Pending')] : []),
       ...(fingerprint ? ['**Advisory evidence:** ' + fingerprint] : []),
-      ...(policy?.review === 'blocking' && observed?.ready && !repairNeeded && !classificationNeeded && advisory === 'Pending' ? ['**Advisory decision:** Required'] : []),
+      ...(policy?.review === 'blocking' && (observed?.ready || observed?.openThreads) && !repairNeeded && !classificationNeeded && advisory === 'Pending' ? ['**Advisory decision:** Required'] : []),
       ...(findings ? ['**Finding dispositions:** ' + JSON.stringify(findings)] : []),
       '## Evidence',
       ...(policy ? ['CI observation: '+ci,...requiredCheckEvidence(checks,verificationChecks)] : []),
       ...(observed || advisoryUnavailable ? [
+        ...(observed?.openThreads ? ['Resolve open PR review threads before recording merge readiness.'] : []),
         'Review observation: '+(advisoryUnavailable ? 'Unavailable' : observed?.completedReview ? 'Completed' : 'Pending'),
         ...(observed?.findings ?? []).map(finding => JSON.stringify(finding)),
       ] : []),

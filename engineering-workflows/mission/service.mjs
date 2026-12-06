@@ -81,13 +81,16 @@ function resolveAdvisory(config, mission, revision, args, execute) {
   if (!decision || revision !== args.expectedRevision || decision.head !== args.head ||
       decision.pr !== args.pr || decision.fingerprint !== args.fingerprint ||
       typeof args.resolution !== 'string' || (!args.refresh && !args.resolution.trim())) throw invalid('Refresh the blocking advisory decision and supply its supporting evidence.')
+  const invoke = (...operands) => execute(process.execPath,[builder,...operands, String(revision)],{
+    encoding:'utf8',env:builderEnvironment(config),stdio:['ignore','pipe','pipe']})
+  const target = [config.repository,String(mission.number)]
+  if (args.refresh) return invoke('refresh-delivery',...target)
   const dir = mkdtempSync(join(tmpdir(),'ew-advisory-'))
   try {
     const path = join(dir,'disposition.md')
     const document = `https://github.com/${mission.repository}/issues/${mission.number}\n\n**PR:** ${decision.pr}\n**Head:** ${decision.head}\n**Advisory review:** Resolved\n**Advisory evidence:** ${decision.fingerprint}\n\n## Evidence\n\n${args.resolution}`
     writeFileSync(path,document,{mode:0o600})
-    execute(process.execPath,[builder,args.refresh ? 'refresh-delivery' : 'delivery',config.repository,String(mission.number),path,String(revision)],{
-      encoding:'utf8',env:builderEnvironment(config),stdio:['ignore','pipe','pipe']})
+    invoke('delivery',...target,path)
   } finally { rmSync(dir,{recursive:true,force:true}) }
 }
 

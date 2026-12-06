@@ -296,6 +296,11 @@ function note(mission, kind, text, store, stage, next = stage) {
   atStage(mission, kind, stage)
   const file = store.saveArtifact(kind, text)
   const entry = { kind, file }
+  if (kind === 'repair-blocked' || (kind === 'continue' && stage === 'repair-paused')) {
+    const candidate = mission.candidates.at(-1)
+    entry.candidate = candidate.sha
+    entry.repair = repairEvidence(candidate)
+  }
   if (kind === 'evidence') {
     entry.candidate = mission.candidates.at(-1).sha
     entry.candidateIndex = mission.candidates.length - 1

@@ -497,11 +497,16 @@ from the current status with supporting evidence. The trusted delivery writer
 rechecks the live head and fingerprint. If evidence has changed, use the same
 operation with `refresh: true` to collect a fresh observation, then inspect the
 new decision. Incomplete review execution remains eligible for automatic refresh.
+For blocking review, open threads (including outdated threads) must be closed
+on GitHub before a disposition can authorize merge. A repeated thread snapshot
+cannot establish uninterrupted lifecycle continuity. Reviewed code corrections
+remain recorded; closing a thread does not require another code commit. Refresh
+using `refresh-delivery REVISION` after closure.
 Historical finding resolution is retained separately from current corroboration;
 independent review must explicitly confirm corrections on each revised head.
 
 Completed OpenCodeReview summaries are saved as raw evidence with their finding
-hashes. A new summary observation sends the exact published head to independent
+hashes. Under blocking review policy, a new summary observation sends the exact published head to independent
 Reviewer for classification before delivery can advance. Confirmed in-scope
 defects route to Developer on the same PR; ambiguous or out-of-scope findings
 block review with the needed decision. A clean summary requires explicit

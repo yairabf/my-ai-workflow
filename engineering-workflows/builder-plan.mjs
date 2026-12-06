@@ -25,7 +25,8 @@ const usage = `Usage: node engineering-workflows/builder-plan.mjs COMMAND OWNER/
   approvals-show | approvals-save CHOICES.json
   show HANDOFF_FILENAME
   approve PLAN_FILENAME REVISION
-  investigation-answer | clarification | plan-feedback | continue | evidence | recover-handoff | delivery | refresh-delivery FILE.md REVISION`
+  investigation-answer | clarification | plan-feedback | continue | evidence | recover-handoff | delivery FILE.md REVISION
+  refresh-delivery REVISION`
 
 function docker(args, input) {
   return execFileSync('docker', args, {
@@ -92,8 +93,9 @@ async function main(args) {
   if (op === '--help') return console.log(usage)
   const operator = ['status','show','approve','investigation-answer','clarification','plan-feedback','continue','evidence','recover-handoff','delivery','refresh-delivery'].includes(op)
   const modelSettings = ['models-show', 'models-save', 'approvals-show', 'approvals-save', 'delivery-show', 'delivery-save'].includes(op)
-  const count = modelSettings ? (op.endsWith('-save') ? 1 : 0) : !operator || op === 'status' ? 0 : op === 'show' ? 1 : 2
+  const count = modelSettings ? (op.endsWith('-save') ? 1 : 0) : !operator || op === 'status' ? 0 : ['show','refresh-delivery'].includes(op) ? 1 : 2
   if ((!operator && !modelSettings && !['get', 'plan', 'run', 'regression', 'complete'].includes(op)) || extra.length !== count) throw new Error(usage)
+  if (op === 'refresh-delivery' && (!Number.isSafeInteger(Number(extra[0])) || Number(extra[0]) <= 0)) throw new Error('Supply the observed revision.')
   ticketIdentity(repo, number)
   const {root, source} = sharedRoot()
   const revisionPin = packRevision()
@@ -139,15 +141,16 @@ async function main(args) {
       }
     }
     if (operator) {
-      const [name, at] = extra
+      const [name, at] = op === 'refresh-delivery' ? [undefined, extra[0]] : extra
+      const mutating = count === 2 || op === 'refresh-delivery'
       const revision = Number(at)
-      if (count === 2 && (!Number.isSafeInteger(revision) || revision <= 0)) throw new Error('Supply the observed revision.')
+      if (mutating && (!Number.isSafeInteger(revision) || revision <= 0)) throw new Error('Supply the observed revision.')
       const document = count === 2 && op !== 'approve' ? operatorFile(name) : undefined
-      if (count === 2) stage(writer, 'lock')
+      if (mutating) stage(writer, 'lock')
       try {
         return console.log(stage(writer, 'operator', {command: op, name, revision, document}))
       } finally {
-        if (count === 2) stage(writer, 'unlock')
+        if (mutating) stage(writer, 'unlock')
       }
     }
     if (op === 'get') return console.log(stage(writer, 'get'))

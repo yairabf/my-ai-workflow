@@ -3,12 +3,12 @@ import { createHash } from 'node:crypto'
 const digest = value => createHash('sha256').update(value).digest('hex')
 
 const advisoryName = 'OpenCodeReview (advisory)'
-const query = `query($owner:String!,$name:String!,$number:Int!){
+const query = `query($owner:String!,$name:String!,$number:Int!,$after:String,$withReviews:Boolean!){
   repository(owner:$owner,name:$name){pullRequest(number:$number){
     headRefOid
-    comments(first:100){pageInfo{hasNextPage} nodes{id body url author{login} updatedAt}}
-    reviews(first:100){pageInfo{hasNextPage} nodes{id body url author{login} state submittedAt commit{oid}}}
-    reviewThreads(first:100){pageInfo{hasNextPage} nodes{
+    comments(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{id body url author{login} updatedAt}}
+    reviews(first:100) @include(if:$withReviews){pageInfo{hasNextPage} nodes{id body url author{login} state submittedAt commit{oid}}}
+    reviewThreads(first:100) @include(if:$withReviews){pageInfo{hasNextPage} nodes{
       id isResolved isOutdated viewerCanResolve comments(first:100){pageInfo{hasNextPage} nodes{id body url author{login} updatedAt}}
     }}
   }}
@@ -69,12 +69,50 @@ export function advisoryEvidence(gh, repository, pr, head, checks) {
   if (!Array.isArray(checks)) throw new Error('Missing advisory check evidence.')
   const [owner, name] = repository.split('/')
   const number = pr.split('/').at(-1)
-  const response = JSON.parse(gh('api', 'graphql', '-f', 'query=' + query,
-    '-f', 'owner=' + owner, '-f', 'name=' + name, '-F', 'number=' + number))
-  const live = response.data?.repository?.pullRequest
-  if (response.errors?.length || live?.headRefOid !== head)
-    throw new Error('Cannot confirm advisory review evidence for the current PR head. Refresh delivery.')
-  const comments = completePage(live.comments)
+  const readPage = (cursor, withReviews = false) => {
+    const response = JSON.parse(gh('api', 'graphql', '-f', 'query=' + query,
+      '-f', 'owner=' + owner, '-f', 'name=' + name, '-F', 'number=' + number, '-F', 'withReviews=' + withReviews,
+      ...(cursor ? ['-f', 'after=' + cursor] : [])))
+    const live = response.data?.repository?.pullRequest
+    if (response.errors?.length || live?.headRefOid !== head)
+      throw new Error('Cannot confirm advisory review evidence for the current PR head. Refresh delivery.')
+    return live
+  }
+  const live = readPage(null, true)
+  function confirmReviews(next) {
+    if (JSON.stringify(next.reviews) !== JSON.stringify(live.reviews) ||
+        JSON.stringify(next.reviewThreads) !== JSON.stringify(live.reviewThreads))
+      throw new Error('Advisory reviews or threads changed during lookup. Refresh delivery.')
+  }
+  function readComments(first) {
+    let page = first.comments
+    const comments = []
+    const cursors = new Set()
+    while (page?.pageInfo?.hasNextPage === true) {
+      const cursor = page.pageInfo.endCursor
+      if (!cursor || cursors.has(cursor) || !Array.isArray(page.nodes) || !page.nodes.length ||
+          !Number.isSafeInteger(page.totalCount) || page.totalCount !== live.comments.totalCount)
+        throw new Error('Advisory comment evidence is incomplete. Refresh delivery.')
+      cursors.add(cursor)
+      comments.push(...page.nodes)
+      const next = readPage(cursor)
+      page = next.comments
+    }
+    comments.push(...completePage(page))
+    if (cursors.size && (comments.length !== live.comments.totalCount || page.totalCount !== comments.length ||
+        new Set(comments.map(comment => comment.id)).size !== comments.length))
+      throw new Error('Advisory comments changed during lookup. Refresh delivery.')
+    return comments
+  }
+  const comments = readComments(live)
+  if (live.comments.pageInfo.hasNextPage) {
+    if (JSON.stringify(readComments(readPage())) !== JSON.stringify(comments))
+      throw new Error('Advisory comments changed during lookup. Refresh delivery.')
+    const final = readPage(null, true)
+    confirmReviews(final)
+    if (JSON.stringify(final.comments) !== JSON.stringify(live.comments))
+      throw new Error('Advisory comments changed during lookup. Refresh delivery.')
+  }
   const reviews = completePage(live.reviews)
   const threads = completePage(live.reviewThreads)
   for (const thread of threads) completePage(thread.comments)

@@ -995,3 +995,34 @@ test('open threads cannot authorize merge even when snapshots repeat', () => {
   thread.isOutdated = true
   assert.equal(inspect().ready,false)
 })
+
+test('advisory comments span pages and changing or duplicated pages block delivery', () => {
+  const head='a'.repeat(40), repository='example/demo', pr='https://github.com/example/demo/pull/7'
+  const first=Array.from({length:100}, (_, index) => ({id:String(index),body:'comment'}))
+  let last={id:'100',body:'last comment'}, changedConnection, changedDuringScan=false, editAfterFirstPage=false
+  const gh=(...args) => {
+    if (args[1]!=='graphql') return workflowPages('workflows',[])
+    const next=args.includes('after=cursor')
+    const response=reviewEvidence(head,next ? [last] : first)
+    if (next && editAfterFirstPage) first[0]={...first[0],body:'edited'}
+    if (next) assert.ok(args.includes('withReviews=false'))
+    if (next && changedConnection) changedDuringScan=true
+    if (changedDuringScan && changedConnection && args.includes('withReviews=true'))
+      response.data.repository.pullRequest[changedConnection].nodes.push({id:'new'})
+    response.data.repository.pullRequest.comments.totalCount=101
+    response.data.repository.pullRequest.comments.pageInfo={hasNextPage:!next,endCursor:next ? null : 'cursor'}
+    return JSON.stringify(response)
+  }
+  assert.equal(advisoryEvidence(gh,repository,pr,head,[]).snapshot.comments.length,101)
+  for (const connection of ['reviews','reviewThreads']) {
+    changedDuringScan=false
+    changedConnection=connection
+    assert.throws(() => advisoryEvidence(gh,repository,pr,head,[]), /reviews or threads changed/)
+  }
+  changedConnection=undefined
+  editAfterFirstPage=true
+  assert.throws(() => advisoryEvidence(gh,repository,pr,head,[]), /comments changed/)
+  editAfterFirstPage=false
+  last=first[0]
+  assert.throws(() => advisoryEvidence(gh,repository,pr,head,[]), /changed during lookup/)
+})

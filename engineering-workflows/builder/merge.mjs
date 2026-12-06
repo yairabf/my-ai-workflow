@@ -1,6 +1,6 @@
 import { checkEvidence, requiredChecks, verificationObservation } from './check-evidence.mjs'
 import { requireNoUncertainResolution } from './thread-resolution.mjs'
-import { manualMergeAllowed } from '../mission/merge-decision.mjs'
+import { manualMergeAllowed, deliveryConfiguration } from '../mission/merge-decision.mjs'
 import { currentRegression } from '../mission/regression.mjs'
 import { readDeliverySettings, confirmedConnection } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { ready } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
@@ -58,7 +58,8 @@ export function mergeReviewedPR(store, saved, gh = host) {
   const {mission, revision} = saved
   const delivery = mission.delivery.at(-1)
   const candidate = mission.candidates.at(-1)
-  const policy = mission.ready.checkout ? readDeliverySettings(mission.ready.checkout) : null
+  const {policy, blocker} = deliveryConfiguration(mission)
+  if (blocker) throw new Error(blocker)
   if (policy && (policy.connection !== 'cli' || policy.repository.toLowerCase() !== mission.repository ||
       policy.base !== mission.ready.base || !confirmedConnection(mission.ready.checkout,policy)))
     throw new Error('Manual delivery required. Confirm connection and destination in Initiate.')

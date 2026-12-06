@@ -309,7 +309,7 @@ test('a deliberately new start can reuse the same task after confirmed completio
   assert.equal(posts,1)
   assert.equal(serviceCall(config,status,{}).jobId,first.jobId)
   assert.equal(serviceCall(config,submit,request,tracker).jobId,first.jobId)
-  assert.equal(serviceCall(config,status,{}).activeRole,'delivered')
+  assert.equal(serviceCall(config,status,{}).activeRole,null)
   const report=store.saveArtifact('complete','Confirmed merge report')
   writeFileSync(join(store.root,mission.file+'-complete-'+artifact+'.json'),JSON.stringify({
     role:'complete',startedRevision:mission.startedRevision,head,mergeCommit:'b'.repeat(40),file:report}))
@@ -345,7 +345,7 @@ test('stale existing-issue request recovers after confirmed completion', async t
   assert.equal(posts,1)
   assert.equal(serviceCall(config,status,{}).jobId,first.jobId)
   assert.equal(serviceCall(config,submit,request,tracker).jobId,first.jobId)
-  assert.equal(serviceCall(config,status,{}).activeRole,'delivered')
+  assert.equal(serviceCall(config,status,{}).activeRole,null)
   const report=store.saveArtifact('complete','Confirmed merge report')
   writeFileSync(join(store.root,mission.file+'-complete-'+artifact+'.json'),JSON.stringify({
     role:'complete',startedRevision:mission.startedRevision,head,mergeCommit:'b'.repeat(40),file:report}))
@@ -387,12 +387,17 @@ test('controller resumes a delivered mission for observation even after merge gr
   saveApprovalSettings(store,config.repository,{plan:false,merge:true},config.projectId)
   serviceCall(config,serviceTools[0],{repository:config.repository,issue:7,requestId:'fixture-start',markdown:'Document installation.'})
   const {mission}=store.read(1)
+  const {saveDeliverySettings}=await import('../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs')
+  const policy={remote:'origin',host:'github.com',repository:config.repository,account:'owner',connection:'cli',base:'main',ci:{mode:'blocking',checks:['Verify']},review:'blocking'}
   const artifact=store.saveArtifact('fixture','Saved verification fixture')
   const head='a'.repeat(40)
   Object.assign(mission,{stage:'delivered',ready:{file:artifact,base:head,checkout:dir},brief:artifact,
     plans:[{file:artifact,approved:artifact}],candidates:[{file:artifact,evidence:artifact,sha:head,round:0,
       reviews:[{file:artifact,verdict:'Pass'}]}],delivery:[{file:artifact,head,pr:'https://github.com/example/project/pull/8',ci:'Passed'}]})
   store.save(2,digest('delivered fixture'),mission)
+  const {execFileSync}=await import('node:child_process')
+  execFileSync('git',['init','-q',dir])
+  saveDeliverySettings(dir,policy)
   let calls=0
   tick(config,(_command,args)=>{assert.equal(args[1],'run');calls++})
   assert.equal(calls,1)
@@ -414,6 +419,8 @@ test('manual merge decision is bound to the saved verification revision', async 
   serviceCall(config,submit,{repository:config.repository,issue:7,requestId:'fixture-start',markdown:'Document installation.'})
   const store=openStore(config.state,process.cwd(),false)
   const {mission}=store.read(1)
+  const {saveDeliverySettings}=await import('../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs')
+  const policy={remote:'origin',host:'github.com',repository:config.repository,account:'owner',connection:'cli',base:'main',ci:{mode:'blocking',checks:['Verify']},review:'blocking'}
   const artifact=store.saveArtifact('fixture','Saved verification fixture')
   const head='a'.repeat(40), pr='https://github.com/example/project/pull/8'
   const {revision}=saveRecipe(dir,{runtime:'Node 22',dependencies:'none',build:'none',environment:'fixture',
@@ -423,6 +430,26 @@ test('manual merge decision is bound to the saved verification revision', async 
       reviews:[{file:artifact,verdict:'Pass'}],regression:[{file:artifact,validated:true,corroborated:true,executionVersion:3,outcome:'Pass',recipe:revision,head,pr}]}],
     delivery:[{file:artifact,head,pr,ci:'Passed',advisory:'Resolved',verificationEvidence:'a'.repeat(64)}]})
   store.save(2,digest('delivered fixture'),mission)
+  const missing=serviceCall(config,status,{})
+  const blocked=()=>{
+    const observed=serviceCall(config,status,{})
+    assert.equal(observed.jobId,missing.jobId)
+    assert.equal(observed.revision,2)
+    assert.equal(observed.verification.head,head)
+    assert.match(observed.blocker,/Initiate/)
+    assert.equal(observed.pendingNotification,observed.blocker)
+    assert.equal(observed.activeRole,null)
+    assert.equal(observed.pendingDecision,null)
+    tick(config,()=>assert.fail('Unavailable policy dispatched'))
+    assert.throws(()=>serviceCall(config,approve,{repository:config.repository,issue:7,expectedRevision:2,head,evidenceId:'old'}),/Initiate/)
+  }
+  blocked()
+  const settingsFile=join(dir,'.git','ai-workflow-delivery.json')
+  writeFileSync(settingsFile,'not json')
+  blocked()
+  writeFileSync(settingsFile,JSON.stringify({version:99,settings:policy}))
+  blocked()
+  saveDeliverySettings(dir,{...policy,review:'advisory'})
   tick(config,(_command,argv)=>assert.equal(argv[1],'run'))
   // Refresh the worker checkpoint interval before the next simulated tick.
   rmSync(join(store.root,'job-'+serviceCall(config,status,{}).jobId+'.json'))
@@ -433,29 +460,30 @@ test('manual merge decision is bound to the saved verification revision', async 
   serviceCall(config,approve,args)
   serviceCall(config,approve,args)
   const {manualMergeAllowed}=await import('./merge-decision.mjs')
-  const {saveDeliverySettings}=await import('../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs')
   const prefix=`merge-decision-${mission.startedRevision}-2`
   const original=join(store.root,`${prefix}-${decision.evidenceId}.json`)
   const legacy=join(store.root,`${prefix}.json`)
   assert.equal(readFileSync(original,'utf8'),decision.evidenceId)
-  assert.ok(manualMergeAllowed(store,mission,2))
+  assert.ok(manualMergeAllowed(store,mission,2,true))
   // Simulate a decision saved before evidence-specific filenames were introduced.
   writeFileSync(legacy,decision.evidenceId)
   rmSync(original)
-  assert.ok(manualMergeAllowed(store,mission,2))
+  assert.ok(manualMergeAllowed(store,mission,2,true))
   serviceCall(config,approve,args)
-  saveDeliverySettings(dir,{remote:'origin',host:'github.com',repository:config.repository,
-    account:'owner',connection:'cli',base:'main',ci:{mode:'blocking',checks:['Verify']},review:'blocking'})
+  rmSync(settingsFile)
+  blocked()
+  assert.equal(manualMergeAllowed(store,mission,2,true),false)
+  saveDeliverySettings(dir,policy)
   const refreshed=serviceCall(config,status,{}).pendingDecision
   assert.equal(refreshed.revision,2)
   assert.equal(refreshed.head,head)
   assert.notEqual(refreshed.evidenceId,decision.evidenceId)
-  assert.equal(manualMergeAllowed(store,mission,2),false)
+  assert.equal(manualMergeAllowed(store,mission,2,true),false)
   assert.throws(()=>serviceCall(config,approve,args),/Refresh/)
   const renewed={...args,evidenceId:refreshed.evidenceId}
   serviceCall(config,approve,renewed)
   serviceCall(config,approve,renewed)
-  assert.ok(manualMergeAllowed(store,mission,2))
+  assert.ok(manualMergeAllowed(store,mission,2,true))
   assert.equal(readFileSync(legacy,'utf8'),decision.evidenceId)
   assert.equal(readFileSync(original,'utf8'),decision.evidenceId)
   assert.equal(readFileSync(join(store.root,`${prefix}-${refreshed.evidenceId}.json`),'utf8'),refreshed.evidenceId)
@@ -489,6 +517,7 @@ test('manual merge decision is bound to the saved verification revision', async 
     head,mergeCommit,file:report}))
   writeFileSync(join(store.root,'job-'+serviceCall(config,status,{}).jobId+'.json'),
     JSON.stringify({revision:3,failures:3,error:'Previous worker failure'}))
+  writeFileSync(settingsFile,'invalid after completion')
   const completed=serviceCall({...config},status,{})
   assert.equal(completed.completion.mergeCommit,mergeCommit)
   assert.equal(completed.completion.head,head)

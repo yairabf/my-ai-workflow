@@ -8,10 +8,9 @@ import { changeMission, findMission, identity, planDecision } from './controller
 import { InputError, openStore } from './store.mjs'
 import { startMission, registeredTracker, registeredGh, startRecords } from './start-issue.mjs'
 import { completion } from './lifecycle.mjs'
-import { mergeSummary, approveMerge } from './merge-decision.mjs'
+import { mergeSummary, approveMerge, deliveryConfiguration } from './merge-decision.mjs'
 import { currentRegression } from './regression.mjs'
 import { repairPause } from './transitions.mjs'
-import { readDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { callTool, tools } from './tools.mjs'
 
 const pack = fileURLToPath(new URL('../../', import.meta.url))
@@ -137,12 +136,7 @@ function registeredPlanDecision(config, store, mission) {
 }
 
 function deliveryPrerequisite(mission) {
-  if (mission.stage !== 'delivery') return null
-  try {
-    const policy = mission.ready?.checkout && readDeliverySettings(mission.ready.checkout)
-    if (policy) return null
-  } catch { /* Initiate owns repair of unreadable settings. */ }
-  return 'Confirm project delivery settings in Initiate, including CI verification policy and review policy, then resume this job.'
+  return ['delivery','delivered','regression'].includes(mission.stage) ? deliveryConfiguration(mission, true).blocker : null
 }
 
 function runnable(store, mission, decision) {
@@ -182,14 +176,14 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
       ci: status.ci, deliveryCurrent: currentDelivery,
       regressionCurrent: currentRegression(found.mission),
     }
-    if (record.current) {
-      const summary = mergeSummary(found.mission, found.revision)
+    const prerequisite = record.current && !completion(store,found.mission) && deliveryPrerequisite(found.mission)
+    if (record.current && !prerequisite && !completion(store,found.mission)) {
+      const summary = mergeSummary(found.mission, found.revision, true)
       if (summary) {
         status.pendingDecision = summary
         status.nextAction = 'Revalidate live merge readiness for ' + summary.pr + ' at ' + summary.head + '.'
       }
     }
-    const prerequisite = record.current && deliveryPrerequisite(found.mission)
     const advisory = record.current && !prerequisite && advisoryDecision(found.mission,found.revision)
     if (advisory) {
       status.pendingDecision = advisory
@@ -230,7 +224,9 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
   }
   if (tool.name === 'approve_merge') {
     if (!mission || mission.number !== key.number || completion(store, mission)) throw invalid('Specify the active unmerged ticket.')
-    approveMerge(store, mission, store.revisions()[0], args)
+    const prerequisite = deliveryPrerequisite(mission)
+    if (prerequisite) throw invalid(prerequisite)
+    approveMerge(store, mission, store.revisions()[0], args, true)
     return {revision:previous,jobId:jobId(mission)}
   }
   if (tool.name === 'continue_repair') {

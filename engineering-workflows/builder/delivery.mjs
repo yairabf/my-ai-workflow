@@ -1,6 +1,7 @@
 import { checkEvidence, requiredChecks, verificationObservation } from './check-evidence.mjs'
 import { resolveVerifiedThreads, requireNoUncertainResolution, uncertainResolutions, reconcileResolution } from './thread-resolution.mjs'
-import { readDeliverySettings, confirmedConnection } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
+import { deliveryConfiguration } from '../mission/merge-decision.mjs'
+import { confirmedConnection } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { ready, requiredCheckEvidence } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
@@ -11,7 +12,7 @@ import { join } from 'node:path'
 import { advisoryEvidence } from './advisory.mjs'
 import { parseVerificationChecks } from './verification.mjs'
 
-export function manualDelivery(m, policy = m.ready.checkout ? readDeliverySettings(m.ready.checkout) : null) {
+export function manualDelivery(m, policy = deliveryConfiguration(m, m.projectId !== undefined).policy) {
   if (!policy && m.projectId !== undefined) return {kind:'manual',document:
     'Manual delivery required. Confirm project delivery settings in Initiate, including CI verification policy and review policy, then resume this job.'}
   if (!policy || (policy.connection === 'cli' && policy.repository.toLowerCase() === m.repository &&
@@ -73,7 +74,7 @@ export function publishCandidate(m, store, bundle, disposition) {
   const c = m.candidates.at(-1)
   const review = c.reviews.at(-1)
   if (review.verdict !== 'Pass') throw new Error('Delivery requires a passing review.')
-  const policy = m.ready.checkout ? readDeliverySettings(m.ready.checkout) : null
+  const policy = deliveryConfiguration(m, m.projectId !== undefined).policy
   const manual = manualDelivery(m,policy)
   if (manual) {
     requireNoUncertainResolution(store)

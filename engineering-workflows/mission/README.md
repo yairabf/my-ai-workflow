@@ -365,7 +365,7 @@ Docker; a kernel file lock serializes ticks. Each tick reads the saved mission
 revision before dispatch, preserves failures and bounds retries at a revision.
 Restarting the controller leaves an in-flight runner and its lock intact.
 
-Registered delivery requires saved project delivery settings. If status reports
+Registered delivery, regression and merge decisions require saved project delivery settings. Confirmed completion stays available even if those settings later become unreadable. If status reports
 missing or unreadable settings, confirm the connection, CI verification policy
 and review policy through Initiate ([delivery setup](../.agents/skills/workflow-initiate/SKILL.md)).
 Keep existing valid settings and resume the same job; no new mission or candidate

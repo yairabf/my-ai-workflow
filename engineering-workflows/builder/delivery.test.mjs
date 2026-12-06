@@ -754,6 +754,13 @@ console.log(args.includes('user')?'alice':args.at(-1).includes('/rules/')?'[]':a
     if (['revoked','reissued'].includes(scenario)) saveApprovalSettings(store, repository, {plan:false, merge:false},projectId)
     if (['late-grant','reissued'].includes(scenario)) saveApprovalSettings(store, repository, {plan:false, merge:true},projectId)
     const saved = {revision:1, mission}
+    if (!configured) {
+      const prior = process.env.EW_REGISTERED_DELIVERY
+      process.env.EW_REGISTERED_DELIVERY = '1'
+      try {
+        assert.throws(()=>mergeReviewedPR(store,saved,()=>assert.fail('Contacted host without policy')), /Initiate/)
+      } finally { if (prior === undefined) delete process.env.EW_REGISTERED_DELIVERY; else process.env.EW_REGISTERED_DELIVERY = prior }
+    }
     const passingRegression = mission.candidates[0].regression
     for (const regression of [[], [{...passingRegression[0],head:'f'.repeat(40)}], [{...passingRegression[0],outcome:'Blocked'}]]) {
       mission.candidates[0].regression = regression

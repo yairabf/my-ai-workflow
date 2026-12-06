@@ -116,6 +116,7 @@ async function main(args) {
         'exec',
         '-i',
         ...(revisionPin ? ['-e','EW_PACK_REVISION='+revisionPin] : []),
+        ...(process.env.EW_SERVICE_STATE ? ['-e','EW_REGISTERED_DELIVERY=1'] : []),
         container,
         'node',
         stages.get(container) + '/builder/stage.mjs',

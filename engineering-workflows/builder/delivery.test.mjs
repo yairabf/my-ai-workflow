@@ -9,7 +9,7 @@ import { deliver, recordResult } from './mission-role.mjs'
 import { openStore } from '../mission/store.mjs'
 import { serviceCall, serviceTools } from '../mission/service.mjs'
 import { record } from '../mission/transitions.mjs'
-import { requiredChecks } from './check-evidence.mjs'
+import { requiredChecks, verificationObservation } from './check-evidence.mjs'
 import { publishCandidate } from './delivery.mjs'
 import { saveDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { saveRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
@@ -1016,4 +1016,26 @@ test('required checks distinguish an empty branch result from a failed lookup', 
   assert.throws(() => observe(1, empty.replace('15', '14')), /unavailable/)
   assert.throws(() => observe(8, empty), /unavailable/)
   assert.throws(() => observe(1, empty, 'invalid'), /valid JSON/)
+})
+
+test('named legacy verification passes with an observed empty host requirement list', () => {
+  assert.deepEqual(verificationObservation([{name:'Verify',conclusion:'SUCCESS'}], [], ['Verify'], null),
+    {ci:'Passed', failure:false})
+})
+
+test('advisory comments span pages and changing or duplicated pages block delivery', () => {
+  const head='a'.repeat(40), repository='example/demo', pr='https://github.com/example/demo/pull/7'
+  const first=Array.from({length:100}, (_, index) => ({id:String(index),body:'comment'}))
+  let last={id:'100',body:'last comment'}
+  const gh=(...args) => {
+    if (args[1]!=='graphql') return workflowPages('workflows',[])
+    const next=args.includes('after=cursor')
+    const response=reviewEvidence(head,next ? [last] : first)
+    response.data.repository.pullRequest.comments.totalCount=101
+    response.data.repository.pullRequest.comments.pageInfo={hasNextPage:!next,endCursor:next ? null : 'cursor'}
+    return JSON.stringify(response)
+  }
+  assert.equal(advisoryEvidence(gh,repository,pr,head,[]).snapshot.comments.length,101)
+  last=first[0]
+  assert.throws(() => advisoryEvidence(gh,repository,pr,head,[]), /changed during lookup/)
 })

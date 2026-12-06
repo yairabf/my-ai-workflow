@@ -61,6 +61,6 @@ export function verificationObservation(checks, required, names, policy) {
     throw new Error('Host required checks did not report SUCCESS. Confirm required CI configuration.')
   if (ci === 'Unavailable') throw new Error('CI rollup unavailable. Restore current check observations before proceeding.')
   const passed = ci === 'Passed' && verificationPassed(checks, names) &&
-    (policy || required.length > 0) && required.every(c => c.bucket === 'pass' && c.state === 'SUCCESS')
+    required.every(c => c.bucket === 'pass' && c.state === 'SUCCESS')
   return {ci:passed ? 'Passed' : 'Pending', failure:false}
 }

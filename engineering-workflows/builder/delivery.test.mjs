@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
+import { deliver, recordResult } from './mission-role.mjs'
+import { openStore } from '../mission/store.mjs'
 import { record } from '../mission/transitions.mjs'
 import { publishCandidate } from './delivery.mjs'
 import { saveDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
@@ -335,6 +337,65 @@ else process.exit(1)
   assert.equal(openFindings.length,2)
   m.delivery.push({pr:url,head:repaired,file:'open-observation',advisoryEvidence:openFingerprint,findings:openFindings})
   Object.assign(candidateReview,{classification:openFingerprint,observation:'open-observation',findings:openFindings.map(f=>f.evidence)})
+  // Exercise the actual writer dispatch and durable controller recording after independent review.
+  const lifecycle = openStore(join(dir,'mission-state'),fileURLToPath(new URL('../',import.meta.url)),true)
+  const seed = structuredClone(m)
+  const artifact = (kind, text) => lifecycle.saveArtifact(kind,text)
+  Object.assign(seed,{stage:'delivery',file:artifact('mission','Fixture mission'),brief:artifact('brief','Fixture brief'),notes:[],round:0,failedRepairs:0,startedRevision:1})
+  seed.ready.file=artifact('ready','Fixture ready')
+  seed.plans=[{file:artifact('plan','Fixture plan'),approved:artifact('approved-plan','Fixture approved plan')}]
+  seed.delivery=[]
+  for (const c of seed.candidates) {
+    c.round=0
+    c.file=artifact('candidate',c.sha)
+    c.evidence=artifact('checks',c.sha)
+    c.reviews=[{verdict:'Pass',file:artifact('review',c.sha)}]
+  }
+  const current=seed.candidates.at(-1)
+  const observation=artifact('delivery',open.document)
+  seed.delivery.push({pr:url,head:repaired,file:observation,advisoryEvidence:openFingerprint,findings:openFindings})
+  Object.assign(current.reviews[0],{classification:openFingerprint,observation,findings:openFindings.map(f=>f.evidence)})
+  lifecycle.save(1,'a'.repeat(64),seed)
+  const key={repository:m.repository,number:m.number}
+  const dispatch=()=> {
+    deliver(dir,key,{revision:lifecycle.revisions()[0]},(mission,state)=>publishCandidate(mission,state,bundle))
+    return lifecycle.read(lifecycle.revisions()[0]).mission
+  }
+  const classify=state=> {
+    const result=state.delivery.at(-1)
+    recordResult(dir,key,{revision:lifecycle.revisions()[0],kind:'review',document:[
+      'https://github.com/example/demo/issues/7',
+      '**Candidate:** '+repaired,'**Mission and approved plan:** '+seed.plans[0].approved,
+      '**Target and base:** example/demo','**Base branch:** main','**Base commit:** '+base,
+      '**Verdict:** Pass - fixture independently corroborated',
+      '**Corroborated findings:** '+JSON.stringify(result.findings.map(f=>f.evidence)),
+      '## Acceptance criteria','Fixture passed','## Thermo review and required changes','None',
+      'Observation: '+result.file,
+    ].join('\n\n')})
+  }
+  const closedState=dispatch()
+  assert.equal(closedState.stage,'review')
+  assert.equal(closedState.delivery.at(-1).outcome,'classify')
+  assert.equal(JSON.parse(readFileSync(pr,'utf8')).threads[0].isResolved,true)
+  classify(closedState)
+  const readyState=dispatch()
+  assert.equal(readyState.stage,'regression')
+  assert.equal(readyState.delivery.at(-1).outcome,'ready')
+  const recoveryJournal=join(lifecycle.root,'thread-resolution-'+'b'.repeat(64)+'.json')
+  writeFileSync(recoveryJournal,JSON.stringify({head:repaired,thread:'fixed-thread',fingerprint:openFingerprint}))
+  // Resume delivery with an uncertain prior mutation, as after a controller restart.
+  readyState.stage='delivery'
+  lifecycle.save(lifecycle.revisions()[0]+1,'b'.repeat(64),readyState)
+  const recoveryState=dispatch()
+  assert.equal(recoveryState.stage,'review')
+  assert.equal(recoveryState.delivery.at(-1).outcome,'classify')
+  assert.equal(recoveryState.delivery.at(-1).resolutionRecovery,true)
+  assert.ok(existsSync(recoveryJournal))
+  classify(recoveryState)
+  assert.equal(dispatch().stage,'regression')
+  assert.ok(!existsSync(recoveryJournal))
+  // Restore the external fixture for the focused publication assertions below.
+  writeFileSync(pr,JSON.stringify(live))
   const closed=publishCandidate(m,store,bundle)
   assert.equal(JSON.parse(readFileSync(pr,'utf8')).threads[0].isResolved,true)
   assert.doesNotMatch(closed.document,/Advisory decision:/)

@@ -214,9 +214,10 @@ export function publishCandidate(m, store, bundle, disposition) {
     }
     if (policy?.review === 'blocking' && observed && !observed.completedReview)
       observed.ready = false
-    if (!disposition && policy?.review === 'blocking' && observed?.openThreads) {
+    if (!disposition && policy?.review === 'blocking' && observed) {
       observed = resolveVerifiedThreads(gh, () => advisoryEvidence(gh, repo, pr.url, head, checks),
-        observed, findingDispositions(m, observed.findings, observed.fingerprint), head)
+        observed, findingDispositions(m, observed.findings, observed.fingerprint), head,
+        store.root && join(store.root, 'thread-resolution-'+digest(review.file)+'.json'))
       if (!observed.completedReview) observed.ready = false
     }
     const fingerprint = observed?.fingerprint

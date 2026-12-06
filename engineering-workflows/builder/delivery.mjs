@@ -1,3 +1,4 @@
+import { issueUrl } from '../builder-project.mjs'
 import { checkEvidence, requiredChecks, verificationObservation } from './check-evidence.mjs'
 import { resolveVerifiedThreads, requireNoUncertainResolution, uncertainResolutions, reconcileResolution } from './thread-resolution.mjs'
 import { deliveryConfiguration } from '../mission/merge-decision.mjs'
@@ -289,7 +290,7 @@ export function publishCandidate(m, store, bundle, disposition) {
       if (outcome.state === 'ready') verificationEvidence = checkEvidence(head, checks, required, policy)
     }
     const document = [
-      'https://github.com/' + repo + '/issues/' + m.number,
+      issueUrl(m),
       '**PR:** ' + pr.url,
       '**Head:** ' + head,
       '**CI:** ' + ci,

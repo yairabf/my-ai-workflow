@@ -11,7 +11,7 @@ import { planDecision } from '../mission/controller.mjs'
 import { openStore } from '../mission/store.mjs'
 import { publishCandidate, manualDelivery } from './delivery.mjs'
 import { readChoices } from '../.agents/skills/workflow-initiate/scripts/model-settings.mjs'
-import { projectDirectory } from '../builder-project.mjs'
+import { issueUrl, projectDirectory } from '../builder-project.mjs'
 
 const pack = fileURLToPath(new URL('../', import.meta.url))
 const definitions = {
@@ -118,7 +118,7 @@ function recoverHead(root, key, m, revision) {
     if (fetched !== latest) throw new Error('PR changed during fetch. Resume to check its latest head.')
     if (latest !== observed.head) {
       const document = [
-        'https://github.com/' + m.repository + '/issues/' + m.number,
+        issueUrl(m),
         '**PR:** ' + observed.pr,
         '**Head:** ' + latest,
         '**CI:** Pending',
@@ -131,7 +131,7 @@ function recoverHead(root, key, m, revision) {
     }
     git(workspace, 'checkout', '-b', previous.branch, latest)
     const document = [
-      'https://github.com/' + m.repository + '/issues/' + m.number,
+      issueUrl(m),
       '**Approved plan:** ' + m.plans.at(-1).approved,
       '**Target:** ' + m.repository,
       '**Branch:** ' + previous.branch,
@@ -296,7 +296,7 @@ export function missionPacket(root, key) {
       base,
       author,
       candidate: candidate?.sha,
-      url: 'https://github.com/' + m.repository + '/issues/' + m.number,
+      url: issueUrl(m),
       reviewSource: ['review','review-blocked','repair-paused','regression'].includes(m.stage) ? worktree : undefined,
       briefName: m.brief,
       captured: partial ? undefined : captured,

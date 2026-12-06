@@ -1,3 +1,5 @@
+import { issueUrl } from '../builder-project.mjs'
+export { issueUrl } from '../builder-project.mjs'
 import { validateRegressionEvidence, currentRegression, parseRegressionEvidence } from './regression.mjs'
 import { readRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import { readDeliverySettings } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
@@ -8,10 +10,6 @@ import { isAbsolute, resolve, join } from 'node:path'
 import { containsPath, InputError, operatorFile, requireInput } from './store.mjs'
 
 const shaPattern = /^[a-f0-9]{40}$|^[a-f0-9]{64}$/i
-
-export function issueUrl({ repository, number }) {
-  return `https://github.com/${repository}/issues/${number}`
-}
 
 function populatedSection(text, title) {
   const [, ...matches] = text.split('\n## ' + title + '\n')

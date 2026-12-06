@@ -1,3 +1,4 @@
+import { issueUrl } from '../builder-project.mjs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
@@ -89,7 +90,7 @@ function resolveAdvisory(config, mission, revision, args, execute) {
   const dir = mkdtempSync(join(tmpdir(),'ew-advisory-'))
   try {
     const path = join(dir,'disposition.md')
-    const document = `https://github.com/${mission.repository}/issues/${mission.number}\n\n**PR:** ${decision.pr}\n**Head:** ${decision.head}\n**Advisory review:** Resolved\n**Advisory evidence:** ${decision.fingerprint}\n\n## Evidence\n\n${args.resolution}`
+    const document = `${issueUrl(mission)}\n\n**PR:** ${decision.pr}\n**Head:** ${decision.head}\n**Advisory review:** Resolved\n**Advisory evidence:** ${decision.fingerprint}\n\n## Evidence\n\n${args.resolution}`
     writeFileSync(path,document,{mode:0o600})
     invoke('delivery',...target,path)
   } finally { rmSync(dir,{recursive:true,force:true}) }
@@ -241,7 +242,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     if (!blocked || mission.number !== key.number || store.revisions()[0] !== previous ||
         blocked.head !== args.head || blocked.blockerFile !== args.blockerFile ||
         typeof args.resolution !== 'string' || !args.resolution.trim()) throw invalid('Refresh the paused repair decision and supply its resolution.')
-    const document = `https://github.com/${mission.repository}/issues/${mission.number}\n\n**Retained commit:** ${args.head}\n**Blocker:** ${blocked.blockerFile}\n\n## Resolution\n\n${args.resolution}`
+    const document = `${issueUrl(mission)}\n\n**Retained commit:** ${args.head}\n**Blocker:** ${blocked.blockerFile}\n\n## Resolution\n\n${args.resolution}`
     const result = changeMission(store,'record',['continue',document],previous,true)
     return {...result,jobId:jobId(mission)}
   }

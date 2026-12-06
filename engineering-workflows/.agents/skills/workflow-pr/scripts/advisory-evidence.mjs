@@ -89,7 +89,11 @@ export function advisoryEvidence(gh, repository, pr, head, checks) {
       throw new Error('Advisory comment evidence is incomplete. Refresh delivery.')
     cursors.add(cursor)
     comments.push(...page.nodes)
-    page = readPage(cursor).comments
+    const next = readPage(cursor)
+    if (JSON.stringify(next.reviews) !== JSON.stringify(live.reviews) ||
+        JSON.stringify(next.reviewThreads) !== JSON.stringify(live.reviewThreads))
+      throw new Error('Advisory reviews or threads changed during lookup. Refresh delivery.')
+    page = next.comments
   }
   comments.push(...completePage(page))
   if (cursors.size && (comments.length !== live.comments.totalCount || page.totalCount !== comments.length ||

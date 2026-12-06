@@ -999,11 +999,19 @@ test('open threads cannot authorize merge even when snapshots repeat', () => {
 
 test('required checks distinguish an empty branch result from a failed lookup', () => {
   const branch = 'workflow/issue-15'
-  const observe = (status, stderr, stdout = '') => requiredChecks(() => {
+  const observe = (status, stderr, stdout = '', protectedBase = false, rules = [[]]) => requiredChecks((...args) => {
+    if (args[0] === 'api') {
+      if (args.at(-1) === 'repos/example/project/branches/main') return JSON.stringify({name:'main', protected:protectedBase})
+      assert.equal(args.at(-1), 'repos/example/project/rules/branches/main?per_page=100')
+      return JSON.stringify(rules)
+    }
     throw Object.assign(new Error('gh pr checks'), {status, stdout, stderr})
-  }, 'example/project', 'https://github.com/example/project/pull/16', branch)
+  }, 'example/project', 'https://github.com/example/project/pull/16', branch, 'main')
   const empty = "no required checks reported on the 'workflow/issue-15' branch"
   assert.deepEqual(observe(1, empty + '\n'), [])
+  assert.throws(() => observe(1, empty, '', true), /unprotected base/)
+  assert.throws(() => observe(1, empty, '', false, [[{type:'required_status_checks'}]]), /unprotected base/)
+  assert.throws(() => observe(1, empty, '', false, []), /unprotected base/)
   assert.throws(() => observe(1, 'HTTP 403'), /unavailable/)
   assert.throws(() => observe(1, empty.replace('15', '14')), /unavailable/)
   assert.throws(() => observe(8, empty), /unavailable/)

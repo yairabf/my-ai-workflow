@@ -270,7 +270,7 @@ export function publishCandidate(m, store, bundle, disposition) {
     if (policy?.review === 'skip') advisory = 'Skipped'
     else if (policy?.review === 'advisory') advisory = 'Advisory'
     const required = head === c.sha && policy?.ci.mode !== 'non-blocking' && (policy || verificationChecks)
-      ? requiredChecks(gh, repo, pr.url, branch) : null
+      ? requiredChecks(gh, repo, pr.url, branch, m.ready.base) : null
     const {ci, failure:requiredFailure} = head !== c.sha ? {ci:'Pending', failure:false} :
       verificationObservation(checks, required, verificationChecks, policy)
     const findings = observed ? findingDispositions(m, observed.findings, fingerprint) : undefined

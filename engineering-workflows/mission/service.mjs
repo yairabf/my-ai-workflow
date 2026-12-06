@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { changeMission, findMission, identity } from './controller.mjs'
@@ -56,7 +57,41 @@ const continuation = {
   inputSchema:{type:'object', additionalProperties:false, required:['repository','issue','expectedRevision','head','blockerFile','resolution'],
     properties:{...tools[1].inputSchema.properties, expectedRevision:{type:'integer'}, head:{type:'string'}, blockerFile:{type:'string'}, resolution:{type:'string'}}},
 }
-export const serviceTools = [submission, tools[1], approval, retry, mergeApproval, continuation]
+const advisoryResolution = {
+  name:'resolve_advisory', description:'Record an owner disposition for the current blocking advisory evidence, or refresh it.',
+  inputSchema:{type:'object', additionalProperties:false, required:['repository','issue','expectedRevision','head','pr','fingerprint','resolution'],
+    properties:{...tools[1].inputSchema.properties, expectedRevision:{type:'integer'}, head:{type:'string'}, pr:{type:'string'}, fingerprint:{type:'string'}, resolution:{type:'string'}, refresh:{type:'boolean'}}},
+}
+export const serviceTools = [submission, tools[1], approval, retry, mergeApproval, continuation, advisoryResolution]
+
+function advisoryDecision(mission, revision) {
+  const delivery = mission.delivery.at(-1)
+  if (mission.stage !== 'delivery' || !delivery?.advisoryDecision || delivery.changed ||
+      delivery.head !== mission.candidates.at(-1)?.sha || delivery.advisory !== 'Pending') return null
+  return {kind:'resolve_advisory', revision, head:delivery.head, pr:delivery.pr,
+    fingerprint:delivery.advisoryEvidence, authority:'owner'}
+}
+
+function builderEnvironment(config) {
+  return {...process.env,EW_BUILDER_WRITER:config.writer,EW_BUILDER_READER:config.reader,
+    EW_BUILDER_NAMESPACE:basename(dirname(config.state)),EW_SERVICE_STATE:config.state,EW_PACK_REVISION:config.packRevision}
+}
+
+function resolveAdvisory(config, mission, revision, args, execute) {
+  const decision = advisoryDecision(mission, revision)
+  if (!decision || revision !== args.expectedRevision || decision.head !== args.head ||
+      decision.pr !== args.pr || decision.fingerprint !== args.fingerprint ||
+      typeof args.resolution !== 'string' || (!args.refresh && !args.resolution.trim())) throw invalid('Refresh the blocking advisory decision and supply its supporting evidence.')
+  const dir = mkdtempSync(join(tmpdir(),'ew-advisory-'))
+  try {
+    const path = join(dir,'disposition.md')
+    const document = `https://github.com/${mission.repository}/issues/${mission.number}\n\n**PR:** ${decision.pr}\n**Head:** ${decision.head}\n**Advisory review:** Resolved\n**Advisory evidence:** ${decision.fingerprint}\n\n## Evidence\n\n${args.resolution}`
+    writeFileSync(path,document,{mode:0o600})
+    execute(process.execPath,[builder,args.refresh ? 'refresh-delivery' : 'delivery',config.repository,String(mission.number),path,String(revision)],{
+      encoding:'utf8',env:builderEnvironment(config),stdio:['ignore','pipe','pipe']})
+  } finally { rmSync(dir,{recursive:true,force:true}) }
+}
+
 
 function current(config) {
   const store = openStore(config.state, pack, true)
@@ -94,6 +129,7 @@ function conversations(store, mission) {
 }
 
 function runnable(store, mission) {
+  if (advisoryDecision(mission)) return false
   if (automatic.has(mission.stage)) return true
   if (mission.stage === 'approval') return effectiveApproval(store, mission, 'plan').allowed
   if (mission.stage === 'delivered' && !completion(store, mission))
@@ -101,7 +137,7 @@ function runnable(store, mission) {
   return false
 }
 
-export function serviceCall(config, tool, args, tracker = registeredTracker(config)) {
+export function serviceCall(config, tool, args, tracker = registeredTracker(config), execute = execFileSync) {
   if (!args || typeof args !== 'object' || Array.isArray(args) ||
       Object.keys(args).some(k=>!Object.hasOwn(tool.inputSchema.properties,k)) ||
       tool.inputSchema.required?.some(k=>!Object.hasOwn(args,k))) throw invalid('Expected the advertised arguments.')
@@ -134,6 +170,11 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
         status.nextAction = 'Revalidate live merge readiness for ' + summary.pr + ' at ' + summary.head + '.'
       }
     }
+    const advisory = record.current && advisoryDecision(found.mission,found.revision)
+    if (advisory) {
+      status.pendingDecision = advisory
+      status.nextAction = 'Resolve or refresh blocking advisory evidence for ' + advisory.pr + ' at ' + advisory.head + '.'
+    }
     const blocked = record.current && repairPause(found.mission)
     if (blocked) status.pendingDecision = {kind:'continue_repair', revision:found.revision,
       ...blocked}
@@ -144,10 +185,10 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     }
     const job = checkpoint(config,found.mission).data
     const paused = !status.completion && job.revision === found.revision && job.failures >= 3
-    const pending = !record.current ? null : paused ? job.error : automatic.has(status.stage) ? null : status.nextAction
+    const pending = !record.current ? null : paused ? job.error : automatic.has(status.stage) && !advisory ? null : status.nextAction
     return {...status,jobId:jobId(found.mission),activeRole:record.current && runnable(store,found.mission) && !paused ? status.stage : null,
       pendingNotification:pending, blocker:paused ? job.error : !record.current || status.completion ? null :
-        ['investigation-waiting','planning-waiting','review-blocked','repair-paused','regression-blocked'].includes(status.stage) ? status.nextAction : null, worker:job}
+        advisory || ['investigation-waiting','planning-waiting','review-blocked','repair-paused','regression-blocked'].includes(status.stage) ? status.nextAction : null, worker:job}
   }
   const previous = args.expectedRevision === undefined ? 0 : args.expectedRevision
   if (tool.name === 'submit_mission') {
@@ -155,6 +196,11 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     return {...result,jobId:jobId(store.read(result.revision).mission)}
   }
   const key = identity(config.repository,args.issue,config.projectId)
+  if (tool.name === 'resolve_advisory') {
+    if (!mission || mission.number !== key.number) throw invalid('Specify the active ticket.')
+    resolveAdvisory(config,mission,store.revisions()[0],args,execute)
+    return {revision:current(config).revision,jobId:jobId(mission)}
+  }
   if (tool.name === 'approve_merge') {
     if (!mission || mission.number !== key.number || completion(store, mission)) throw invalid('Specify the active unmerged ticket.')
     approveMerge(store, mission, store.revisions()[0], args)
@@ -197,8 +243,7 @@ export function tick(config, execute=execFileSync) {
   save(path,run)
   try {
     execute(process.execPath,[builder,'run',config.repository,String(mission.number)],{
-      encoding:'utf8',maxBuffer:8*1024*1024,stdio:['ignore','ignore','pipe'],env:{...process.env,EW_BUILDER_WRITER:config.writer,EW_BUILDER_READER:config.reader,
-        EW_BUILDER_NAMESPACE:basename(dirname(config.state)),EW_SERVICE_STATE:config.state,EW_PACK_REVISION:config.packRevision},
+      encoding:'utf8',maxBuffer:8*1024*1024,stdio:['ignore','ignore','pipe'],env:builderEnvironment(config),
     })
     const latest = current(config)
     save(path,{revision:latest.revision,stage:latest.mission.stage,failures:0,

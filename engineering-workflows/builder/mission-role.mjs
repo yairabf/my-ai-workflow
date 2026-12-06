@@ -43,7 +43,7 @@ export function roleInputs(m, store) {
       m.notes.findLast((note) => note.kind === 'continue')?.file,
     )
   if (m.stage === 'review') {
-    inputs.push(plan.file, candidate.evidence, candidate.requestedBy?.file)
+    inputs.push(plan.file, candidate.evidence, candidate.requestedBy?.file, m.delivery.at(-1)?.file)
     for (const n of m.notes.filter((n) => n.kind === 'evidence' && n.candidateIndex === m.candidates.length - 1))
       inputs.push(n.file)
   }
@@ -162,6 +162,7 @@ function rolePrompt(m, store, def, workspace, base, candidate) {
         '**Base commit:** ' + base,
         '**Candidate:** ' + candidate.sha,
       ].join('\n')
+    contract += '\nIndependently inspect every unresolved finding in the latest delivery evidence against this candidate, including historical repairs. Explain the check and result for each. Include **Corroborated findings:** followed by a JSON array of exact finding evidence hashes only for corrections confirmed on this head. Do not copy historical dispositions as proof.'
     const plan = m.plans.at(-1)
     contract += '\nCompare the original proposal ' + plan.file + ' with its approved receipt ' + plan.approved +
       '. Approval changes the decision and appends its authority and original proposal filename. Confirm the scope and verification criteria match.'

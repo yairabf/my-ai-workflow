@@ -197,7 +197,10 @@ function review(mission, text, store) {
   const file = store.saveArtifact('review', text)
   requireInput(verdict === 'Blocked' || !candidate.reviews.some((review) => review.file === file),
     'This review was already saved. Run status.')
-  candidate.reviews.push({ file, verdict })
+  const findings = /^\*\*Corroborated findings:\*\* /m.test(text) ? JSON.parse(field(text, 'Corroborated findings')) : []
+  const observed = mission.delivery.at(-1)?.findings ?? []
+  requireInput(Array.isArray(findings) && findings.every(id => observed.some(f => f.evidence === id)), 'Corroboration must identify saved finding observations.')
+  candidate.reviews.push({ file, verdict, ...(findings.length ? {findings, observation: mission.delivery.at(-1).file} : {}) })
   if (verdict === 'Pass') {
     mission.stage = 'delivery'
   } else if (verdict === 'Blocked') {
@@ -247,8 +250,12 @@ function delivery(mission, text, store, observedChange = false) {
   const file = store.saveArtifact('delivery', text)
   const findings = /^\*\*Finding dispositions:\*\* /m.test(text) ? JSON.parse(field(text, 'Finding dispositions')) : undefined
   requireInput(findings === undefined || (Array.isArray(findings) && findings.every(f =>
-    /^[a-f0-9]{64}$/.test(f.evidence) && (f.addressed === null || mission.candidates.some(c => c.sha === f.addressed && c.reviews.at(-1)?.verdict === 'Pass')))), 'Invalid finding dispositions.')
-  mission.delivery.push({ file, pr, head, ci, ciPolicy: policy?.ci.mode, verificationChecks, advisory, advisoryEvidence, changed, findings })
+    /^[a-f0-9]{64}$/.test(f.evidence) && (f.addressed === null || mission.candidates.some(c => c.sha === f.addressed && c.reviews.at(-1)?.verdict === 'Pass')) &&
+    (f.verifiedHead == null && f.verifiedReview == null ||
+      f.verifiedHead === head && head === candidate.sha &&
+      f.verifiedReview === candidate.reviews.at(-1)?.file && candidate.reviews.at(-1)?.verdict === 'Pass' &&
+      candidate.reviews.at(-1)?.findings?.includes(f.evidence)))), 'Invalid finding dispositions.')
+  mission.delivery.push({ file, pr, head, ci, ciPolicy: policy?.ci.mode, verificationChecks, advisory, advisoryEvidence, changed, findings, advisoryDecision: /^\*\*Advisory decision:\*\* Required$/m.test(text) })
   if (changed) mission.stage = 'delivery-head-changed'
   else if (mission.stage !== 'regression-blocked') mission.stage = deliveryReady(policy,ci,advisory) ? (currentRegression(mission) ? 'delivered' : 'regression') : 'delivery'
 }

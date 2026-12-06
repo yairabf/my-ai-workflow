@@ -26,18 +26,19 @@ export function manualDelivery(m, policy = m.ready.checkout ? readDeliverySettin
   ].join('\n')}
 }
 
-// Carry dispositions only for continuously observed, unchanged findings. A
-// passing independent review of a repair must refer to the dispatch receipt.
+// Historical resolution is not proof that the correction survives a new head.
 export function findingDispositions(m, findings) {
   const previous = m.delivery.at(-1)
   const candidate = m.candidates.at(-1)
-  const repaired = candidate.reviews.at(-1)?.verdict === 'Pass' &&
-    candidate.deliveryOrigin?.file === previous?.file && candidate.deliveryOrigin?.sha === previous?.head &&
-    candidate.sha !== previous?.head && previous?.file
+  const review = candidate.reviews.at(-1)
   return findings.filter(f => f.kind === 'Unresolved PR review comment').map(f => {
     const evidence = digest(JSON.stringify(f))
     const prior = previous?.findings?.find(item => item.evidence === evidence)
-    return {evidence, addressed: prior?.addressed ?? (prior && repaired ? candidate.sha : null)}
+    const corroborated = prior && review?.verdict === 'Pass' &&
+      ((previous.head !== candidate.sha && review.observation === previous.file && review.findings?.includes(evidence)) ||
+        (previous.head === candidate.sha && prior.verifiedReview === review.file && prior.verifiedHead === candidate.sha))
+    return {evidence, addressed: prior?.addressed ?? (corroborated ? candidate.sha : null),
+      verifiedHead: corroborated ? candidate.sha : null, verifiedReview: corroborated ? review.file : null}
   })
 }
 
@@ -209,7 +210,7 @@ export function publishCandidate(m, store, bundle, disposition) {
         throw new Error('Missing advisory disposition or evidence.')
       if (advisory === 'Resolved' && (!policy || policy.review === 'blocking')) {
         if (!policy && !verificationChecks) throw new Error('Record the project verification checks as a JSON array of exact check names.')
-        if (!observed.ready) throw new Error('Advisory check is not ready. Resolve current findings before recording a disposition.')
+        if (!observed?.ready) throw new Error('Advisory check is not ready. Resolve current findings before recording a disposition.')
         if (field(disposition, 'Advisory evidence') !== fingerprint)
           throw new Error('Advisory evidence changed since the disposition. Refresh delivery and inspect current findings.')
       }
@@ -229,7 +230,7 @@ export function publishCandidate(m, store, bundle, disposition) {
     const findings = observed ? findingDispositions(m, observed.findings) : undefined
     const repairNeeded = head === c.sha && !disposition && (
       (policy?.ci.mode !== 'non-blocking' && ci === 'Failed') ||
-      (advisory !== 'Resolved' && findings?.some(finding => !finding.addressed)))
+      (advisory !== 'Resolved' && findings?.some(finding => finding.verifiedHead !== c.sha)))
     const document = [
       'https://github.com/' + repo + '/issues/' + m.number,
       '**PR:** ' + pr.url,
@@ -239,6 +240,7 @@ export function publishCandidate(m, store, bundle, disposition) {
       '**Advisory review:** ' + advisory,
       ...(policy ? ['**CI policy:** '+policy.ci.mode, '**Delivery readiness:** '+(ready(policy,ci,advisory) ? 'Pass':'Pending')] : []),
       ...(fingerprint ? ['**Advisory evidence:** ' + fingerprint] : []),
+      ...(policy?.review === 'blocking' && observed?.ready && !repairNeeded && advisory === 'Pending' ? ['**Advisory decision:** Required'] : []),
       ...(findings ? ['**Finding dispositions:** ' + JSON.stringify(findings)] : []),
       '## Evidence',
       ...(policy ? ['CI observation: '+ci,...requiredCheckEvidence(checks,verificationChecks)] : []),

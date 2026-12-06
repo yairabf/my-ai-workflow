@@ -471,3 +471,44 @@ test('submission resumes after the issue receipt but before the mission revision
   assert.equal(serviceCall(config,serviceTools[0],request,tracker).jobId,result.jobId)
   assert.deepEqual(serviceCall(config,serviceTools[1],{}).conversationIds,['chat-1'])
 })
+
+test('blocking advisory decisions pause scheduling and use the trusted writer with exact evidence', async t => {
+  const {openStore,digest}=await import('./store.mjs')
+  const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const [submit,status]=serviceTools
+  serviceCall(config,submit,{repository:config.repository,issue:7,requestId:'fixture-start',markdown:'Document installation.'})
+  const store=openStore(config.state,process.cwd(),false)
+  const {mission}=store.read(1)
+  const artifact=store.saveArtifact('fixture','Saved verification fixture')
+  const head='a'.repeat(40), pr='https://github.com/example/project/pull/8', fingerprint='b'.repeat(64)
+  Object.assign(mission,{stage:'delivery',ready:{file:artifact,base:head,checkout:dir},brief:artifact,
+    plans:[{file:artifact,approved:artifact}],candidates:[{file:artifact,evidence:artifact,sha:head,round:0,reviews:[{file:artifact,verdict:'Pass'}]}],
+    delivery:[{file:artifact,head,pr,ci:'Passed',advisory:'Pending',advisoryEvidence:fingerprint,advisoryDecision:false}]})
+  store.save(2,digest('incomplete'),mission)
+  assert.equal(serviceCall(config,status,{}).activeRole,'delivery')
+  mission.delivery[0].advisoryDecision=true
+  store.save(3,digest('ready'),mission)
+  const observed=serviceCall(config,status,{})
+  assert.equal(observed.activeRole,null)
+  assert.match(observed.blocker,/blocking advisory/)
+  tick(config,()=>assert.fail('decision awaiting owner'))
+  const tool=serviceTools.find(t=>t.name==='resolve_advisory')
+  const args={repository:config.repository,issue:7,expectedRevision:3,head,pr,fingerprint,resolution:'Inspected current findings.'}
+  const reject=()=>assert.fail('stale decision invoked writer')
+  for (const change of [{expectedRevision:2},{head:'c'.repeat(40)},{fingerprint:'c'.repeat(64)}])
+    assert.throws(()=>serviceCall(config,tool,{...args,...change},undefined,reject))
+  serviceCall(config,tool,{...args,refresh:true},undefined,(_node,argv)=>{
+    assert.equal(argv[1],'refresh-delivery')
+    assert.equal(argv.at(-1),'3')
+  })
+  serviceCall(config,tool,args,undefined,(_node,argv)=>{
+    assert.equal(argv[1],'delivery')
+    assert.equal(argv.at(-1),'3')
+    assert.match(readFileSync(argv.at(-2),'utf8'),new RegExp(fingerprint))
+    mission.delivery[0].advisory='Resolved'
+    store.save(4,digest('resolved'),mission)
+  })
+  assert.equal(serviceCall(config,status,{}).pendingDecision,null)
+})

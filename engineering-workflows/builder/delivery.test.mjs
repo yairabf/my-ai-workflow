@@ -252,10 +252,10 @@ else process.exit(1)
   live.statusCheckRollup=[{name:'verify',status:'IN_PROGRESS'}]
   writeFileSync(pr,JSON.stringify(live))
   const unrelatedRepair=publishCandidate(m,store,bundle)
-  assert.equal(unrelatedRepair.kind,'delivery')
+  assert.equal(unrelatedRepair.kind,'delivery-repair')
   assert.match(unrelatedRepair.document,/CI:\*\* Pending/)
   assert.match(unrelatedRepair.document,/Delivery readiness:\*\* Pending/)
-  assert.deepEqual(JSON.parse(unrelatedRepair.document.match(/\*\*Finding dispositions:\*\* (.+)/)[1]),m.delivery.at(-1).findings)
+  assert.equal(JSON.parse(unrelatedRepair.document.match(/\*\*Finding dispositions:\*\* (.+)/)[1])[0].verifiedHead,null)
   m.delivery.pop()
   saveDeliverySettings(dir,{...settings,ci:{mode:'non-blocking',checks:null},review:'advisory'})
   live.reviewUnavailable=true
@@ -269,18 +269,21 @@ else process.exit(1)
   saveDeliverySettings(dir,{...settings,review:'blocking'})
   const greenWithoutReview=publishCandidate(m,store,bundle)
   assert.match(greenWithoutReview.document,/Delivery readiness:\*\* Pending/)
+  assert.doesNotMatch(greenWithoutReview.document,/Advisory decision:/)
   const greenFingerprint=greenWithoutReview.document.match(/Advisory evidence:\*\* ([a-f0-9]{64})/)[1]
   const resolution='https://github.com/example/demo/issues/7\n**PR:** '+url+'\n**Head:** '+repaired+'\n**Advisory review:** Resolved\n**Advisory evidence:** '+greenFingerprint+'\n## Evidence\nObserved green job.'
   assert.throws(()=>publishCandidate(m,store,bundle,resolution),/Advisory check is not ready/)
   gateArgs[6]='resolved'
   assert.throws(runGate,error=>error.status===1 && error.stdout.trim()==='Pending')
   const posted={id:'posted',url:url+'#issuecomment-42',body:'OpenCodeReview completed.'}
+  live.threads=[]
   live.comments=[posted,{id:'completion',author:{login:'github-actions'},body:
     '<!-- ew-ocr:v1 '+repaired+' 456 1 -->\nOpenCodeReview summary: '+posted.url}]
   live.workflows=[detachedWorkflow]
   live.workflowRuns=[detachedRun()]
   writeFileSync(pr,JSON.stringify(live))
   const postedReview=publishCandidate(m,store,bundle)
+  assert.match(postedReview.document,/Advisory decision:\*\* Required/)
   const postedFingerprint=postedReview.document.match(/Advisory evidence:\*\* ([a-f0-9]{64})/)[1]
   const resolvedReview=publishCandidate(m,store,bundle,resolution.replace(greenFingerprint,postedFingerprint))
   assert.match(resolvedReview.document,/Delivery readiness:\*\* Pass/)
@@ -581,7 +584,7 @@ test('reviewed repair dispositions survive refresh but not changed or reopened o
   const initial = findingDispositions(mission,[finding])
   assert.equal(initial[0].addressed,null)
   mission.delivery.push({head:old,file:'dispatch',findings:initial})
-  mission.candidates.push({sha:head,deliveryOrigin:{sha:old,file:'dispatch'},reviews:[{verdict:'Pass'}]})
+  mission.candidates.push({sha:head,deliveryOrigin:{sha:old,file:'dispatch'},reviews:[{verdict:'Pass',file:'review',observation:'dispatch',findings:[initial[0].evidence]}]})
   const fixed = findingDispositions(mission,[finding])
   assert.equal(fixed[0].addressed,head)
   mission.delivery.push({head,findings:fixed})
@@ -592,4 +595,22 @@ test('reviewed repair dispositions survive refresh but not changed or reopened o
   assert.equal(findingDispositions(mission,[finding])[0].addressed,null)
   mission.delivery.push({head,findings:[]})
   assert.equal(findingDispositions(mission,[finding])[0].addressed,null)
+})
+
+test('historical resolution requires explicit current review corroboration', async () => {
+  const {findingDispositions} = await import('./delivery.mjs')
+  const a = 'a'.repeat(40), b = 'b'.repeat(40)
+  const finding = {kind:'Unresolved PR review comment',id:'one',body:'missing example'}
+  const mission = {delivery:[],candidates:[{sha:a,reviews:[{file:'review-a',verdict:'Pass'}]}]}
+  const initial = findingDispositions(mission,[finding])[0]
+  mission.delivery.push({head:a,file:'observation',findings:[{...initial,addressed:a}]})
+  const review = {file:'review-b',verdict:'Pass',observation:'observation',findings:[initial.evidence]}
+  mission.candidates.push({sha:b,reviews:[review]})
+  assert.equal(findingDispositions(mission,[finding])[0].verifiedHead,b)
+  review.findings=[]
+  assert.equal(findingDispositions(mission,[finding])[0].addressed,a)
+  assert.equal(findingDispositions(mission,[finding])[0].verifiedHead,null)
+  review.findings=[initial.evidence]
+  review.observation='stale'
+  assert.equal(findingDispositions(mission,[finding])[0].verifiedHead,null)
 })

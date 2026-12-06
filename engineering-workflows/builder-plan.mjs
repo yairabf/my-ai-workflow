@@ -25,7 +25,7 @@ const usage = `Usage: node engineering-workflows/builder-plan.mjs COMMAND OWNER/
   approvals-show | approvals-save CHOICES.json
   show HANDOFF_FILENAME
   approve PLAN_FILENAME REVISION
-  investigation-answer | clarification | plan-feedback | continue | evidence | recover-handoff | delivery FILE.md REVISION`
+  investigation-answer | clarification | plan-feedback | continue | evidence | recover-handoff | delivery | refresh-delivery FILE.md REVISION`
 
 function docker(args, input) {
   return execFileSync('docker', args, {
@@ -90,7 +90,7 @@ function sharedRoot() {
 async function main(args) {
   const [op, repo, number, ...extra] = args
   if (op === '--help') return console.log(usage)
-  const operator = ['status','show','approve','investigation-answer','clarification','plan-feedback','continue','evidence','recover-handoff','delivery'].includes(op)
+  const operator = ['status','show','approve','investigation-answer','clarification','plan-feedback','continue','evidence','recover-handoff','delivery','refresh-delivery'].includes(op)
   const modelSettings = ['models-show', 'models-save', 'approvals-show', 'approvals-save', 'delivery-show', 'delivery-save'].includes(op)
   const count = modelSettings ? (op.endsWith('-save') ? 1 : 0) : !operator || op === 'status' ? 0 : op === 'show' ? 1 : 2
   if ((!operator && !modelSettings && !['get', 'plan', 'run', 'regression', 'complete'].includes(op)) || extra.length !== count) throw new Error(usage)

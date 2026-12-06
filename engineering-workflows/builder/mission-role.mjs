@@ -39,7 +39,7 @@ export function roleInputs(m, store) {
     inputs.push(
       candidate.file,
       repairEvidence(candidate),
-      m.delivery.at(-1)?.file !== repairEvidence(candidate) ? m.delivery.at(-1)?.file : undefined,
+      m.delivery?.at(-1)?.file !== repairEvidence(candidate) ? m.delivery?.at(-1)?.file : undefined,
       m.notes.findLast(note => note.kind === 'repair-blocked')?.file,
       m.notes.findLast((note) => note.kind === 'continue')?.file,
     )

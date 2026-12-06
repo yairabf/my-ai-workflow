@@ -8,7 +8,7 @@ import { ready } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 export function mergeSummary(mission, revision) {
   const candidate = mission.candidates.at(-1), delivery = mission.delivery.at(-1)
   const review = candidate?.reviews.at(-1), regression = candidate?.regression?.at(-1)
-  if (mission.stage !== 'delivered' || !delivery || delivery.changed || candidate?.sha !== delivery.head ||
+  if (mission.stage !== 'delivered' || !delivery || !delivery.verificationEvidence || delivery.changed || candidate?.sha !== delivery.head ||
       review?.verdict !== 'Pass' || !currentRegression(mission)) return null
   const policy = readDeliverySettings(mission.ready.checkout)
   if (!ready(policy, delivery.ci, delivery.advisory)) return null

@@ -1,3 +1,4 @@
+import { checkEvidence } from './check-evidence.mjs'
 import { requireNoUncertainResolution } from './thread-resolution.mjs'
 import { manualMergeAllowed } from '../mission/merge-decision.mjs'
 import { currentRegression } from '../mission/regression.mjs'
@@ -121,6 +122,8 @@ export function mergeReviewedPR(store, saved, gh = host) {
           (policy && !advisory.completedReview))
         throw new Error('Advisory evidence changed. Refresh delivery and record a current disposition.')
     }
+    if (delivery.verificationEvidence !== checkEvidence(candidate.sha, live.statusCheckRollup, required, policy))
+      throw new Error('Required verification evidence changed or missing. Refresh delivery and renew authorization.')
     const project = resolvedApprovalProject(mission, gh)
     if (!project.allowed) throw new Error(project.reason)
     if (policy && (JSON.stringify(readDeliverySettings(mission.ready.checkout)) !== JSON.stringify(policy) || !confirmedConnection(mission.ready.checkout,policy)))

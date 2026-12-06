@@ -421,7 +421,7 @@ test('manual merge decision is bound to the saved verification revision', async 
   Object.assign(mission,{stage:'delivered',ready:{file:artifact,base:'main',checkout:dir},brief:artifact,
     plans:[{file:artifact,approved:artifact}],candidates:[{file:artifact,evidence:artifact,sha:head,round:0,
       reviews:[{file:artifact,verdict:'Pass'}],regression:[{file:artifact,validated:true,corroborated:true,executionVersion:3,outcome:'Pass',recipe:revision,head,pr}]}],
-    delivery:[{file:artifact,head,pr,ci:'Passed',advisory:'Resolved'}]})
+    delivery:[{file:artifact,head,pr,ci:'Passed',advisory:'Resolved',verificationEvidence:'a'.repeat(64)}]})
   store.save(2,digest('delivered fixture'),mission)
   tick(config,(_command,argv)=>assert.equal(argv[1],'run'))
   // Refresh the worker checkpoint interval before the next simulated tick.

@@ -238,6 +238,8 @@ function delivery(mission, text, store, kind = 'delivery') {
   requireInput((policy ? ['Pending','Resolved','Skipped','Advisory'] : ['Pending','Resolved']).includes(advisory), 'Expected advisory review to be Pending or Resolved.')
   let verificationChecks
   if (/^\*\*Verification checks:\*\*/m.test(text)) verificationChecks = parseVerificationChecks(field(text, 'Verification checks'))
+  const verificationEvidence = /^\*\*Verification evidence:\*\*/m.test(text) ? field(text, 'Verification evidence') : undefined
+  requireInput(verificationEvidence === undefined || /^[a-f0-9]{64}$/.test(verificationEvidence), 'Invalid verification evidence fingerprint.')
   let advisoryEvidence
   if (/^\*\*Advisory evidence:\*\*/m.test(text)) {
     advisoryEvidence = field(text, 'Advisory evidence')
@@ -270,7 +272,7 @@ function delivery(mission, text, store, kind = 'delivery') {
     (outcome === 'changed') === changed && decision === (outcome === 'decision') && (!recovery || outcome === 'classify'), 'Delivery outcome does not match dispatch or observation.')
   if (explicit) requireInput(field(text, 'Delivery readiness') === (outcome === 'ready' ? 'Pass' : 'Pending') &&
     (outcome !== 'ready' || deliveryReady(policy,ci,advisory)), 'Delivery outcome does not match readiness evidence.')
-  mission.delivery.push({ file, pr, head, ci, outcome, ciPolicy: policy?.ci.mode, verificationChecks, advisory, advisoryEvidence, changed, findings, resolutionRecovery: recovery })
+  mission.delivery.push({ file, pr, head, ci, outcome, ciPolicy: policy?.ci.mode, verificationChecks, verificationEvidence, advisory, advisoryEvidence, changed, findings, resolutionRecovery: recovery })
   if (changed) mission.stage = 'delivery-head-changed'
   else if (mission.stage !== 'regression-blocked') mission.stage = outcome === 'ready' ? (currentRegression(mission) ? 'delivered' : 'regression') : 'delivery'
 }

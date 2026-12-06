@@ -1,3 +1,4 @@
+import { checkEvidence } from './check-evidence.mjs'
 import { resolveVerifiedThreads, requireNoUncertainResolution, uncertainResolutions, reconcileResolution } from './thread-resolution.mjs'
 import { readDeliverySettings, confirmedConnection } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { evaluateCI, ready, requiredCheckEvidence, requiredCheckFailed } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
@@ -279,11 +280,20 @@ export function publishCandidate(m, store, bundle, disposition) {
       advisory = 'Resolved'
       operatorEvidence = 'Current independent classification: '+review.file+'; no open review threads.'
     }
+    let verificationEvidence
+    if (outcome.state === 'ready') {
+      const required = policy?.ci.mode === 'non-blocking' ? null : JSON.parse(gh('pr', 'checks', pr.url, '--repo', repo, '--required', '--json', 'name,state,bucket'))
+      const live = JSON.parse(gh('pr', 'view', pr.url, '--json', prFields))
+      if (live.headRefOid !== head || checkEvidence(head, live.statusCheckRollup, required, policy) !== checkEvidence(head, checks, required, policy))
+        throw new Error('Verification evidence changed during delivery. Refresh delivery.')
+      verificationEvidence = checkEvidence(head, checks, required, policy)
+    }
     const document = [
       'https://github.com/' + repo + '/issues/' + m.number,
       '**PR:** ' + pr.url,
       '**Head:** ' + head,
       '**CI:** ' + ci,
+      ...(verificationEvidence ? ['**Verification evidence:** ' + verificationEvidence] : []),
       ...(verificationChecks?.length ? ['**Verification checks:** ' + JSON.stringify(verificationChecks)] : []),
       '**Advisory review:** ' + advisory,
       ...(policy ? ['**CI policy:** '+policy.ci.mode] : []),

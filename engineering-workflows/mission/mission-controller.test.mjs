@@ -132,6 +132,7 @@ function deliver(commit, ci, advisory) {
     '**PR:** https://github.com/example/demo/pull/8',
     '**Head:** ' + commit,
     '**CI:** ' + ci,
+    '**Verification evidence:** ' + 'a'.repeat(64),
     '**Advisory review:** ' + advisory,
     '## Evidence\n\nFixture check results.',
   ].join('\n\n')

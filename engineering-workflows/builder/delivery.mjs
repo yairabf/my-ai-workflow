@@ -37,7 +37,7 @@ export function findingDispositions(m, findings) {
   return findings.filter(f => f.kind === 'Unresolved PR review comment').map(f => {
     const evidence = digest(JSON.stringify(f))
     const prior = previous?.findings?.find(item => item.evidence === evidence)
-    return {evidence, addressed: prior && (repaired ? candidate.sha : previous.head === candidate.sha ? prior.addressed : null) || null}
+    return {evidence, addressed: prior?.addressed ?? (prior && repaired ? candidate.sha : null)}
   })
 }
 

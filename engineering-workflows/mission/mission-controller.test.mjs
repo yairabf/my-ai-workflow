@@ -62,17 +62,18 @@ function confirmCompletion(f, head) {
     role:'complete',startedRevision:mission.startedRevision,head,mergeCommit:commits[1],mergeAuthority:'Human merge observed',file}))
 }
 
-function recordPassingRegression(f, head) {
+function recordRegressionFixture(f, head, outcome = 'Pass') {
+  const passed = outcome === 'Pass'
   assert.equal(spawnSync('git',['init','-q',f.target]).status,0)
   const requirement = {id:'help',command:'node cli.mjs --help',expected:'option'}
   const {revision} = saveRecipe(f.target,{runtime:'Node 22',dependencies:'none',build:'none',environment:'fixture',readiness:'none',fixtures:'none',cleanup:'remove fixture',ci:'none',requirements:[requirement]})
   const session = '12345678-1234-4234-8234-123456789abc'
-  const evidence = {head,artifact:head,environment:'fixture',cleanCheckout:head,cleanup:{status:'Passed',actions:'removed fixture'},results:[{...requirement,head,artifact:head,environment:'fixture',source:'Local',status:'Passed',exit:0,observed:'option'}]}
-  const document = ['**Head:** '+head,'**PR:** https://github.com/example/demo/pull/8','**Recipe:** '+revision,'**Session:** '+session,'**Outcome:** Pass','## Evidence',JSON.stringify(evidence)].join('\n\n')
+  const evidence = {head,artifact:head,environment:'fixture',cleanCheckout:head,cleanup:{status:'Passed',actions:'removed fixture'},results:[{...requirement,head,artifact:head,environment:'fixture',source:'Local',status:passed?'Passed':'Failed',exit:passed?0:1,observed:passed?'option':'missing',...(!passed?{repeatExit:1,reproduction:'Repeated same command'}:{})}]}
+  const document = ['**Head:** '+head,'**PR:** https://github.com/example/demo/pull/8','**Recipe:** '+revision,'**Session:** '+session,'**Outcome:** '+outcome,'## Evidence',JSON.stringify(evidence)].join('\n\n')
   const store = fixtureStore(f.state,process.cwd(),false)
   const file = store.saveArtifact('stage-output',issue+'\n\n'+document+'\n')
-  writeFileSync(join(f.state,'session-'+session+'.json'),JSON.stringify({sessionId:session,repository:'example/demo',number:7,revision:f.revision,stage:'regression',file,execution:{head,artifact:head,environment:'fixture',clean:true,cleaned:true,sessionId:session,commands:[{command:requirement.command,sourceHead:head,finalHead:head,sessionId:session,exit:0,output:'option'}]},modelEvidence:{selected:{provider:'fixture',model:'fixture'}}}))
-  f.record('regression',document,'delivered')
+  writeFileSync(join(f.state,'session-'+session+'.json'),JSON.stringify({sessionId:session,repository:'example/demo',number:7,revision:f.revision,stage:'regression',file,execution:{head,artifact:head,environment:'fixture',clean:true,cleaned:true,sessionId:session,commands:Array.from({length:passed?1:2},()=>({command:requirement.command,sourceHead:head,finalHead:head,sessionId:session,exit:passed?0:1,output:passed?'option':'missing'}))},modelEvidence:{selected:{provider:'fixture',model:'fixture'}}}))
+  f.record('regression',document,passed?'delivered':'repair')
 }
 
 function prepare(f, submitted = false) {
@@ -252,7 +253,7 @@ test('requires approval of the current revision and fresh review when the PR hea
   const freshDelivery = f.record('review', review(approved, commits[0], 'Pass — reviewed the returning head'), 'delivery')
   assert.doesNotMatch(freshDelivery, /CI: Passed/)
   f.record('delivery', deliver(commits[0], 'Passed', 'Resolved'), 'regression')
-  recordPassingRegression(f, commits[0])
+  recordRegressionFixture(f, commits[0])
   const delivered = status()
   assert.equal(delivered.prUrl, 'https://github.com/example/demo/pull/8')
   confirmCompletion(f, commits[0])
@@ -447,7 +448,7 @@ test('complete can retrieve a confirmed ticket after another mission starts', as
   f.record('candidate', implementation(f, approved, commits[0]), 'review')
   f.record('review', review(approved, commits[0], 'Pass — verified'), 'delivery')
   f.record('delivery', deliver(commits[0], 'Passed', 'Resolved'), 'regression')
-  recordPassingRegression(f, commits[0])
+  recordRegressionFixture(f, commits[0])
   confirmCompletion(f, commits[0])
   const next = join(f.dir, 'next.md')
   writeFileSync(next, 'https://github.com/example/demo/issues/8\n\nAnother mission.')
@@ -788,6 +789,38 @@ test('delivery finding origin survives an intervening independent review repair'
   assert.equal(findingDispositions(saved(),[{...finding,body:'changed'}])[0].addressed,null)
 })
 
+
+test('addressed findings survive an unrelated regression repair without granting readiness', async t => {
+  const {findingDispositions} = await import('../builder/delivery.mjs')
+  const {currentRegression} = await import('./regression.mjs')
+  const {mergeSummary} = await import('./merge-decision.mjs')
+  const f = fixture(t)
+  const approved = filename(f.accept(['approve', filename(f.record('plan',prepare(f),'approval'),'Pending plan')],'implementation'),'Approved plan')
+  const [a,b,c] = commits
+  const store = fixtureStore(f.state,process.cwd(),false)
+  const saved = () => store.read(f.revision).mission
+  const finding = {kind:'Unresolved PR review comment',id:'one',body:'missing example'}
+  const delivery = (head,ci,advisory) => deliver(head,ci,advisory)+'\n**Finding dispositions:** '+JSON.stringify(findingDispositions(saved(),[finding]))
+  f.record('candidate',implementation(f,approved,a),'review')
+  f.record('review',review(approved,a,'Pass - verified'),'delivery')
+  f.record('delivery-repair',delivery(a,'Passed','Pending'),'repair')
+  const origin = saved().delivery.at(-1).file
+  f.record('repair',implementation(f,approved,b,'## Repair details\n\n'+origin+' '+a),'review')
+  f.record('review',review(approved,b,'Pass - verified','## Repair review\n\n'+saved().candidates.at(-1).file+' '+origin),'delivery')
+  f.record('delivery',delivery(b,'Passed','Resolved'),'regression')
+  assert.equal(saved().delivery.at(-1).findings[0].addressed,b)
+  recordRegressionFixture(f,b,'Product failure')
+  const failure = saved().candidates.at(-1).regression.at(-1).file
+  f.record('repair',implementation(f,approved,c,'## Repair details\n\n'+failure+' '+b),'review')
+  assert.equal(saved().candidates.at(-1).deliveryOrigin,undefined)
+  f.record('review',review(approved,c,'Pass - verified','## Repair review\n\n'+saved().candidates.at(-1).file+' '+failure),'delivery')
+  f.record('delivery',delivery(c,'Pending','Pending'),'delivery')
+  assert.equal(saved().delivery.at(-1).findings[0].addressed,b)
+  assert.equal(mergeSummary(saved(),f.revision),null)
+  f.record('delivery',delivery(c,'Passed','Resolved'),'regression')
+  assert.equal(currentRegression(saved()),false)
+  assert.equal(mergeSummary(saved(),f.revision),null)
+})
 
 test('repair pause derives authorization evidence for delivery and regression exhaustion', async () => {
   const {repairPause} = await import('./transitions.mjs')

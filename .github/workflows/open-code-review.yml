@@ -87,7 +87,8 @@ jobs:
           review_concurrency: '2'
           review_task_timeout: '12'
           upload_artifacts: 'false'
-          sticky_summary: 'true'
+          # Each receipt points to the summary from its own run.
+          sticky_summary: 'false'
           incremental: 'true'
           resolve_outdated: 'false'
 
@@ -96,9 +97,19 @@ jobs:
         shell: bash
         env:
           OCR_SUMMARY_URL: ${{ steps.ocr.outputs.summary_comment_url }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          PR_HEAD: ${{ steps.pr.outputs.head }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [[ -z "$OCR_SUMMARY_URL" ]]; then
             echo '::error::OpenCodeReview completed without a PR summary URL.'
             exit 1
           fi
-          printf 'OpenCodeReview summary URL: %s\n' "$OCR_SUMMARY_URL" >> "$GITHUB_STEP_SUMMARY"
+          case "$OCR_SUMMARY_URL" in
+            "https://github.com/$GITHUB_REPOSITORY/pull/$PR_NUMBER#"*) ;;
+            *) echo '::error::Review summary URL does not identify this PR.'; exit 1 ;;
+          esac
+          printf 'OpenCodeReview summary: %s\n' "$OCR_SUMMARY_URL" >> "$GITHUB_STEP_SUMMARY"
+          printf '<!-- ew-ocr:v1 %s %s %s -->\nOpenCodeReview summary: %s' \
+            "$PR_HEAD" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$OCR_SUMMARY_URL" |
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file -

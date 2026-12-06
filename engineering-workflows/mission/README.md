@@ -419,7 +419,11 @@ while the operator reconciles the tracker outcome. A new request identifier is
 for a deliberately different start, not recovery of an uncertain creation.
 The submission module owns the request lifecycle. Existing record names are
 retained for restart compatibility. The project-scoped request digest binds
-both submission modes; `request-*.json` reserves the input fingerprint before
+both submission modes. An immutable `admission-<revision>.json` reserves the
+project admission slot for one request until its mission revision is published.
+Other starts (including existing issues) receive `admission_pending` while
+that slot is occupied. Retry the original request; its saved admission revision
+is authoritative. `request-*.json` reserves the input fingerprint before
 any external side effect. `create-*.json` is the exclusive POST intent and
 its `.issue` receipt records the tracker outcome independently of mission
 revision publication. `start-<id>-<revision>.json` records a revision-specific submission attempt

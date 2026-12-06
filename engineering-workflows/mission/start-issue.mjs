@@ -32,12 +32,6 @@ export function registeredTracker(config) {
 function createTaskIssue(store, args, previous, tracker, id, text) {
   const name = 'create-'+id+'.json', path = join(store.root,name)
   const fingerprint = digest(JSON.stringify([text,args.conversationId ?? null]))
-  if (!existsSync(path)) {
-    const latest = store.revisions()[0] ?? 0
-    if (latest !== previous || (latest && !completion(store, store.read(latest).mission)))
-      throw invalid('Refresh the mission revision and finish the active mission before creating an issue.')
-    if (existsSync(join(store.root,'start-'+id+'.json'))) throw invalid('Conflicting reuse of start request identifier.')
-  }
   const first = publish(store.root,name,JSON.stringify({fingerprint,previous}))
   const saved = JSON.parse(readFileSync(path,'utf8'))
   if (saved.fingerprint !== fingerprint) throw invalid('Conflicting reuse of start request identifier.')
@@ -76,17 +70,46 @@ export function startRecords(store, id) {
     .map(name => JSON.parse(readFileSync(join(store.root,name),'utf8')))
 }
 
+function replayRequest(store,id,args,text) {
+  const revisions = store.revisions()
+  for (const saved of startRecords(store,id)) {
+    const revision = saved.previous + 1
+    if (revisions.includes(revision) && store.read(revision).request === saved.submission) {
+      const mission = store.read(revision).mission
+      const key = identity(mission.repository,args.issue ?? mission.number,mission.projectId)
+      if (saved.fingerprint !== digest(JSON.stringify([key,text,args.conversationId ?? null])))
+        throw invalid('Conflicting reuse of start request identifier.')
+      return {revision,replay:true}
+    }
+  }
+}
+
+function admit(store,id,previous,plain) {
+  const latest = store.revisions()[0] ?? 0
+  const name = 'admission-'+latest+'.json'
+  const path = join(store.root,name)
+  if (existsSync(path) && JSON.parse(readFileSync(path,'utf8')).id === id) return latest
+  if (previous !== latest) throw new InputError('State advanced. Run status before trying again.', 'stale_revision')
+  if (latest && !completion(store,store.read(latest).mission))
+    throw new InputError(plain ? 'Refresh the mission revision and finish the active mission before creating an issue.' :
+      'A mission is already active. Run status to resume it.', 'active_mission')
+  // Older controllers may have left an issue intent without an admission record.
+  const intents = readdirSync(store.root).filter(name => /^create-[0-9a-f]{64}\.json$/.test(name))
+    .filter(name => JSON.parse(readFileSync(join(store.root,name),'utf8')).previous === latest)
+  if (intents.some(name => name !== 'create-'+id+'.json'))
+    throw new InputError('Another start owns project admission. Resume the original request.', 'admission_pending')
+  publish(store.root,name,JSON.stringify({id,previous:latest}))
+  const saved = JSON.parse(readFileSync(path,'utf8'))
+  if (saved.id !== id) throw new InputError('Another start owns project admission. Resume the original request.', 'admission_pending')
+  return saved.previous
+}
+
 function submitRequest(store, key, args, previous, id, text) {
   const fingerprint = digest(JSON.stringify([key,text,args.conversationId ?? null]))
   const requested = {fingerprint,previous,submission:digest(JSON.stringify(['submit',key,text])),conversationId:args.conversationId ?? null}
-  const records = startRecords(store,id)
   const revisions = store.revisions()
-  for (const saved of records) {
-    if (saved.fingerprint !== fingerprint) throw invalid('Conflicting reuse of start request identifier.')
-    const revision = saved.previous + 1
-    if (revisions.includes(revision) && store.read(revision).request === requested.submission)
-      return {revision,replay:true}
-  }
+  const replay = replayRequest(store,id,args,text)
+  if (replay) return replay
   const latest = revisions[0] ?? 0
   if (previous !== latest) throw new InputError('State advanced. Run status before trying again.', 'stale_revision')
   if (latest && !completion(store, store.read(latest).mission))
@@ -107,7 +130,11 @@ export function startMission(config, store, args, previous, tracker) {
   if (args.issue !== undefined) identity(config.repository,args.issue,config.projectId)
   const id = digest(JSON.stringify([config.projectId,args.requestId]))
   reserveRequest(store,args,id,text)
-  const created = args.issue === undefined ? createTaskIssue(store,args,previous,tracker,id,text) : null
+  const replay = replayRequest(store,id,args,text)
+  if (replay) return replay
+  const admitted = admit(store,id,previous,args.issue === undefined)
+  const created = args.issue === undefined ? createTaskIssue(store,args,admitted,tracker,id,text) : null
+  if (created && created.previous !== admitted) throw blocked()
   const key = identity(config.repository, created?.issue ?? args.issue, config.projectId)
-  return submitRequest(store,key,args,previous,id,text)
+  return submitRequest(store,key,args,admitted,id,text)
 }

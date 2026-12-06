@@ -91,8 +91,10 @@ test('plain-language start reconciles interrupted creation without a second POST
   assert.throws(()=>serviceCall(config,submit,request,tracker),/outcome uncertain/)
   assert.throws(()=>serviceCall(config,submit,{...request,issue:17},tracker),/Conflicting reuse/)
   assert.throws(()=>serviceCall(config,submit,{...request,markdown:'Different'},tracker),/Conflicting reuse/)
+  assert.throws(()=>serviceCall(config,submit,{...request,requestId:'other'},tracker),/owns project admission/)
+  assert.throws(()=>serviceCall(config,submit,{...request,requestId:'existing',issue:99},tracker),/owns project admission/)
   visible=true
-  const first=serviceCall(config,submit,request,tracker)
+  const first=serviceCall(config,submit,{...request,expectedRevision:1},tracker)
   const replay=serviceCall(config,submit,{...request,expectedRevision:first.revision},tracker)
   assert.equal(posts,1)
   assert.equal(replay.jobId,first.jobId)
@@ -109,7 +111,13 @@ test('overlapping plain-language starts cannot both create an issue', t => {
   const [submit]=serviceTools
   const request={repository:config.repository,markdown:'Document installation.',requestId:'plain-2'}
   let posts=0
-  const tracker={create(){posts++;assert.throws(()=>serviceCall(config,submit,request,tracker),/outcome uncertain/);return 18},find(){return []}}
+  const tracker={create(){
+    posts++
+    assert.throws(()=>serviceCall(config,submit,request,tracker),/outcome uncertain/)
+    assert.throws(()=>serviceCall(config,submit,{...request,requestId:'distinct'},tracker),/owns project admission/)
+    assert.throws(()=>serviceCall(config,submit,{...request,requestId:'existing',issue:99},tracker),/owns project admission/)
+    return 18
+  },find(){return []}}
   const first=serviceCall(config,submit,request,tracker)
   assert.equal(serviceCall(config,submit,request,tracker).jobId,first.jobId)
   assert.equal(posts,1)

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { digest, InputError, normalizeMarkdown, publish } from './store.mjs'
 
 const invalid = message => new InputError(message, 'invalid_input')
+const rejected = () => new InputError('Issue creation was rejected without creating an issue. Correct the tracker or request and submit with a new request identifier.', 'issue_creation_rejected')
 const blocked = () => new InputError('Issue creation outcome uncertain. Reconcile the original request on the registered tracker before retrying; do not create a replacement issue.', 'issue_creation_uncertain')
 
 export function registeredGh(config, ...args) {
@@ -13,6 +14,8 @@ export function registeredGh(config, ...args) {
     encoding:'utf8', stdio:['ignore','pipe','pipe'], maxBuffer:32*1024*1024,
   })
 }
+
+export class IssueCreationRejected extends Error {}
 
 export function registeredTracker(config) {
   const api = (...args) => JSON.parse(registeredGh(config, 'api', ...args))
@@ -24,7 +27,16 @@ export function registeredTracker(config) {
       throw invalid('Registered GitHub repository identity changed.')
   }
   return {
-    create(title, body) { verify(); return api(endpoint,'--hostname','github.com','--method','POST','-f','title='+title,'-f','body='+body).number },
+    create(title, body) {
+      try { verify() } catch { throw new IssueCreationRejected('Repository identity changed or verification failed before issue creation.') }
+      try {
+        return api(endpoint,'--hostname','github.com','--method','POST','-f','title='+title,'-f','body='+body).number
+      } catch (error) {
+        if (/^gh: .*\(HTTP (400|401|403|404|410|422)\)\s*$/m.test(String(error.stderr)))
+          throw new IssueCreationRejected('Tracker rejected issue creation.')
+        throw error
+      }
+    },
     find(marker) {
       verify()
       return api(endpoint+'?state=all&per_page=100','--hostname','github.com','--paginate','--slurp').flat()
@@ -39,17 +51,24 @@ function createTaskIssue(store, args, previous, tracker, id, text) {
   const first = publish(store.root,name,JSON.stringify({fingerprint,previous}))
   const saved = JSON.parse(readFileSync(path,'utf8'))
   if (saved.fingerprint !== fingerprint) throw invalid('Conflicting reuse of start request identifier.')
+  if (existsSync(join(store.root,name+'.rejected'))) throw rejected()
   const receipt = name+'.issue'
   if (existsSync(join(store.root,receipt))) return {issue:JSON.parse(readFileSync(join(store.root,receipt),'utf8')),previous:saved.previous}
   const marker = '<!-- ew-start:'+id+' -->'
   let issue
   try {
-    if (first) issue = tracker.create(text.trim().split('\n')[0].slice(0,120),text+'\n\n'+marker)
+    if (first) issue = tracker.create(Array.from(text.trim().split('\n')[0]).slice(0,120).join(''),text+'\n\n'+marker)
     else {
       const matches = tracker.find(marker)
       if (matches.length === 1) issue = matches[0]
     }
-  } catch { throw blocked() }
+  } catch (error) {
+    if (first && error instanceof IssueCreationRejected) {
+      publish(store.root,name+'.rejected',JSON.stringify({reason:error.message}))
+      throw rejected()
+    }
+    throw blocked()
+  }
   if (!Number.isSafeInteger(issue) || issue < 1) throw blocked()
   publish(store.root,receipt,JSON.stringify(issue))
   if (JSON.parse(readFileSync(join(store.root,receipt),'utf8')) !== issue) throw blocked()
@@ -90,16 +109,25 @@ function replayRequest(store,id,args,text) {
 
 function admit(store,id,previous,plain) {
   const latest = store.revisions()[0] ?? 0
-  const name = 'admission-'+latest+'.json'
-  const path = join(store.root,name)
-  if (existsSync(path) && JSON.parse(readFileSync(path,'utf8')).id === id) return latest
+  const failed = request => existsSync(join(store.root,'create-'+request+'.json.rejected'))
+  if (failed(id)) throw rejected()
+  let slot = 0, name, path
+  while (true) {
+    name = 'admission-'+latest+(slot ? '-'+slot : '')+'.json'
+    path = join(store.root,name)
+    if (!existsSync(path)) break
+    const saved = JSON.parse(readFileSync(path,'utf8'))
+    if (saved.id === id) return latest
+    if (!failed(saved.id)) break
+    slot++
+  }
   if (previous !== latest) throw new InputError('State advanced. Run status before trying again.', 'stale_revision')
   if (latest && !completion(store,store.read(latest).mission))
     throw new InputError(plain ? 'Refresh the mission revision and finish the active mission before creating an issue.' :
       'A mission is already active. Run status to resume it.', 'active_mission')
   // Older controllers may have left an issue intent without an admission record.
   const intents = readdirSync(store.root).filter(name => /^create-[0-9a-f]{64}\.json$/.test(name))
-    .filter(name => JSON.parse(readFileSync(join(store.root,name),'utf8')).previous === latest)
+    .filter(name => !existsSync(join(store.root,name+'.rejected')) && JSON.parse(readFileSync(join(store.root,name),'utf8')).previous === latest)
   if (intents.some(name => name !== 'create-'+id+'.json'))
     throw new InputError('Another start owns project admission. Resume the original request.', 'admission_pending')
   publish(store.root,name,JSON.stringify({id,previous:latest}))
@@ -131,6 +159,8 @@ export function startMission(config, store, args, previous, tracker) {
   const valid = value => typeof value === 'string' && value.trim() && value.length <= 512
   if (!valid(args.requestId) || (args.conversationId !== undefined && !valid(args.conversationId)))
     throw invalid('Invalid request or conversation identifier.')
+  if (text.includes('\0') || (args.issue === undefined && (text.length > 65000 || /^<!-- ew-start:/m.test(text))))
+    throw invalid('Invalid task text for issue submission.')
   if (args.issue !== undefined) identity(config.repository,args.issue,config.projectId)
   const id = digest(JSON.stringify([config.projectId,args.requestId]))
   reserveRequest(store,args,id,text)

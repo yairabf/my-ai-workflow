@@ -572,3 +572,21 @@ test('blocking advisory decisions pause scheduling and use the trusted writer wi
   })
   assert.equal(serviceCall(config,status,{}).pendingDecision,null)
 })
+
+test('definite tracker rejection releases admission for a new registered request', async t => {
+  const {IssueCreationRejected}=await import('./start-issue.mjs')
+  const dir=mkdtempSync(join(tmpdir(),'ew-project-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const [submit]=serviceTools
+  const request={repository:config.repository,markdown:'Document installation.',requestId:'rejected'}
+  let posts=0
+  const tracker={create(){posts++;if(posts===1) throw new IssueCreationRejected('Rejected');return 17},find(){assert.fail('No ambiguous creation')}}
+  assert.throws(()=>serviceCall(config,submit,{...request,markdown:'bad\0text'},tracker),/Invalid task text/)
+  assert.throws(()=>serviceCall(config,submit,request,tracker),/was rejected/)
+  assert.throws(()=>serviceCall(config,submit,request,tracker),/was rejected/)
+  const next={...request,requestId:'corrected'}
+  const first=serviceCall(config,submit,next,tracker)
+  assert.equal(serviceCall(config,submit,next,tracker).jobId,first.jobId)
+  assert.equal(posts,2)
+})

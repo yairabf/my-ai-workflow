@@ -2,17 +2,24 @@
 
 ## Public npm installation
 
-Once the owner publishes `@yairabf/engineering-workflows` to npm, run
+To install the public npm package, run
 `npx @yairabf/engineering-workflows setup` from the root of any local Git
 checkout, including a private project. Installation uses public sources and
 requires Git, Node.js 22+, npm, and Python 3. Have Graphify on PATH or supply
 uv or pipx so setup can install it. Open a fresh agent session after setup.
 
-To release from a reviewed commit, create an empty output directory and run
-`bash .github/scripts/pack-engineering-workflows /absolute/output/directory public`.
-Inspect the resulting tarball and publish that file with
-`npm publish /path/to/archive.tgz --registry=https://registry.npmjs.org --access public`
-using an npm account with publishing rights to the scope. The existing upgrade
+The public release version lives in the root `package.json`. Increase it in PRs
+that change packaged contents. The **Public package version** PR check enforces
+this rule. Configure it as a required check on main to block merges on failure.
+
+After a push to main, **Public npm release** compares the version with npm's
+`latest`. For a newer version it runs Verify, checks the tarball and publishes
+it as `latest`. The workflow can also be dispatched on main to retry a release.
+In the npm package settings, authorize GitHub Actions for owner `yairabf`,
+repository `my-ai-workflow`, workflow `public-package-release.yml` and allow
+direct publishing. The release job authenticates through OIDC.
+
+The existing upgrade
 command requires Git access to the workflow source repository.
 
 ## Private package release

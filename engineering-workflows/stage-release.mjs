@@ -30,7 +30,8 @@ try {
   delete manifest.repository
   Object.assign(manifest, {
     name,
-    version: channel === 'public' ? '1.3.0' : '1.0.0',
+    version: channel === 'public' ? original.version : '1.0.0',
+    ...(channel === 'public' && { repository: { type: 'git', url: 'git+https://github.com/yairabf/my-ai-workflow.git' } }),
     bin: { ew: manifest.bin['engineering-workflows'] },
     publishConfig: { registry, access },
     engineeringWorkflowsRelease: { sourceCommit: commit },

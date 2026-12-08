@@ -44,7 +44,8 @@ const isPublic = process.argv[2] === "public"
 assert.equal(manifest.name, isPublic ? "@yairabf/engineering-workflows" : "@yairabf/ew-private")
 assert.equal(manifest.publishConfig.registry, isPublic ? "https://registry.npmjs.org" : "https://npm.pkg.github.com")
 assert.equal(manifest.publishConfig.access, isPublic ? "public" : "restricted")
-assert.equal(manifest.repository, undefined)
+if (isPublic) assert.equal(manifest.repository.url, "git+https://github.com/yairabf/my-ai-workflow.git")
+else assert.equal(manifest.repository, undefined)
 assert.equal(manifest.engineeringWorkflowsRelease.sourceCommit, process.argv[1])
 assert.match(manifest.version, /^\d+\.\d+\.\d+$/)
 ' "$source" "$channel"

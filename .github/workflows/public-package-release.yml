@@ -1,0 +1,56 @@
+name: Public npm release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Public package version
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check packaged changes against the PR base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 .github/scripts/public-release-version.py check "$BASE"
+
+  publish:
+    if: github.repository == 'yairabf/my-ai-workflow' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: public-npm-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Compare the declared version with npm latest
+        id: release
+        run: |
+          latest=$(npm view @yairabf/engineering-workflows@latest version --registry=https://registry.npmjs.org)
+          publish=$(python3 .github/scripts/public-release-version.py publish "$latest")
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+      - name: Verify, pack and publish
+        if: steps.release.outputs.publish == 'true'
+        run: |
+          bash .github/scripts/engineering-verify
+          archive=$(bash .github/scripts/pack-engineering-workflows "$RUNNER_TEMP" public)
+          npm publish "$archive" --ignore-scripts --access public --tag latest --registry=https://registry.npmjs.org

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs'
+import { closeSync, fstatSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { posix, join } from 'node:path'
 import { field } from '../mission/transitions.mjs'
@@ -73,20 +73,39 @@ function verifyExecutableScratch(docker, box) {
   }
 }
 
-function copyBundle(docker, box, writer, writerStaging) {
+export function copyBundle(box, writer, writerStaging, run = execFileSync) {
   const temp = mkdtempSync(join(tmpdir(), 'ew-candidate-'))
   const file = join(temp, 'candidate.bundle')
   try {
-    const fd = openSync(file, 'wx', 0o600)
+    let fd = openSync(file, 'wx', 0o600)
     try {
-      execFileSync('docker', ['exec', box, 'git', 'bundle', 'create', '-', 'HEAD'], {
+      run('docker', ['exec', box, 'git', 'bundle', 'create', '-', 'HEAD'], {
         stdio: ['ignore', fd, 'inherit'],
       })
+    } catch (error) {
+      throw new Error('Cannot create the candidate Git bundle: ' + (error.code ?? error.status ?? error.message))
     } finally {
       closeSync(fd)
     }
-    docker(['cp', file, writer + ':' + writerStaging + '/candidate.bundle'])
-    docker(['exec', '-u', '0', writer, 'chown', 'openhands', writerStaging + '/candidate.bundle'])
+    // Write as the configured writer user. Even UID 0 cannot traverse its private staging
+    // directory when the container runs with all Linux capabilities dropped.
+    fd = openSync(file, 'r')
+    try {
+      const receive = `set -eu
+umask 077
+cd "$1"
+trap 'rm -f candidate.partial' EXIT
+cat > candidate.partial
+test "$(wc -c < candidate.partial)" -eq "$2"
+mv -f candidate.partial candidate.bundle`
+      run('docker', ['exec', '-i', writer, 'sh', '-c', receive, 'receive-bundle', writerStaging, String(fstatSync(fd).size)], {
+        stdio: [fd, 'ignore', 'inherit'],
+      })
+    } catch (error) {
+      throw new Error('Cannot write the candidate Git bundle in writer staging: ' + (error.code ?? error.status ?? error.message))
+    } finally {
+      closeSync(fd)
+    }
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }
@@ -216,7 +235,7 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
       if (p.reviewSource) {
         const input = startWorkspace(docker, image, root, source, { ...p, workspace: p.reviewSource, readonly: true })
         try {
-          copyBundle(docker, input, writer, writerStaging)
+          copyBundle(input, writer, writerStaging)
         } finally {
           docker(['rm', '-f', input])
         }
@@ -232,7 +251,7 @@ export async function drive({ docker, stage, writer, reader, staging, writerStag
       if (p.kind === 'delivery') {
         if (!p.refresh && git('rev-parse', 'HEAD') !== p.candidate)
           throw new Error('Delivery workspace differs from reviewed candidate.')
-        if (!p.refresh) copyBundle(docker, box, writer, writerStaging)
+        if (!p.refresh) copyBundle(box, writer, writerStaging)
         const delivery = JSON.parse(stage(writer, 'deliver', {revision}))
         const {status} = delivery
         revision = delivery.revision

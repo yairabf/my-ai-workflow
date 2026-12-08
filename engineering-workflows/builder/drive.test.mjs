@@ -1,10 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { checkoutReview, drive, validatedKind } from './drive.mjs'
+import { checkoutReview, copyBundle, drive, validatedKind } from './drive.mjs'
 import { roleInputs } from './mission-role.mjs'
 
 function temporary(t) {
@@ -25,13 +25,37 @@ test('reviews committed files even when the developer directory contains local e
   const sha = git(['rev-parse', 'HEAD'])
   writeFileSync(join(root, 'app'), 'changed')
   writeFileSync(join(root, 'generated'), 'leftover')
-  const bundle = join(root, 'test.bundle')
-  git(['bundle', 'create', bundle, 'HEAD'])
+  const staging = join(root, 'writer staging')
+  mkdirSync(staging, { mode: 0o700 })
+  copyBundle('developer', 'writer', staging, (bin, args, options) => {
+    assert.equal(bin, 'docker')
+    if (args[1] === 'developer') {
+      assert.deepEqual(args.slice(0, 3), ['exec', 'developer', 'git'])
+      return execFileSync('git', args.slice(3), { ...options, cwd: root })
+    }
+    assert.deepEqual(args.slice(0, 4), ['exec', '-i', 'writer', 'sh'])
+    return execFileSync('sh', args.slice(4), options)
+  })
+  const bundle = join(staging, 'candidate.bundle')
+  assert.equal(statSync(bundle).mode & 0o777, 0o600)
   const workspace = join(root, 'review')
   checkoutReview(git, workspace, bundle, sha)
   assert.equal(readFileSync(join(workspace, 'app'), 'utf8'), 'committed')
   assert.equal(existsSync(join(workspace, 'generated')), false)
   assert.equal(git(['-C', workspace, 'rev-parse', 'HEAD']), sha)
+})
+
+test('an incomplete transfer leaves the previous writer bundle intact and identifies the failing step', (t) => {
+  const staging = temporary(t)
+  const bundle = join(staging, 'candidate.bundle')
+  writeFileSync(bundle, 'previous')
+  assert.throws(() => copyBundle('developer', 'writer', staging, (_bin, args, options) => {
+    if (args[1] === 'developer') return writeFileSync(options.stdio[1], 'complete')
+    // A disconnected stdin can look like a successful short read to cat.
+    return execFileSync('sh', args.slice(4), { input: 'short' })
+  }), /Cannot write the candidate Git bundle in writer staging/)
+  assert.equal(readFileSync(bundle, 'utf8'), 'previous')
+  assert.equal(existsSync(join(staging, 'candidate.partial')), false)
 })
 
 test('investigation requires documented findings with evidence and the starting revision', () => {

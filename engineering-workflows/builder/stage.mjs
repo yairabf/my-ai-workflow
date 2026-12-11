@@ -28,7 +28,7 @@ import {
 import { basename, dirname, join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { issueUrl, openTicket, projectDirectory, resolveTicket, ticketIdentity } from '../builder-project.mjs'
+import { issueUrl, openTicket, projectDirectory, resolveTicket, ticketCheckout, ticketIdentity } from '../builder-project.mjs'
 import { verifyHarness } from '../readiness.mjs'
 import { command, graphifyRuntime, prerequisites } from '../prerequisites.mjs'
 
@@ -298,7 +298,7 @@ function recordReadiness(checkout, runDir, url) {
   const before = savedMission()
   if (!before || before.mission.stage === 'delivered') {
     const ticket = resolveTicket(root, key.repository, key.number)
-    if (ticket.repository !== key.repository || realpathSync(checkout) !== realpathSync(join(root, 'projects', String(ticket.id))))
+    if (ticket.repository !== key.repository || realpathSync(checkout) !== realpathSync(ticketCheckout(root, ticket)))
       throw new Error('Resolved project changed during readiness. Reopen the intended ticket.')
     controller(['submit', key.repository, String(key.number), join(runDir, 'mission.md'),
       '--project-id', String(ticket.id), '--at', String(before?.revision ?? 0)])

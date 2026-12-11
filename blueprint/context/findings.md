@@ -196,3 +196,11 @@ The two retained OpenHands status responses identify the repository as `yairabf/
 | F-37 | The retained delivery receipt for issue #7 records a corroborated pass on the exact reviewed head. The example recipe emitted an explicit success line. | The silent-success regression test separately exercises a genuinely empty successful execution and rejects missing execution, nonempty output, wrong identity and nonzero exit. |
 
 Local verification on base `7b5c5c6` passed all 73 tests in builder `handoff` and `drive`, and mission `regression`, `service`, `mission-mcp` and `mission-controller`. A separate Git ancestry check passed for issue #9's checkpoint and candidate. The prior independent re-review of F-30 and F-31 is preserved in `60920d5:blueprint/context/findings.md`. It records deployment of the scratch diagnostic and the passing 67-test server suite on pack `03ecf707`.
+
+### F-42 [P2] open - Incompatible registration diagnostic omits the recorded version
+
+**File:** engineering-workflows/mission/project-registry.mjs:21
+**Found:** 2026-12-11 by /audit (scope: current; lens: quality, tests)
+**Why it matters:** Inspection of the version 999 fixture returns a generic migration message. An operator must open the registry file to determine the recorded version, despite the spec requiring it in the report when available.
+**Suggested fix:** Include the numeric schema version when present and assert its presence in the existing fixture diagnostic.
+**Resolution:**

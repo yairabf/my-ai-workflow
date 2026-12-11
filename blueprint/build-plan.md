@@ -43,7 +43,7 @@
 ## Autonomous AI Workflow Runner — Phase 1
 
 - [x] 25. **Direct Docker planning fixture** — Run one existing-issue fixture through the registered service to a plan decision without the named Canvas services. (Depends on: Baseline; evidence: W1/W5, AT-01 and the offline portion of AT-13.)
-- [ ] 26. **Existing checkout registration** — Resolve verified checkout identity and runtime readiness under a dedicated registration. (Depends on: 25; evidence: W3, AT-02/04.)
+- [x] 26. **Existing checkout registration** — Resolve verified checkout identity and runtime readiness under a dedicated registration. (Depends on: 25; evidence: W3, AT-02/04.)
 - [ ] 27. **Isolated Pi planning on Windows** — Launch verified Investigation and Plan sessions through direct Docker, then retrieve the pending plan after disconnect. (Depends on: 26; evidence: W4/W5, AT-04/05/08, first live checkpoint.)
 - [ ] 28. **Durable intake and client access** — Add durable admission, replay, mission lookup, artifacts and scoped decisions to the existing MCP service. (Depends on: 26; evidence: W6/W7, AT-06/07.)
 - [ ] 29. **Project initialization** — Inspect knowledge, propose missing content and confirm runtime, permissions, models, delivery and regression settings. (Depends on: 26; evidence: W2/W3, AT-03/04/07.)

@@ -4,9 +4,9 @@ import { InputError } from './mission/store.mjs'
 import { identity } from './mission/controller.mjs'
 import { callTool, tools as localTools } from './mission/tools.mjs'
 
-import {configuration,serviceCall,serviceTools} from './mission/service.mjs'
+import {configuration,serviceCall,projectServiceTools} from './mission/service.mjs'
 const [flag, input, ...extra] = process.argv.slice(2)
-const service = flag === '--service' ? configuration(input) : null
+const service = ['--service','--operator-service'].includes(flag) ? configuration(input) : null
 const state = service?.state ?? input
 if ((!service && flag !== '--state') || !state || (service && extra.length) || (extra.length && (extra.length !== 2 || extra[0] !== '--status-repository'))) {
   console.error('Usage: node engineering-workflows/mission-mcp.mjs --state DIR [--status-repository OWNER/REPO]')
@@ -14,7 +14,7 @@ if ((!service && flag !== '--state') || !state || (service && extra.length) || (
 }
 
 const scope = extra.length ? identity(extra[1], 1).repository : null
-const tools = service ? serviceTools : scope ? localTools.filter(tool => tool.name === 'mission_status') : localTools
+const tools = service ? projectServiceTools(service, flag === '--operator-service') : scope ? localTools.filter(tool => tool.name === 'mission_status') : localTools
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const error = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } })

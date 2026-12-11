@@ -1,0 +1,199 @@
+import assert from 'node:assert/strict'
+import {execFileSync,spawn} from 'node:child_process'
+import {once} from 'node:events'
+import {mkdtempSync,mkdirSync,readFileSync,rmSync,rmdirSync,writeFileSync,existsSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {setTimeout as delay} from 'node:timers/promises'
+import test from 'node:test'
+import {configuration,serviceCall,serviceTools,tick} from './service.mjs'
+import {saveApprovalSettings} from './approval-settings.mjs'
+import {openStore,digest} from './store.mjs'
+
+const ticket={repository:'example/demo',issue:7}
+const request={...ticket,markdown:'Document the example.',requestId:'fixture-25'}
+function setup(t){
+  const root=mkdtempSync(join(tmpdir(),'ew-direct-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const state=join(root,'ew-fixture','mission-state')
+  mkdirSync(state,{recursive:true})
+  const file=join(root,'registration.json')
+  writeFileSync(file,JSON.stringify({state,repository:ticket.repository,projectId:101,packRevision:'a'.repeat(40),
+    adapter:'direct-docker-planning-fixture',image:process.env.EW_FIXTURE_IMAGE ?? 'sha256:452a97b71465cc1dfb61eddf8e5f3b6f156bab7de21f37d25d8a61eaccc24844'}))
+  return {root,state,file,config:configuration(file),store:openStore(state,process.cwd(),true)}
+}
+
+test('direct grant checks synthetic repository identity and denies a mismatched ID',t=>{
+  const {config,store,root}=setup(t)
+  const old=process.env.PATH
+  const log=join(root,'forbidden')
+  for(const name of ['gh','docker']) writeFileSync(join(root,name),'#!/bin/sh\necho called >> "'+log+'"\nexit 99\n',{mode:0o700})
+  process.env.PATH=root
+  t.after(()=>{process.env.PATH=old})
+  saveApprovalSettings(store,config.repository,{plan:true,merge:false},101)
+  const first=serviceCall(config,serviceTools[0],request)
+  const {mission}=store.read(first.revision)
+  const plan=store.saveArtifact('plan','**Decision:** Pending\n**Plan readiness:** Scoped and unambiguous\n')
+  Object.assign(mission,{stage:'approval',ready:{file:plan,base:'a'.repeat(40),checkout:root},brief:plan,plans:[{file:plan}]})
+  store.save(2,digest('fixture plan'),mission)
+  assert.match(serviceCall(config,serviceTools[1],ticket).blocker,/identity changed/i)
+  tick(config)
+  assert.equal(store.revisions()[0],2)
+  assert.equal(existsSync(log),false)
+})
+
+for(const failPlan of [false,true]) test(failPlan?'failed Plan records a worker failure and removes its containers':'disconnected client leaves a supervised fixture waiting for human approval',{skip:process.env.EW_DIRECT_DOCKER_TEST!=='1'},async t=>{
+  const {root,state,file,store,config}=setup(t)
+  const checkout=join(root,'ew-fixture','checkout')
+  mkdirSync(checkout)
+  const env={PATH:process.env.PATH,HOME:root,DOCKER_HOST:process.env.DOCKER_HOST,GIT_CONFIG_NOSYSTEM:'1'}
+  const bin=join(root,'bin')
+  mkdirSync(bin)
+  const trace=join(root,'commands')
+  const docker=execFileSync('which',['docker'],{encoding:'utf8'}).trim()
+  const guard=join(bin,'docker')
+  writeFileSync(guard,'#!'+process.execPath+'\n'+`
+    const args=process.argv.slice(2)
+    const name=args[args.indexOf('--name')+1]
+    const expected=['run','-i','--rm','--pull=never','--network=none','--read-only','--cap-drop=ALL','--user','65534:65534','--name',name,'--mount',${JSON.stringify('type=bind,src='+checkout+',dst=/input,readonly')},${JSON.stringify(config.image)},'sh','-ec']
+    const allowed=/^ew-role-[0-9a-f-]{36}$/.test(name) && args.length===expected.length+3 && expected.every((value,i)=>args[i]===value) && args.at(-2)==='role'
+    const time=Date.now()
+    const status=allowed ? require('child_process').spawnSync(${JSON.stringify(docker)},args,{stdio:'inherit'}).status ?? 1 : 91
+    require('fs').appendFileSync(${JSON.stringify(trace)},JSON.stringify({time,finished:Date.now(),name,allowed,status})+String.fromCharCode(10))
+    process.exit(status)
+  `,{mode:0o700})
+  writeFileSync(join(bin,'gh'),'#!/bin/sh\nexit 91\n',{mode:0o700})
+  env.PATH=bin+':'+env.PATH
+  assert.throws(()=>execFileSync(guard,['inspect','openhands-canvas'],{env}),e=>e.status===91)
+  assert.equal(JSON.parse(readFileSync(trace)).allowed,false)
+  const valid=['run','-i','--rm','--pull=never','--network=none','--read-only','--cap-drop=ALL','--user','65534:65534','--name','ew-role-'+'a'.repeat(36),'--mount','type=bind,src='+checkout+',dst=/input,readonly',config.image,'sh','-ec','true','role','fixture']
+  valid.splice(1,0,'--volumes-from','openhands-canvas')
+  assert.throws(()=>execFileSync(guard,valid,{env}),e=>e.status===91)
+  writeFileSync(trace,'')
+  const git=(...args)=>execFileSync('git',args,{cwd:checkout,env,encoding:'utf8'}).trim()
+  git('init','-qb','main')
+  writeFileSync(join(checkout,'README.md'),failPlan?'No matching marker\n':'Synthetic example\n')
+  git('add','README.md')
+  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Base')
+  const refs=git('show-ref')
+  function client(name,args){
+    const msgs=[{id:1,method:'initialize',params:{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'fixture',version:'1'}}},
+      {method:'notifications/initialized'},{id:2,method:'tools/call',params:{name,arguments:args}}]
+    const out=execFileSync(process.execPath,['engineering-workflows/mission-mcp.mjs','--service',file],{env,input:msgs.map(m=>JSON.stringify({jsonrpc:'2.0',...m})).join('\n')+'\n',encoding:'utf8'})
+    const result=JSON.parse(out.trim().split('\n').at(-1)).result
+    assert.ok(!result.isError,JSON.stringify(result))
+    return result.structuredContent
+  }
+  const ticks=join(root,'ticks')
+  const probe=join(root,'probe.cjs')
+  writeFileSync(probe,`if(process.argv[2]==='tick')process.on('exit',code=>{if(!code)require('fs').appendFileSync(${JSON.stringify(ticks)},Date.now()+'\\n')})`)
+  const lock=join(state,'fixture-tick.lock')
+  mkdirSync(lock)
+  const worker=spawn(process.execPath,['engineering-workflows/mission-service.mjs','serve',file],{env:{...env,NODE_OPTIONS:'--require='+probe},stdio:'ignore'})
+  const closed=once(worker,'close')
+  try{
+    const first=client('submit_mission',request)
+    const exited=Date.now()
+    rmdirSync(lock)
+    const until=Date.now()+110000
+    let status
+    while(Date.now()<until){
+      await delay(500)
+      assert.ok(worker.exitCode===null && worker.signalCode===null)
+      const latest=store.read(store.revisions()[0]).mission
+      const checkpoint=join(state,'job-'+first.jobId+'.json')
+      if(!existsSync(checkpoint)) continue
+      const job=JSON.parse(readFileSync(checkpoint))
+      if(failPlan && job.failures){
+        assert.equal(job.stage,'planning')
+        assert.equal(job.failures,1)
+        assert.ok(job.failureId)
+        status=client('mission_status',ticket)
+        assert.equal(status.pendingDecision,null)
+        assert.equal(latest.plans.length,0)
+        const launches=readFileSync(trace,'utf8').trim().split('\n').map(line=>JSON.parse(line))
+        assert.equal(launches.length,2)
+        for(const row of launches){
+          assert.ok(row.allowed)
+          assert.equal(execFileSync(docker,['ps','-aq','--filter','name='+row.name],{env,encoding:'utf8'}).trim(),'')
+        }
+        break
+      }
+      assert.equal(job.failures,0,job.error)
+      if(latest.stage!=='approval'||job.stage!=='approval'||!job.nextAttempt) continue
+      const completed=readFileSync(ticks,'utf8').trim().split('\n').map(Number).filter(time=>time>job.nextAttempt)
+      if(completed.length<2) continue
+      status=client('mission_status',ticket)
+      const replay=client('submit_mission',request)
+      assert.equal(replay.jobId,first.jobId)
+      assert.equal(replay.revision,first.revision)
+      assert.ok(replay.replay)
+      const again=client('mission_status',ticket)
+      assert.deepEqual(again.pendingDecision,status.pendingDecision)
+      assert.equal(again.jobId,first.jobId)
+      assert.equal(again.activeRole,null)
+      assert.equal(again.pendingDecision.kind,'plan')
+      assert.ok(again.pendingDecision.revision>first.revision)
+      const artifacts=[latest.brief,again.pendingDecision.plan].map(f=>readFileSync(store.artifact(f),'utf8'))
+      const briefDigest=digest(artifacts[0])
+      assert.equal(latest.brief,'brief-'+briefDigest+'.md')
+      assert.ok(artifacts[1].split('\n').includes('Input brief SHA-256: '+briefDigest))
+      const roles=artifacts.map(s=>s.match(/Session ([\w-]+) container ([a-f0-9]{12})/).slice(1))
+      assert.notEqual(roles[0][0],roles[1][0])
+      assert.equal(again.pendingDecision.plan,'plan-'+digest(artifacts[1])+'.md')
+      assert.equal(latest.candidates.length,0)
+      assert.equal(latest.delivery.length,0)
+      assert.equal(git('show-ref'),refs)
+      assert.equal(git('status','--porcelain'),'')
+      const launches=readFileSync(trace,'utf8').trim().split('\n').map(line=>JSON.parse(line))
+      assert.deepEqual(launches.map(row=>row.name),roles.map(([session])=>'ew-role-'+session))
+      assert.ok(launches.every(row=>row.allowed && row.status===0 && row.finished>=row.time && row.time>=exited))
+      assert.equal(latest.plans.length,1)
+      assert.ok(!latest.plans[0].approved)
+      assert.equal(again.completion,null)
+      assert.equal(again.pendingDecision.markdown,artifacts[1])
+      for(const [session] of roles) assert.equal(execFileSync(docker,['ps','-aq','--filter','name=ew-role-'+session],{env,encoding:'utf8'}).trim(),'')
+      t.diagnostic(JSON.stringify({first,base:git('rev-parse','HEAD'),briefDigest,image:config.image,node:process.version,clientExited:exited,launches,roles,completed,pending:again.pendingDecision.plan,revision:again.pendingDecision.revision}))
+      break
+    }
+    assert.ok(status,'Worker failed to complete two approval ticks')
+  }finally{await stopWorker(worker,closed)}
+})
+
+test('fixture selection fails closed and preserves legacy registration',t=>{
+  const {file,config}=setup(t)
+  function select(values){
+    writeFileSync(file,JSON.stringify(values))
+    return configuration(file)
+  }
+  assert.throws(()=>select({...config,adapter:'typo'}),/Invalid server project registration/)
+  assert.throws(()=>select({...config,image:'node:latest'}),/Invalid server project registration/)
+  assert.throws(()=>select({...config,image:[config.image]}),/Invalid server project registration/)
+  assert.throws(()=>select({...config,packRevision:[config.packRevision]}),/Invalid server project registration/)
+  assert.equal(select({...config,adapter:undefined,runner:'runner',writer:'writer',reader:'reader'}).adapter,undefined)
+})
+
+test('missing fixture checkout records worker failure before role dispatch',t=>{
+  const {config}=setup(t)
+  serviceCall(config,serviceTools[0],request)
+  tick(config)
+  const status=serviceCall(config,serviceTools[1],ticket)
+  assert.equal(status.worker.failures,1)
+  assert.ok(status.worker.failureId)
+  assert.match(status.worker.error,/checkout/)
+  assert.equal(status.pendingDecision,null)
+})
+
+async function stopWorker(worker,closed){
+  worker.kill()
+  const timer=setTimeout(()=>worker.kill('SIGKILL'),3000)
+  try{await closed}finally{clearTimeout(timer)}
+}
+
+test('worker cleanup handles an observed early exit',{timeout:5000},async ()=>{
+  const worker=spawn(process.execPath,['-e','process.exit(7)'])
+  const closed=once(worker,'close')
+  await closed
+  await stopWorker(worker,closed)
+  assert.equal(worker.exitCode,7)
+})

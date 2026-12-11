@@ -542,3 +542,15 @@ thread, including already resolved comments, and routes it to independent review
 Only a passing review corroborating every finding in the unchanged current
 observation clears the journal. A changed head or missing thread requires
 explicit reconciliation rather than another mutation.
+
+### Direct Docker planning fixture
+
+Run `node --test engineering-workflows/mission/direct-docker-planning.test.mjs` for the offline identity check. For integration, set `EW_DIRECT_DOCKER_TEST=1`, `DOCKER_HOST` to the local Docker endpoint, and `EW_FIXTURE_IMAGE` to the verified local sha256 image ID of a Linux Node bookworm image. The test uses a temporary HOME and isolated Git project. It records the disconnected submission, Docker role identities, and completed supervision ticks at the pending plan. Repeat on the Windows builder with disposable registration and Linux-compatible test environment before claiming Windows acceptance.
+
+### Register an existing checkout
+
+For a dedicated installation, set `projectRoot` in its operator-owned service configuration to the absolute path of its existing projects directory. Keep the parent directory operator-owned. The registry lives in the sibling `.workflow-registrations` directory, keyed by GitHub numeric repository ID. For the existing ticket builder, use its `<builder-directory>/projects` as the root. The existing service pin is `packRevision`. Set `packRelease` when the operator also selected a package version. Inspection checks the manifest at the pinned commit. The local service process needs Git, GitHub CLI access to the configured repository, and read access to its trusted pinned workflow source.
+
+Start an operator-only stdio endpoint with `node engineering-workflows/mission-mcp.mjs --operator-service CONFIG`. Call `register_project` with an absolute `checkout` path to adopt a Git root. Omit the path to reuse the existing mapping or clone at the numeric ID destination. A competing explicit path requires operator resolution. After an interrupted clone, inspect the destination and any reported lock before retrying. Keep operator launch access restricted to the trusted builder operator.
+
+The ordinary `--service CONFIG` endpoint exposes `inspect_project` with empty arguments when a project root is configured. Check the independent knowledge, execution and delivery results for missing inputs and recovery actions. Model discovery describes the local Pi catalog. An authenticated role smoke test belongs to runtime qualification. Existing service configurations continue to use their existing entry points.

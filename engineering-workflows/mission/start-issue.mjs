@@ -10,6 +10,10 @@ const rejected = () => new InputError('Issue creation was rejected without creat
 const blocked = () => new InputError('Issue creation outcome uncertain. Reconcile the original request on the registered tracker before retrying; do not create a replacement issue.', 'issue_creation_uncertain')
 
 export function registeredGh(config, ...args) {
+  if (config.adapter === 'direct-docker-planning-fixture') {
+    if (args[0] !== 'api' || args[1] !== 'repos/' + config.repository) throw new Error('Unsupported fixture lookup.')
+    return JSON.stringify({id:0,full_name:config.repository})
+  }
   return execFileSync('docker', ['exec', config.writer, 'gh', ...args], {
     encoding:'utf8', stdio:['ignore','pipe','pipe'], maxBuffer:32*1024*1024,
   })

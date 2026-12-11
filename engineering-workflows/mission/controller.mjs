@@ -44,17 +44,17 @@ export function planDecision(store, mission, remote = false, gh) {
   return grant
 }
 
-export function changeMission(store, command, payload, previous, remote = false) {
+export function changeMission(store, command, payload, previous, remote = false, gh) {
   if (command === 'advance-plan' || command === 'record' && payload[0] === 'plan') {
     const revision = store.revisions()[0]
     requireInput(revision, 'No saved mission. Use submit first.')
     const mission = store.read(revision).mission
-    return withApprovalLock(store, mission.repository, () => change(store, command, payload, previous, remote), mission.projectId)
+    return withApprovalLock(store, mission.repository, () => change(store, command, payload, previous, remote, gh), mission.projectId)
   }
-  return change(store, command, payload, previous, remote)
+  return change(store, command, payload, previous, remote, gh)
 }
 
-function change(store, command, payload, previous, remote) {
+function change(store, command, payload, previous, remote, gh) {
   requireInput(Number.isSafeInteger(previous) && previous >= 0 && previous < Number.MAX_SAFE_INTEGER,
     'Expected a valid revision in --at.', 'invalid_input')
   const revisions = store.revisions()
@@ -77,12 +77,12 @@ function change(store, command, payload, previous, remote) {
     if (command === 'record') {
       record(mission, ...payload, store)
       if (payload[0] === 'plan') {
-        const decision = planDecision(store, mission, remote)
+        const decision = planDecision(store, mission, remote, gh)
         if (decision.allowed) approve(mission, mission.plans.at(-1).file, store, 'Advance project grant ' + decision.grant)
       }
     } else if (command === 'advance-plan') {
       requireInput(mission.stage === 'approval' && mission.plans.at(-1).file === payload[0], 'Expected current pending plan.')
-      const decision = planDecision(store, mission, remote)
+      const decision = planDecision(store, mission, remote, gh)
       requireInput(decision.allowed, decision.reason)
       approve(mission, payload[0], store, 'Advance project grant ' + decision.grant)
     } else approve(mission, payload[0], store)

@@ -1,3 +1,5 @@
+import { savedRegistration } from './mission/project-registry.mjs'
+import { containsPath } from './mission/store.mjs'
 import { execFileSync } from 'node:child_process'
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -48,6 +50,18 @@ export function projectDirectory(parent, name) {
   return path
 }
 
+export function resolveRepository(root, repository) {
+  const name = ticketIdentity(repository, 1).repository
+  const metadata = run('gh', ['api', '--hostname', 'github.com', 'repos/' + name], root,
+    'GitHub lookup failed. Check the repository and configured access.')
+  let repo
+  try { repo = JSON.parse(metadata) }
+  catch { throw new Error('GitHub returned invalid repository metadata. Verify the configured connection.') }
+  ticketIdentity(repo.full_name, 1)
+  if (!Number.isSafeInteger(repo.id) || repo.id < 1) throw new Error('GitHub returned an invalid repository ID.')
+  return repo
+}
+
 export function resolveTicket(root, input, number) {
   const ticket = ticketIdentity(input, number)
   const api = (endpoint) =>
@@ -59,7 +73,7 @@ export function resolveTicket(root, input, number) {
         'GitHub lookup failed. Check the repository, issue number, and configured access.',
       ),
     )
-  const repo = api('repos/' + ticket.repository)
+  const repo = resolveRepository(root, ticket.repository)
   const identity = ticketIdentity(repo.full_name, number)
   const issue = api('repos/' + identity.repository + '/issues/' + identity.number)
   const url = issueUrl(identity)
@@ -73,14 +87,24 @@ export function resolveTicket(root, input, number) {
     throw new Error('GitHub did not resolve the requested issue in this repository.')
   }
 
-  if (!Number.isSafeInteger(repo.id) || repo.id <= 0) throw new Error('Missing GitHub repository ID.')
   return { ...identity, id: repo.id, url, title: issue.title, body: issue.body ?? '' }
+}
+
+export function ticketCheckout(root, ticket) {
+  const projects = projectDirectory(root, 'projects')
+  const registration = savedRegistration({projectId:ticket.id, repository:ticket.repository},
+    join(root, '.workflow-registrations'), String(ticket.id) + '.json')
+  if (!registration) return join(projects, String(ticket.id))
+  const checkout = registration.checkout
+  if (!containsPath(realpathSync(projects), checkout) || checkout === realpathSync(projects) ||
+      !lstatSync(checkout, {throwIfNoEntry:false})?.isDirectory() || realpathSync(checkout) !== checkout)
+    throw new Error('Restore the registered canonical checkout before opening a ticket.')
+  return checkout
 }
 
 export function openTicket(root, input, number) {
   const ticket = resolveTicket(root, input, number)
-  const projects = projectDirectory(root, 'projects')
-  const checkout = join(projects, String(ticket.id))
+  const checkout = ticketCheckout(root, ticket)
   const info = lstatSync(checkout, { throwIfNoEntry: false })
   if (!info) {
     run(
@@ -92,6 +116,11 @@ export function openTicket(root, input, number) {
   } else if (!info.isDirectory()) {
     throw new Error('The checkout destination is occupied.')
   }
+  verifyCheckout(checkout, ticket.repository)
+  return { ...ticket, checkout }
+}
+
+export function verifyCheckout(checkout, repository) {
   const git = (...args) =>
     run('git', args, checkout, 'The checkout destination is not a usable Git checkout.')
   const origin = git('remote', 'get-url', 'origin')
@@ -99,11 +128,10 @@ export function openTicket(root, input, number) {
   if (
     realpathSync(git('rev-parse', '--show-toplevel')) !== realpathSync(checkout) ||
     !remote ||
-    ![ticket.repository, ticket.repository + '.git'].includes(remote[1].toLowerCase())
+    ![repository, repository + '.git'].includes(remote[1].toLowerCase())
   ) {
-    throw new Error('The checkout destination belongs to another repository.')
+    throw new Error('The checkout destination belongs to another repository or is not its Git root. Select the verified checkout root.')
   }
-  return { ...ticket, checkout }
 }
 
 // Builder-side checkout stage. Its JSON result is the input to preparation.

@@ -34,7 +34,7 @@ The first milestone starts with a single-repository pilot and extends it to one-
 
 Interactive Initiate saves the project’s task source, queue and selection rule. Investigator accepts a description, question, ticket URL with optional focus, tracker key or mission document. An empty invocation uses the configured queue. After independent review, workflow-pr opens or resumes the PR and routes CI failures and review findings through repair. Workflow-complete confirms a merge of the approved passing head.
 
-The next milestone gives every workflow role its own agent session, including PR and Complete. Each session receives the mission artifacts and permissions it needs. Interactive Initiate will let the operator choose the runtime default or an available model for each role and select human-in-the-loop or fully agentic execution. Automatic dispatch and permission to merge are distinct decisions. The autonomous merge policy must be settled before implementation. Both modes retain independent review, CI, repository protections and the repair limit.
+The shipped remote workflow gives every workflow role its own agent session, including PR and Complete. Each session receives the mission artifacts and permissions it needs. Interactive Initiate will let the operator choose the runtime default or an available model for each role and select human-in-the-loop or fully agentic execution. Automatic dispatch and permission to merge are distinct decisions. Plan and merge authority are independent project-scoped decisions; the source repository retains human decisions. Both modes retain independent review, CI, repository protections and the repair limit.
 
 Initiate will also confirm the delivery host and required checks separately from the task tracker. It will offer optional OpenCodeReview setup for supported hosts and record a skipped integration so delivery can follow the project's own CI policy. Initiate identifies the selected remote and account and offers guided setup or a manual handoff. The operator sets CI and OpenCodeReview blocking policy per project.
 
@@ -52,11 +52,27 @@ Record the commit, build or artifact identity, environment, commands, scenarios 
 
 Record when each durable mission starts, moves between stages and finishes. Report total wall-clock elapsed time, separately identifying active role execution and time waiting for approvals, CI, blockers or scheduled retries. Include repeated role attempts without double counting across reconnects and controller restarts. Surface elapsed time for running missions and a concise timing summary when a mission reaches a terminal outcome. Over completed missions, show counts and typical durations (such as median and average) by project and stage; keep incomplete or unavailable historical timing explicit rather than guessing. Reuse the mission store and existing status/reporting interfaces; a separate dashboard is not required for this feature.
 
+### Autonomous AI Workflow Runner — Phase 1
+
+The [runner PRD](../docs/ai_workflow_autonomous_runner_prd.md) defines the standalone evolution of the existing service. An external MCP client submits a mission, disconnects, and reconnects to inspect the same durable job and exact evidence. The supervised Windows builder owns dispatch and recovery; independent role sessions use direct Docker, not Canvas. Qualify Pi first; preserve the manual skills and legacy OpenHands path. Start with a scripted existing-issue planning fixture that stops before implementation; qualify live Pi separately.
+
+Register and reuse verified checkouts without changing unrelated files; inspect knowledge, runtime and delivery readiness independently. Pin the pack, launcher, adapter, image and role settings. Extend the registered MCP contract for durable admission, idempotent replay, scoped project/mission lookup, artifact access and revision-bound decisions. Preserve legacy tool names and status readers. Keep state and trusted receipts outside disposable role environments. Require fresh role sessions and scoped read/write workspaces; use private Git stores when linked worktree isolation is not proven. Preserve the existing exact-plan, exact-head review, bounded repair, CI and formal regression gates. Trusted delivery reconciles uncertain external effects and verifies the actual merged commit before completion. Two same-repository missions must overlap independently; restart recovery rejects stale ownership and reuses completed effects.
+
+| Runner data | Durable content |
+| --- | --- |
+| Registration | Repository numeric ID, authorized checkout/destination, version pins, settings and approval references |
+| Request/job | Project ID, request ID, payload fingerprint, durable mission ID, issue and legacy job ID |
+| Checkpoint | Revision, stage, attempt/owner/session, timestamps, base/branch/candidate, plan digest, settings revisions, failure and next action |
+| Evidence | Immutable artifact ID, subject, producer, timestamp, digest, role/verdict, PR/head/check/run/recipe references where applicable |
+| Decision | Authorized actor and scope, revision, exact plan or candidate/evidence identity, disposition; revocation invalidates affected authority |
+
+Use authenticated private clients (read, submit, decision and operator permissions); role tools never receive publishing credentials, provider credential store, Docker socket or trusted state. Preserve one operator's private-network rollout, no hosted multi-tenancy, dashboard, general scheduler, billing or bot-specific adapters. The release criterion is real detached-client Windows acceptance with two overlapping missions, repair, worker recovery, a verified PR and one authorized verified merge. Use a separate test registration and disposable resources; promote only between missions with a verified rollback path. The candidate cannot replace its own supervisor or publish its own release.
+
 ## 4. Data - What are we storing?
 
 - **In this repo** — Workflow definitions, skill instructions, handoff templates, harness setup notes, and sample missions with example outputs.
 - **In each target repo** — Project rules, base branch, build and test commands, any additional constraints, and a marker recording completed workflow setup.
-- **For each real mission** — The source reference, investigation brief, approved plan, candidate commit, test results, review verdict, and PR link. During the manual pilot, these travel as explicit handoff files. A future controller can persist them with the workflow stage and retry history.
+- **For each real mission** — The source reference, investigation brief, approved plan, candidate commit, test results, review verdict, and PR link. During the manual pilot, these travel as explicit handoff files. The existing file-backed controller persists them with workflow revisions, job IDs, request mappings and retry history.
 - **For mission timing** — Persist mission start and terminal timestamps, stage and attempt boundaries, and wait classifications in the existing mission store. Derive elapsed time and aggregates from those records.
 - **In the runtime’s credential store** — Model provider and integration credentials. Keep credentials and real mission outputs outside the shared skills repo.
 
@@ -67,7 +83,7 @@ Record when each durable mission starts, moves between stages and finishes. Repo
 - **Harness setup** — Shared skills for Pi, OpenCode, and Codex, with generated or installed copies under `.claude/skills/` for Claude Code.
 - **First runtime** — Pi through OpenHands on the Windows Docker builder. Each role starts in its own session.
 - **Delivery and CI** — GitHub branches, PRs, and GitHub Actions in the target repo.
-- **Future integration** — A small controller with a common mission interface. MCP tools or bot skills can submit missions and query status. Trello and GitHub Issues can supply missions through adapters.
+- **Registered runtime** — Existing Node.js mission controller, file-backed store and MCP service. Extend these with a direct Docker adapter on Windows; preserve the existing OpenHands and manual paths. Trello and GitHub Issues can supply missions through adapters.
 
 ## 6. Monetize - How will this make money?
 
@@ -85,14 +101,14 @@ The MVP uses the harness’s existing interface and GitHub. A future bot can sur
 
 Projects can install the public workflow pack with `npx @yairabf/engineering-workflows@latest setup` and upgrade it with the same command ending in `upgrade`. Projects can also install from a pinned GitHub commit. A versioned release on GitHub Packages provides the short npm setup command for authenticated users. Publish that package with private visibility and preserve its exact source revision.
 
-The pack itself has no build command, start command, database, worker, environment variables, health endpoint, or domain. The first pilot runs on the existing Windows machine with OpenHands in Docker and Pi configured in that runtime. The target repo supplies its own build commands, CI, and deployment configuration.
+The installable skills pack remains separate from the supervised registered worker. The standalone runner uses Node.js 22+, Git, Docker and the trusted GitHub CLI on Windows; persistent registration and mission state remain outside disposable containers. The first pilot runs on the existing Windows machine with OpenHands in Docker and Pi configured in that runtime. The target repo supplies its own build commands, CI, and deployment configuration.
 
 ## 9. Usage model and constraints
 
-- Start with one operator, one test repo, and one mission at a time. Validate the handoffs before using the workflow across multiple projects.
+- Start with one operator and trusted clients on a private network; Phase 1 qualifies at least two overlapping missions in one repository.
 - Keep the builder on a local or private network for the pilot.
 - Run Initiate with authorized write access to the target repository before starting read-only investigation. Record completion only after verifying the required skills for the selected harness.
 - Give each role a fresh session and pass context through explicit handoffs. Enforce read-only access for investigation and review and grant the coder write access to its worktree.
 - Pause before implementation if a missing decision would change scope or acceptance criteria. Pause for human input after two unsuccessful repair attempts.
 - Bind a passing review to the exact candidate commit. A revised commit requires a fresh review.
-- Use the existing pinned setup command for project initialization. Automate the handoffs through a pending plan on the remote builder. Safe pack upgrades, the general mission controller, MCP server, bot and Trello connectors, and custom dashboard are follow-up work.
+- Use the existing pinned setup command for project initialization. Automate the handoffs through a pending plan on the remote builder. Preserve the existing pack upgrades, controller and MCP service; bot and board adapters and a dashboard are deferred.

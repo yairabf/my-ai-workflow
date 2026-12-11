@@ -1,6 +1,6 @@
 # My AI Workflow - Project Overview
 
-<!-- blueprint:source-hash 1221e01a2146d8d1c32e76215dd729a1ad2f758374919807a98c7833e6880368 -->
+<!-- blueprint:source-hash 6b8769a4e1ce6e28ddb4fa9f4fe7ec35bfebacc21ede10e97d27ac7e9c34a902 -->
 
 > A reusable development workflow and skills pack for Pi, OpenCode, Claude Code, and Codex.
 
@@ -16,13 +16,13 @@ Switching repositories or agent harnesses means moving skills and rewriting prom
 
 ## Usage model
 
-- Begin with one operator and one mission at a time on a private or local builder. Extend the first pilot to two repositories to verify project switching and plan retrieval.
+- One operator, trusted private-network clients; Phase 1 qualifies two overlapping same-repository missions.
 - Initiate uses authorized write access before the first investigation. Record readiness per harness after verifying all six prerequisites in the [preparation checklist](../../engineering-workflows/.agents/skills/workflow-initiate/references/preparation.md). Reuse a ready checkout. Report missing prerequisites in a previously marked checkout.
 - Start roles in fresh sessions with explicit handoff files. Investigation can experiment in an isolated disposable copy when the builder provides one. Review has read-only access. Implementation can write to its dedicated worktree.
 - Require human approval of the plan before coding. Pause for a decision when missing information would change scope or acceptance criteria.
 - Review the exact candidate commit against the original mission, approved plan, code, and test evidence. Keep the coder's chat and self-assessment out of the review handoff.
 - Return blocking findings to the coder. Review each revised commit in a fresh session and pause for human input after two unsuccessful repair attempts. A passing review leads to a PR and target-repository CI. A human decides whether to merge.
-- On the remote builder, one request naming a GitHub repository and ticket starts investigation and planning. The operator initiates work, approves plans, decides whether to merge, and resolves blockers. Verify first on OpenHands on Windows. The general controller, MCP, and bot integrations follow later.
+- On the remote builder, one request naming a GitHub repository and ticket starts investigation and planning. The operator initiates work, approves plans, decides whether to merge, and resolves blockers. Verify first on OpenHands on Windows. The controller and MCP are shipped; bot adapters remain deferred.
 
 ## Features
 
@@ -67,9 +67,24 @@ Switching repositories or agent harnesses means moving skills and rewriting prom
 22. **Jira ticket connection setup** - Guide connection setup, verify ticket access and retain the connection reference per project.
 24. **Mission timing and performance statistics** - Persist start, stage/attempt boundaries and completion; distinguish elapsed time, active role time and waiting; report live and terminal durations plus per-project/stage aggregates across restarts.
 
+### Autonomous runner — Phase 1
+
+25. **Direct Docker planning fixture** — Run one existing-issue fixture through the registered service to a plan decision without the named Canvas services. (Depends on: Baseline; evidence: W1/W5, AT-01 and the offline portion of AT-13.)
+26. **Existing checkout registration** — Resolve verified checkout identity and runtime readiness under a dedicated registration. (Depends on: 25; evidence: W3, AT-02/04.)
+27. **Isolated Pi planning on Windows** — Launch verified Investigation and Plan sessions through direct Docker, then retrieve the pending plan after disconnect. (Depends on: 26; evidence: W4/W5, AT-04/05/08, first live checkpoint.)
+28. **Durable intake and client access** — Add durable admission, replay, mission lookup, artifacts and scoped decisions to the existing MCP service. (Depends on: 26; evidence: W6/W7, AT-06/07.)
+29. **Project initialization** — Inspect knowledge, propose missing content and confirm runtime, permissions, models, delivery and regression settings. (Depends on: 26; evidence: W2/W3, AT-03/04/07.)
+30. **Private implementation and review** — Grant scoped writes, preserve a recoverable candidate, revoke writes and run independent review. (Depends on: 27, 28; evidence: W4/W5, candidate and workspace tests.)
+31. **Trusted delivery** — Publish a reviewed branch, reconcile the matching PR and provide fresh evidence to isolated roles. (Depends on: 29, 30; evidence: W5/W7, AT-08/09.)
+32. **Regression and completion** — Verify a clean PR head, enforce merge decisions and reconcile post-merge verification. (Depends on: 31; evidence: W5/W6, AT-09.)
+33. **Concurrent missions** — Scope store selection, dispatch, workspace ownership and status to each mission while retaining shared approval revocation. (Depends on: 28, 30; evidence: W4/W6, AT-10.)
+34. **Automatic recovery** — Reconcile interrupted sessions and external operations with bounded retries and persisted ownership. (Depends on: 32, 33; evidence: W6, AT-11/14.)
+35. **CI repair and re-verification** — Close the loop from a confirmed blocking finding through a new reviewed head on the same PR. (Depends on: 32, 34; evidence: W5/W6, AT-12.)
+36. **Unattended builder acceptance** — Prove disconnect, reconnect, service restart, package compatibility and rollback on Windows. (Depends on: 25–35; evidence: W8, AT-01 through AT-14.)
+
 ## Data model
 
-Manual missions travel as explicit handoff files. These fields describe the information each stage needs. File names and any machine-readable schemas are open.
+Manual missions travel as explicit handoff files. These fields describe the information each stage needs. The registered controller persists revisioned artifacts and durable request/job mappings; the runner extends these records.
 
 | Record | Fields |
 | --- | --- |
@@ -81,17 +96,27 @@ Manual missions travel as explicit handoff files. These fields describe the info
 | Implementation handoff | Approved plan reference, branch and worktree, candidate Git commit SHA, test evidence (commands and results) |
 | Independent review | Candidate SHA, verdict, and findings identifying a relevant acceptance criterion or file and the required change |
 | GitHub delivery | PR URL linking the approved plan, reviewed commit, and test evidence, with target-repository CI results |
-| Future controller state | Mission reference, current workflow stage, retry history, and references to the handoff records |
+| Controller state | Mission reference, current workflow stage, retry history, and references to the handoff records |
 | Mission timing | Mission identity, durable start and terminal timestamps, stage/attempt boundaries, wait classifications; derived elapsed, active and waiting durations |
 
 The review verdict applies to its recorded SHA. Store reusable workflow definitions, role skills, templates, and sample missions with example outputs in this pack. Keep real mission outputs outside the pack and credentials in the runtime credential store.
+
+### Standalone runner records and boundaries
+
+- Registration: verified numeric repository ID, checkout and destination, version pins, settings and approval references.
+- Request/job: project ID, request ID, payload fingerprint, durable mission ID and issue/legacy job ID association.
+- Checkpoint: revision, stage, role/attempt/owner/session, times, workspace, base/branch/candidate, plan digest, settings revisions, failures and next action.
+- Evidence: immutable artifact identifier, producer, subject, time, digest, verdict, PR/head/check/run/recipe references. Bind decisions to actor scope, revision and exact plan or candidate/evidence identity.
+- The trusted supervisor owns dispatch, persistence, GitHub effects and recovery independent of client lifetime. Fresh roles get only verified handoffs and scoped tools; keep credentials, Docker socket and trusted state outside role tools. Preserve legacy readers and approved gates. Private Git store fallback, scoped concurrency, bounded recovery, immutable receipts and post-merge verification are later increments.
+- Feature 25 uses a preconfigured disposable project, existing issue, scripted Docker roles and registered MCP disconnect/reconnect to exact pending plan. No implementation, live Pi, publication or merge. A skipped Docker run is pending integration evidence; Windows repeat required.
+- Phase 1 release requires real disconnected Windows clients, two overlapping same-repository missions, repair, worker recovery, verified PR and one authorized verified merge. Separate test registration, pinned release and rollback; no self-promotion or live changes from candidate.
 
 ## Tech stack
 
 - Versioned Markdown and Git for workflow documentation, templates, and examples.
 - The Engineering Workflows pack lives under `engineering-workflows/`, with canonical role skills under its `.agents/skills/` and templates in each skill's `references/`. Its installer registers the shared skills in the target checkout for Pi, OpenCode, and Codex, and installs adapters under the target's `.claude/skills/`.
 - Pi through OpenHands in Docker on the Windows builder for the first pilot.
-- GitHub branches, PRs, and GitHub Actions in the target repository. A future controller provides the common mission interface used by MCP, bots, and intake adapters.
+- GitHub branches, PRs, and GitHub Actions in the target repository. The existing Node.js mission service and file-backed controller provide MCP access; add a direct Docker adapter alongside OpenHands.
 
 ## Monetization
 
@@ -103,7 +128,7 @@ Use the harness's existing interface and GitHub. The README guides the operator 
 
 ## Deployment
 
-Distribute the pack publicly on npm, through pinned GitHub source commits, and through authenticated private GitHub Packages releases. Each package retains its exact source revision. The pack requires no build or start command, database, worker, environment variables, health endpoint, or domain. The pilot uses the existing Windows Docker builder. The target repository owns its build, CI, and deployment configuration.
+Distribute the pack publicly on npm, through pinned GitHub source commits, and through authenticated private GitHub Packages releases. Each package retains its exact source revision. The skills pack is distinct from the supervised registered worker. The standalone runner requires Node.js 22+, Git, Docker and a trusted GitHub CLI connection on Windows, with persistent state outside containers. The pilot uses the existing Windows Docker builder. The target repository owns its build, CI, and deployment configuration.
 
 ## Open questions
 

@@ -39,3 +39,18 @@
 - [ ] 14. **Trello and GitHub Issues intake** — Turn selected cards and issues into missions without changing how the workflow runs.
 - [ ] 22. **Jira ticket connection setup** — During project initialization, choose an existing Jira connection or follow guided token setup, verify that the selected account can read a ticket, and save the connection reference for that project.
 - [ ] 24. **Mission timing and performance statistics** — Persist mission start, stage transitions and terminal timestamps; report total elapsed time, active role time and waiting time (including approval, CI and blockers), retain retries across reconnects and restarts, and summarize completed mission durations by project and stage.
+
+## Autonomous AI Workflow Runner — Phase 1
+
+- [x] 25. **Direct Docker planning fixture** — Run one existing-issue fixture through the registered service to a plan decision without the named Canvas services. (Depends on: Baseline; evidence: W1/W5, AT-01 and the offline portion of AT-13.)
+- [ ] 26. **Existing checkout registration** — Resolve verified checkout identity and runtime readiness under a dedicated registration. (Depends on: 25; evidence: W3, AT-02/04.)
+- [ ] 27. **Isolated Pi planning on Windows** — Launch verified Investigation and Plan sessions through direct Docker, then retrieve the pending plan after disconnect. (Depends on: 26; evidence: W4/W5, AT-04/05/08, first live checkpoint.)
+- [ ] 28. **Durable intake and client access** — Add durable admission, replay, mission lookup, artifacts and scoped decisions to the existing MCP service. (Depends on: 26; evidence: W6/W7, AT-06/07.)
+- [ ] 29. **Project initialization** — Inspect knowledge, propose missing content and confirm runtime, permissions, models, delivery and regression settings. (Depends on: 26; evidence: W2/W3, AT-03/04/07.)
+- [ ] 30. **Private implementation and review** — Grant scoped writes, preserve a recoverable candidate, revoke writes and run independent review. (Depends on: 27, 28; evidence: W4/W5, candidate and workspace tests.)
+- [ ] 31. **Trusted delivery** — Publish a reviewed branch, reconcile the matching PR and provide fresh evidence to isolated roles. (Depends on: 29, 30; evidence: W5/W7, AT-08/09.)
+- [ ] 32. **Regression and completion** — Verify a clean PR head, enforce merge decisions and reconcile post-merge verification. (Depends on: 31; evidence: W5/W6, AT-09.)
+- [ ] 33. **Concurrent missions** — Scope store selection, dispatch, workspace ownership and status to each mission while retaining shared approval revocation. (Depends on: 28, 30; evidence: W4/W6, AT-10.)
+- [ ] 34. **Automatic recovery** — Reconcile interrupted sessions and external operations with bounded retries and persisted ownership. (Depends on: 32, 33; evidence: W6, AT-11/14.)
+- [ ] 35. **CI repair and re-verification** — Close the loop from a confirmed blocking finding through a new reviewed head on the same PR. (Depends on: 32, 34; evidence: W5/W6, AT-12.)
+- [ ] 36. **Unattended builder acceptance** — Prove disconnect, reconnect, service restart, package compatibility and rollback on Windows. (Depends on: 25–35; evidence: W8, AT-01 through AT-14.)

@@ -1,3 +1,4 @@
+import {runPlanningFixture} from './fixtures/direct-docker-planning.mjs'
 import { issueUrl } from '../builder-project.mjs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -20,14 +21,17 @@ const automatic = new Set(['preparation','investigation','planning','implementat
 const invalid = message => new InputError(message, 'invalid_input')
 const sha = /^[0-9a-f]{40}$/
 
+const direct = config => config.adapter === 'direct-docker-planning-fixture'
+
 export function configuration(path) {
   const config = JSON.parse(readFileSync(path, 'utf8'))
   config.repository = identity(config.repository, 1).repository
   if (!Number.isSafeInteger(config.projectId) || config.projectId < 1 ||
       typeof config.state !== 'string' || resolve(config.state) !== config.state ||
       basename(config.state) !== 'mission-state' || !/^ew-[a-z0-9-]+$/.test(basename(dirname(config.state))) ||
-      ![config.runner, config.writer, config.reader].every(name => typeof name === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name)) ||
-      !sha.test(config.packRevision)) throw invalid('Invalid server project registration.')
+      (config.adapter !== undefined && !direct(config)) ||
+      (direct(config) ? typeof config.image !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(config.image) : ![config.runner, config.writer, config.reader].every(name => typeof name === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name))) ||
+      typeof config.packRevision !== 'string' || !sha.test(config.packRevision)) throw invalid('Invalid server project registration.')
   return config
 }
 
@@ -154,6 +158,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
       Object.keys(args).some(k=>!Object.hasOwn(tool.inputSchema.properties,k)) ||
       tool.inputSchema.required?.some(k=>!Object.hasOwn(args,k))) throw invalid('Expected the advertised arguments.')
   if (args.repository !== undefined && args.repository !== config.repository) throw invalid('Outside the registered repository.')
+  if (direct(config) && !(tool.name === 'mission_status' || tool.name === 'submit_mission' && args.issue !== undefined)) throw invalid('Fixture supports existing issues and status only.')
   const {store,mission} = current(config)
   if (tool.name === 'mission_status') {
     const status = callTool(config.state,tool,args,config.repository)
@@ -275,7 +280,8 @@ export function tick(config, execute=execFileSync) {
   const run={revision,failures,stage:mission.stage,approvedPlan:mission.plans.at(-1)?.approved ?? null}
   save(path,run)
   try {
-    execute(process.execPath,[builder,'run',config.repository,String(mission.number)],{
+    if (direct(config)) runPlanningFixture(config,store,mission,revision)
+    else execute(process.execPath,[builder,'run',config.repository,String(mission.number)],{
       encoding:'utf8',maxBuffer:8*1024*1024,stdio:['ignore','ignore','pipe'],env:builderEnvironment(config),
     })
     const latest = current(config)

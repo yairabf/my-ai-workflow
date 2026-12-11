@@ -542,3 +542,7 @@ thread, including already resolved comments, and routes it to independent review
 Only a passing review corroborating every finding in the unchanged current
 observation clears the journal. A changed head or missing thread requires
 explicit reconciliation rather than another mutation.
+
+### Direct Docker planning fixture
+
+Run `node --test engineering-workflows/mission/direct-docker-planning.test.mjs` for the offline identity check. For integration, set `EW_DIRECT_DOCKER_TEST=1`, `DOCKER_HOST` to the local Docker endpoint, and `EW_FIXTURE_IMAGE` to the verified local sha256 image ID of a Linux Node bookworm image. The test uses a temporary HOME and isolated Git project. It records the disconnected submission, Docker role identities, and completed supervision ticks at the pending plan. Repeat on the Windows builder with disposable registration and Linux-compatible test environment before claiming Windows acceptance.

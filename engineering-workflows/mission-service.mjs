@@ -1,5 +1,6 @@
 import {execFileSync} from 'node:child_process'
 import {setTimeout} from 'node:timers/promises'
+import {mkdirSync,rmdirSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {configuration,tick} from './mission/service.mjs'
@@ -13,7 +14,13 @@ else if(mode==='serve'){
   const script=fileURLToPath(import.meta.url)
   while(true){
     try{
-      execFileSync('docker',['exec','-d',config.runner,'flock','-n',join(config.state,'service.lock'),
+      if(config.adapter === 'direct-docker-planning-fixture'){
+        const lock=join(config.state,'fixture-tick.lock')
+        mkdirSync(config.state,{recursive:true})
+        mkdirSync(lock)
+        try { execFileSync(process.execPath,[script,'tick',resolve(file)],{stdio:'inherit'}) }
+        finally { rmdirSync(lock) }
+      } else execFileSync('docker',['exec','-d',config.runner,'flock','-n',join(config.state,'service.lock'),
         process.execPath,script,'tick',resolve(file)],{stdio:'inherit'})
     }catch(error){console.error('Cannot contact the registered runner:',error.message)}
     await setTimeout(5000)

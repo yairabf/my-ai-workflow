@@ -14,6 +14,8 @@ export function registeredGh(config, ...args) {
     if (args[0] !== 'api' || args[1] !== 'repos/' + config.repository) throw new Error('Unsupported fixture lookup.')
     return JSON.stringify({id:0,full_name:config.repository})
   }
+  if (config.adapter === 'direct-docker-pi-planning')
+    return execFileSync('gh',args,{encoding:'utf8',stdio:['ignore','pipe','pipe']})
   return execFileSync('docker', ['exec', config.writer, 'gh', ...args], {
     encoding:'utf8', stdio:['ignore','pipe','pipe'], maxBuffer:32*1024*1024,
   })

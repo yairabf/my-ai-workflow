@@ -1,3 +1,4 @@
+import {providerOptions} from './pi-runtime.mjs'
 import {execFileSync, spawnSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {lstatSync, readFileSync, realpathSync} from 'node:fs'
@@ -5,6 +6,7 @@ import {join, sep} from 'node:path'
 import {bundledPaths, rolePaths, sourceRoot, stampPath} from '../install.mjs'
 import {confirmedConnection, deliveryEligibility, readDeliverySettings} from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import {readRecipe} from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
+import {candidatesFor} from '../.agents/skills/workflow-initiate/scripts/model-preferences.mjs'
 import {discoverModels, readChoices} from '../.agents/skills/workflow-initiate/scripts/model-settings.mjs'
 import {checkSkill, prerequisites} from '../prerequisites.mjs'
 import {registeredCheckout, validateRegisteredCheckout} from './project-registration.mjs'
@@ -64,8 +66,15 @@ export function inspectProject(config) {
   const execution = dimension(record => {
     try { installation(checkout, config, record) }
     catch { record(false, 'workflow source revision', 'Make the selected source revision and Git available to the service.') }
+    const execute = (binary, args, options) => {
+      if (binary === 'pi' && config.adapter === 'direct-docker-pi-planning') {
+        return spawnSync('docker', ['run','--rm','--network=none',...providerOptions(config),
+          '--entrypoint','/opt/ew-runtime/node_modules/.bin/pi',config.piImage,...args],options)
+      }
+      return spawnSync(binary,args,options)
+    }
     for (const binary of ['pi','python3','graphify']) {
-      const result = spawnSync(binary, ['--version'], {cwd:sourceRoot, timeout:5000, stdio:'ignore'})
+      const result = execute(binary, ['--version'], {cwd:sourceRoot, timeout:5000, stdio:'ignore'})
       record(result.status === 0, binary, 'Make ' + binary + ' available in the project service runtime.')
     }
     for (const skill of prerequisites) {
@@ -83,9 +92,12 @@ export function inspectProject(config) {
       record(choices, 'role model preferences', 'Confirm the role models during Initiate.')
       const providers = new Map()
       for (const [role, choice] of Object.entries(choices ?? {})) {
-        if (!providers.has(choice.provider)) providers.set(choice.provider, discoverModels('pi', choice.provider, sourceRoot))
+        if (!providers.has(choice.provider)) providers.set(choice.provider, discoverModels('pi', choice.provider, sourceRoot, execute))
         const result = providers.get(choice.provider)
-        record(result.available?.includes(choice.model), role + ' model ' + choice.provider + '/' + choice.model,
+        const eligible = config.adapter === 'direct-docker-pi-planning'
+          ? candidatesFor(role,choice,result.available ?? [])
+          : [choice.model].filter(model => result.available?.includes(model))
+        record(eligible.length > 0, role + ' model ' + choice.provider + '/' + (eligible[0] ?? choice.model),
           'Restore the selected provider/model in Pi or update the approved preferences.', result.status)
       }
     } catch { record(false, 'model discovery', 'Check Pi availability and the approved role model settings.') }

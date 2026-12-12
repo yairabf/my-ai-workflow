@@ -173,3 +173,15 @@ test('post-fetch leftover requires checkout completion before automatic publicat
   execFileSync('git', ['-C',checkout,'restore','--source=HEAD','--staged','--worktree','.'])
   assert.equal(call('register_project').checkout,checkout)
 })
+
+test('direct Pi readiness accepts the approved fallback and reports an empty eligible catalog', t => {
+  const {config,bin,call} = fixture(t)
+  const {checkout} = call('register_project')
+  config.adapter = 'direct-docker-pi-planning'
+  saveChoices(checkout,proposedChoices('openai-codex',['gpt-6.2-sol','gpt-6.1-terra','gpt-6-luna']))
+  const docker = join(bin,'docker')
+  writeFileSync(docker,'#!/bin/sh\necho "openai-codex gpt-6.1-terra"\n',{mode:0o755})
+  assert.ok(call('inspect_project').execution.evidence.includes('plan model openai-codex/gpt-6.1-terra'))
+  writeFileSync(docker,'#!/bin/sh\necho "openai-codex unknown-model"\n')
+  assert.ok(call('inspect_project').execution.missing.some(gap => gap.input === 'plan model openai-codex/gpt-6.2-sol'))
+})

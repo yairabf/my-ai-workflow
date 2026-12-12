@@ -1,3 +1,4 @@
+import {planStage,planningRegistration} from './pi-planning.mjs'
 import {registerProject} from './project-registration.mjs'
 import {inspectProject} from './project-inspection.mjs'
 import {runPlanningFixture} from './fixtures/direct-docker-planning.mjs'
@@ -23,6 +24,7 @@ const automatic = new Set(['preparation','investigation','planning','implementat
 const invalid = message => new InputError(message, 'invalid_input')
 const sha = /^[0-9a-f]{40}$/
 
+const livePlanning = config => config.adapter === 'direct-docker-pi-planning'
 const direct = config => config.adapter === 'direct-docker-planning-fixture'
 
 export function configuration(path) {
@@ -31,8 +33,8 @@ export function configuration(path) {
   if (!Number.isSafeInteger(config.projectId) || config.projectId < 1 ||
       typeof config.state !== 'string' || resolve(config.state) !== config.state ||
       basename(config.state) !== 'mission-state' || !/^ew-[a-z0-9-]+$/.test(basename(dirname(config.state))) ||
-      (config.adapter !== undefined && !direct(config)) ||
-      (direct(config) ? typeof config.image !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(config.image) : ![config.runner, config.writer, config.reader].every(name => typeof name === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name))) ||
+      (config.adapter !== undefined && !direct(config) && !livePlanning(config)) ||
+      (livePlanning(config) ? !planningRegistration(config) : direct(config) ? typeof config.image !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(config.image) : ![config.runner, config.writer, config.reader].every(name => typeof name === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name))) ||
       typeof config.packRevision !== 'string' || !sha.test(config.packRevision)) throw invalid('Invalid server project registration.')
   return config
 }
@@ -178,6 +180,8 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
       throw invalid(error.message)
     }
   }
+  if (livePlanning(config) && !(tool.name === 'mission_status' || tool.name === 'retry_mission' ||
+      tool.name === 'submit_mission' && args.issue !== undefined)) throw invalid('Planning supports existing issues, status and retry only.')
   if (direct(config) && !(tool.name === 'mission_status' || tool.name === 'submit_mission' && args.issue !== undefined)) throw invalid('Fixture supports existing issues and status only.')
   const {store,mission} = current(config)
   if (tool.name === 'mission_status') {
@@ -232,7 +236,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
         : field(readFileSync(store.artifact(review.file), 'utf8'), 'Verdict')
     }
     const job = checkpoint(config,found.mission).data
-    const paused = !status.completion && job.revision === found.revision && job.failures >= 3
+    const paused = !status.completion && job.revision === found.revision && (job.roleBlocked || job.failures >= 3)
     const operationalBlocker = prerequisite || resolutionBlocker || plan?.operational || advisory ||
       (status.stage === 'review-blocked' && !needsReviewEvidence(found.mission)) ||
       (status.stage === 'repair-paused' && !needsRepairDiagnosis(found.mission)) ||
@@ -274,7 +278,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
   if (tool.name === 'retry_mission') {
     if (!mission || key.number !== mission.number || store.revisions()[0] !== previous) throw invalid('Refresh the active mission revision.')
     const {path,data} = checkpoint(config,mission)
-    if (data.failureId !== args.failureId || data.revision !== previous || data.failures < 3) throw invalid('Refresh the exhausted failure identifier.')
+    if (data.failureId !== args.failureId || data.revision !== previous || !data.roleBlocked && data.failures < 3) throw invalid('Refresh the exhausted failure identifier.')
     // The worker consumes each grant once. A replay cannot reset a subsequent failure.
     try { writeFileSync(path + '.retry-' + data.failureId, '', {flag:'wx', mode:0o600}) }
     catch (error) { if (error.code !== 'EEXIST') throw error }
@@ -290,27 +294,42 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
 // The controller can restart independently while an active invocation keeps the lock.
 export function tick(config, execute=execFileSync) {
   const {store,mission,revision}=current(config)
-  if (!mission) return
+  if (!mission || livePlanning(config) && !['preparation','investigation','planning'].includes(mission.stage)) return
   const decision = mission.stage === 'approval' ? registeredPlanDecision(config,store,mission) : null
   if (!runnable(store,mission,decision)) return
   const {path,data}=checkpoint(config,mission)
   const granted = data.failureId && existsSync(path + '.retry-' + data.failureId)
-  if (data.revision === revision && !granted && (data.nextAttempt > Date.now() || data.failures >= 3)) return
+  if (data.revision === revision && !granted && (data.nextAttempt > Date.now() || data.roleBlocked || data.failures >= 3)) return
   const failures=data.revision===revision && !granted ? data.failures ?? 0 : 0
   const run={revision,failures,stage:mission.stage,approvedPlan:mission.plans.at(-1)?.approved ?? null}
   save(path,run)
+  function advanced() {
+    const latest = current(config)
+    save(path,{revision:latest.revision,stage:latest.mission.stage,failures:0,
+      approvedPlan:latest.mission.plans.at(-1)?.approved ?? null,nextAttempt:Date.now()+10000})
+  }
+  function failed(error) {
+    const latest=current(config)
+    const failure=join(config.state,'failure-'+latest.revision+'.md')
+    const failureRecord = {revision:latest.revision,stage:latest.mission.stage,failures:(latest.revision===revision?failures:0)+1,
+      failureId:randomUUID(),error:existsSync(failure)?readFileSync(failure,'utf8'):String(error.stderr || error.message).trim().slice(-2500),nextAttempt:Date.now()+10000}
+    if (livePlanning(config)) {
+      if (error.roleBlocked) failureRecord.roleBlocked = true
+      failureRecord.receipt = store.saveArtifact('failure-receipt',JSON.stringify({jobId:jobId(mission),...failureRecord}))
+    }
+    save(path,failureRecord)
+  }
+  if (livePlanning(config)) {
+    return planStage(config,mission,store).then(payload => {
+      changeMission(store,'record',payload,revision,true,(...args) => registeredGh(config,...args))
+      advanced()
+    }).catch(failed)
+  }
   try {
     if (direct(config)) runPlanningFixture(config,store,mission,revision)
     else execute(process.execPath,[builder,'run',config.repository,String(mission.number)],{
       encoding:'utf8',maxBuffer:8*1024*1024,stdio:['ignore','ignore','pipe'],env:builderEnvironment(config),
     })
-    const latest = current(config)
-    save(path,{revision:latest.revision,stage:latest.mission.stage,failures:0,
-      approvedPlan:latest.mission.plans.at(-1)?.approved ?? null,nextAttempt:Date.now()+10000})
-  } catch(error) {
-    const latest=current(config)
-    const failure=join(config.state,'failure-'+latest.revision+'.md')
-    save(path,{revision:latest.revision,stage:latest.mission.stage,failures:(latest.revision===revision?failures:0)+1,
-      failureId:randomUUID(),error:existsSync(failure)?readFileSync(failure,'utf8'):String(error.stderr || error.message).trim().slice(-2500),nextAttempt:Date.now()+10000})
-  }
+    advanced()
+  } catch (error) { failed(error) }
 }

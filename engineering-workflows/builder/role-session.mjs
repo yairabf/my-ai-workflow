@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline'
 // Outputs belong outside the source checkout, including ignored build products.
 export const sourceIdentityCommand = 'git rev-parse HEAD && git status --porcelain --untracked-files=all --ignored=matching'
 
-export async function roleSession(reader, staging, prompt, container, sessionId, role, requested, observe) {
+export async function roleSession(reader, staging, prompt, container, sessionId, role, requested, observe, observations) {
   const args = ['exec', '-i', reader]
   const path = staging + '/role-prompt-' + sessionId + '.md'
   const save = spawnSync('docker', [...args, 'sh', '-c', 'umask 077; cat > "$1"', 'sh', path], { input: prompt })
@@ -43,7 +43,8 @@ export async function roleSession(reader, staging, prompt, container, sessionId,
       if (observe) observe({sessionId, command: message.command, exit: status, output: tail,
         sourceHead: before?.status === 0 ? before.stdout.trim() : null,
         finalHead: after?.status === 0 ? after.stdout.trim() : null})
-      child.stdin.write(JSON.stringify({ output }) + '\n')
+      if (observations) observations.push({exit:status,output:tail})
+      child.stdin.write(JSON.stringify({ output: observations ? 'Observation '+observations.length+'\n'+output : output }) + '\n')
     }
     if ((await ended) !== 0 || !result) throw new Error('Role session ended without a handoff.')
     return result

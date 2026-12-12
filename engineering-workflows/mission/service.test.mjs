@@ -24,7 +24,7 @@ test('server submissions replay once and bounded failures remain visible after r
   assert.equal(called,1)
   assert.equal(observed.jobId,first.jobId)
   assert.equal(observed.worker.failures,1)
-  assert.match(observed.worker.error,/environment unavailable/)
+  assert.match(observed.worker.error,/stored diagnostics/)
   const path = join(config.state,'job-'+first.jobId+'.json')
   for (let i=0;i<2;i++) {
     const worker = JSON.parse(readFileSync(path,'utf8'))
@@ -35,8 +35,8 @@ test('server submissions replay once and bounded failures remain visible after r
   assert.equal(worker.failures,3)
   const paused = serviceCall(config,status,{})
   assert.equal(paused.activeRole,null)
-  assert.equal(paused.blocker,worker.error)
-  assert.equal(paused.pendingNotification,worker.error)
+  assert.equal(paused.blocker,paused.worker.error)
+  assert.equal(paused.pendingNotification,paused.worker.error)
   tick(config,()=>assert.fail('exhausted job ran'))
   const retry = serviceTools.find(tool=>tool.name==='retry_mission')
   const grant = {repository:config.repository,issue:7,expectedRevision:1,failureId:worker.failureId}
@@ -736,7 +736,7 @@ test('registered writer connection failure exhausts retries and recovers on the 
     tick(config,()=>run(true,guidance))
     const observed=serviceCall(config,status,{})
     assert.equal(observed.worker.failures,i+1)
-    assert.match(observed.worker.error,/trusted writer connection.*Initiate/)
+    assert.match(JSON.parse(readFileSync(path,'utf8')).error,/trusted writer connection.*Initiate/)
     assert.doesNotMatch(observed.worker.error,/Destination:/)
     writeFileSync(path,JSON.stringify({...observed.worker,nextAttempt:0}))
   }
@@ -770,4 +770,119 @@ esac
   assert.equal(recovered.worker.failures,0)
   assert.equal(recovered.blocker,null)
   assert.equal(store.read(2).mission.candidates.at(-1).sha,head)
+})
+
+test('builder reconciles an acknowledged request after losing its creation receipt', async t=>{
+  const {clientCall}=await import('./client-access.mjs')
+  const dir=mkdtempSync(join(tmpdir(),'ew-intake-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const request={repository:config.repository,requestId:'reconcile',markdown:'Check installation.'}
+  const submit=clientCall(config,false,'submit_mission',request)
+  const selector={missionId:submit.missionId}
+  const status=()=>clientCall(config,false,'mission_status',selector)
+  let creates=0, posted
+  const tracker={create(title,body){creates++;posted=body;throw Error('response lost')},
+    find(marker){assert.ok(posted.includes(marker));return [47]}}
+  assert.equal(status().stage,'admitted')
+  tick(config,undefined,tracker)
+  assert.equal(status().stage,'blocked')
+  tick(config,undefined,tracker)
+  assert.equal(status().issue,47)
+  assert.equal(status().jobId,'101-47-1')
+  assert.equal(creates,1)
+  assert.equal(clientCall(config,false,'submit_mission',request).missionId,submit.missionId)
+  const artifact=status().artifacts[0]
+  assert.equal(clientCall(config,false,'get_mission_artifact',{...selector,artifactId:artifact}).digest,artifact.slice(-67,-3))
+  for (const artifactId of ['../registration.json','plan-'+'c'.repeat(64)+'.md'])
+    assert.throws(()=>clientCall(config,false,'get_mission_artifact',{...selector,artifactId}))
+  for (const name of ['mission_status','list_missions','get_mission_artifact','approve_plan','retry_mission','resolve_advisory','approve_merge','continue_repair'])
+    assert.throws(()=>clientCall({...config,clientPermissions:['submit']},false,name,selector),{code:'denied'})
+})
+
+test('existing-issue intake verifies the registered issue before running the builder', async t=>{
+  const {clientCall}=await import('./client-access.mjs')
+  const dir=mkdtempSync(join(tmpdir(),'ew-existing-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const request={repository:config.repository,issue:12,requestId:'existing',markdown:'Check the documented command.'}
+  const accepted=clientCall(config,false,'submit_mission',request)
+  let runs=0
+  tick(config,()=>runs++,{verifyIssue(issue){assert.equal(issue,12);throw Error('Wrong project')}})
+  const status=clientCall(config,false,'mission_status',{missionId:accepted.missionId})
+  assert.equal(runs,0)
+  assert.equal(accepted.jobId,null)
+  assert.equal(status.jobId,null)
+  assert.equal(status.stage,'blocked')
+  assert.equal(status.revision,0)
+  tick(config,()=>runs++,{verifyIssue(issue){assert.equal(issue,12)}})
+  assert.equal(runs,0)
+  const recovered=clientCall(config,false,'submit_mission',request)
+  assert.equal(recovered.jobId,'101-12-1')
+  assert.equal(recovered.missionId,accepted.missionId)
+})
+
+test('artifact reads bind to a mission and revision and verify the returned bytes',async t=>{
+  const {clientCall}=await import('./client-access.mjs')
+  const {digest,openStore}=await import('./store.mjs')
+  const dir=mkdtempSync(join(tmpdir(),'ew-evidence-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const submit=clientCall(config,false,'submit_mission',{repository:config.repository,issue:7,requestId:'artifact',markdown:'Document the steps.'})
+  const store=openStore(config.state,process.cwd(),false)
+  tick(config,undefined,{verifyIssue(issue){assert.equal(issue,7)}})
+  const legacy=store.read(1).mission
+  const other=store.saveArtifact('mission','Separate historical mission')
+  store.save(2,digest('historical copy'),{...legacy,startedRevision:2,file:other})
+  const tool=(name,args)=>clientCall(config,false,name,args)
+  const {missions}=tool('list_missions',{})
+  assert.equal(missions.length,2)
+  assert.throws(()=>tool('mission_status',{}),{code:'ambiguous_mission'})
+  const current=tool('mission_status',{repository:config.repository,issue:7})
+  assert.notEqual(current.missionId,submit.missionId)
+  const read=args=>tool('get_mission_artifact',{missionId:submit.missionId,...args})
+  assert.equal(read({artifactId:legacy.file}).revision,1)
+  assert.throws(()=>read({artifactId:other}),{code:'missing_mission'})
+  assert.throws(()=>read({artifactId:other,revision:2}),{code:'missing_mission'})
+  assert.throws(()=>clientCall({...config,projectId:102},false,'get_mission_artifact',
+    {missionId:submit.missionId,artifactId:legacy.file}),{code:'missing_mission'})
+  writeFileSync(join(config.state,legacy.file),'corrupt')
+  assert.throws(()=>read({artifactId:legacy.file}),/was changed/)
+  assert.equal(tool('get_mission_artifact',{missionId:current.missionId,artifactId:other}).markdown,'Separate historical mission')
+})
+
+test('one polling snapshot serves every subscribed selector',async t=>{
+  const {pollStatuses,clientCall}=await import('./client-access.mjs')
+  const fs=(await import('node:fs')).default
+  const {syncBuiltinESMExports}=await import('node:module')
+  const dir=mkdtempSync(join(tmpdir(),'ew-poll-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const accepted=clientCall(config,false,'submit_mission',{repository:config.repository,issue:7,requestId:'poll',markdown:'Check the guide.'})
+  const read=fs.readFileSync
+  let admissionsRead=0, startsRead=0
+  const spy=t.mock.method(fs,'readFileSync',function(path,...args){
+    if (String(path).endsWith('/admission-0.json')) admissionsRead++
+    if (String(path).endsWith('/mission-1.json')) startsRead++
+    return read.call(this,path,...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    const status=pollStatuses(config,false)
+    assert.equal(status({}).missionId,accepted.missionId)
+    assert.equal(status({missionId:accepted.missionId}).stage,'admitted')
+    assert.equal(admissionsRead,1)
+    tick(config,undefined,{verifyIssue(){}})
+    const {openStore,digest}=await import('./store.mjs')
+    const store=openStore(config.state,process.cwd(),false)
+    store.save(2,digest('later revision'),store.read(1).mission)
+    startsRead=0
+    const {missions}=clientCall(config,false,'list_missions',{})
+    assert.equal(startsRead,1)
+    assert.deepEqual(missions.map(m=>[m.missionId,m.requestId,m.revision]),[[accepted.missionId,'poll',2]])
+    assert.throws(()=>pollStatuses({...config,clientPermissions:[]},false),{code:'denied'})
+  } finally {
+    spy.mock.restore()
+    syncBuiltinESMExports()
+  }
 })

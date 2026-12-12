@@ -29,25 +29,50 @@ export function registeredTracker(config) {
   const endpoint = repository+'/issues'
   const verify = () => {
     const project = api(repository,'--hostname','github.com')
+    if (!Number.isSafeInteger(project?.id) || typeof project.full_name!=='string')
+      throw new Error('Tracker repository lookup was incomplete.')
     if (project.id !== config.projectId || project.full_name?.toLowerCase() !== config.repository)
-      throw invalid('Registered GitHub repository identity changed.')
+      throw new InputError('Registered GitHub repository identity changed.','repository_changed')
+  }
+  function postIssue(title,body) {
+    try {
+      return JSON.parse(execFileSync('docker', ['exec','-i',config.writer,'gh','api',endpoint,
+        '--hostname','github.com','--method','POST','--input','-'], {
+        input:JSON.stringify({title,body}), encoding:'utf8', stdio:['pipe','pipe','pipe'], maxBuffer:32*1024*1024,
+      })).number
+    } catch (error) {
+      if (error.pid === 0 && error.status === null && error.signal === null &&
+          ['E2BIG','ENOENT','EACCES','ENOEXEC','ENOTDIR','ENOMEM','EAGAIN','EMFILE','ENFILE'].includes(error.code))
+        throw new IssueCreationRejected('Tracker process could not start.')
+      if (/^gh: .*\(HTTP (400|401|403|404|410|422)\)\s*$/m.test(String(error.stderr)))
+        throw new IssueCreationRejected('Tracker rejected issue creation.')
+      throw error
+    }
   }
   return {
-    create(title, body) {
-      try { verify() } catch { throw new IssueCreationRejected('Repository identity changed or verification failed before issue creation.') }
-      try {
-        return JSON.parse(execFileSync('docker', ['exec','-i',config.writer,'gh','api',endpoint,
-          '--hostname','github.com','--method','POST','--input','-'], {
-          input:JSON.stringify({title,body}), encoding:'utf8', stdio:['pipe','pipe','pipe'], maxBuffer:32*1024*1024,
-        })).number
-      } catch (error) {
-        if (error.pid === 0 && error.status === null && error.signal === null &&
-            ['E2BIG','ENOENT','EACCES','ENOEXEC','ENOTDIR','ENOMEM','EAGAIN','EMFILE','ENFILE'].includes(error.code))
-          throw new IssueCreationRejected('Tracker process could not start.')
-        if (/^gh: .*\(HTTP (400|401|403|404|410|422)\)\s*$/m.test(String(error.stderr)))
-          throw new IssueCreationRejected('Tracker rejected issue creation.')
+    verifyIssue(number) {
+      if (config.adapter==='direct-docker-planning-fixture') {
+        if (config.repository==='example/demo' && number===7) return
+        throw new InputError('Unknown fixture issue.','issue_rejected')
+      }
+      verify()
+      let issue
+      try { issue=api(endpoint+'/'+number,'--hostname','github.com') }
+      catch (error) {
+        if (/\(HTTP (404|410)\)/.test(String(error.stderr))) throw new InputError('Issue unavailable in the registered repository.','issue_rejected')
         throw error
       }
+      if (issue.pull_request || issue.number!==number ||
+          issue.html_url?.toLowerCase()!=='https://github.com/'+config.repository+'/issues/'+number)
+        throw new InputError('The registered tracker could not verify this issue.','issue_rejected')
+    },
+    prepareCreate() {
+      verify()
+      return postIssue
+    },
+    create(title,body) {
+      verify()
+      return postIssue(title,body)
     },
     find(marker) {
       verify()
@@ -60,7 +85,17 @@ export function registeredTracker(config) {
 function createTaskIssue(store, args, previous, tracker, id, text) {
   const name = 'create-'+id+'.json', path = join(store.root,name)
   const fingerprint = digest(JSON.stringify([text,args.conversationId ?? null]))
-  const first = publish(store.root,name,JSON.stringify({fingerprint,previous}))
+  if (existsSync(join(store.root,name+'.rejected'))) throw rejected()
+  let create
+  if (!existsSync(path)) {
+    try { create=tracker.prepareCreate ? tracker.prepareCreate() : tracker.create.bind(tracker) }
+    catch (error) {
+      if (error.code!=='repository_changed') throw error
+      publish(store.root,name+'.rejected',JSON.stringify({reason:error.message}))
+      throw rejected()
+    }
+  }
+  const first = create && publish(store.root,name,JSON.stringify({fingerprint,previous}))
   const saved = JSON.parse(readFileSync(path,'utf8'))
   if (saved.fingerprint !== fingerprint) throw invalid('Conflicting reuse of start request identifier.')
   if (existsSync(join(store.root,name+'.rejected'))) throw rejected()
@@ -69,7 +104,7 @@ function createTaskIssue(store, args, previous, tracker, id, text) {
   const marker = '<!-- ew-start:'+id+' -->'
   let issue
   try {
-    if (first) issue = tracker.create(Array.from(text.trim().split('\n')[0]).slice(0,120).join(''),text+'\n\n'+marker)
+    if (first) issue = create(Array.from(text.trim().split('\n')[0]).slice(0,120).join(''),text+'\n\n'+marker)
     else {
       const matches = tracker.find(marker)
       if (matches.length === 1) issue = matches[0]
@@ -119,9 +154,9 @@ function replayRequest(store,id,args,text) {
   }
 }
 
-function admit(store,id,previous,plain) {
+function admit(store,id,previous,plain,request) {
   const latest = store.revisions()[0] ?? 0
-  const failed = request => existsSync(join(store.root,'create-'+request+'.json.rejected'))
+  const failed = request => existsSync(join(store.root,'create-'+request+'.json.rejected')) || existsSync(join(store.root,'intake-'+request+'.rejected'))
   if (failed(id)) throw rejected()
   let slot = 0, name, path
   while (true) {
@@ -129,23 +164,26 @@ function admit(store,id,previous,plain) {
     path = join(store.root,name)
     if (!existsSync(path)) break
     const saved = JSON.parse(readFileSync(path,'utf8'))
-    if (saved.id === id) return latest
-    if (!failed(saved.id)) break
+    if (saved.id === id) return request ? true : latest
+    if (!failed(saved.id)) {
+      if (request) throw new InputError('Another start owns project admission. Resume the original request.', 'active_mission')
+      break
+    }
     slot++
   }
-  if (previous !== latest) throw new InputError('State advanced. Run status before trying again.', 'stale_revision')
   if (latest && !completion(store,store.read(latest).mission))
     throw new InputError(plain ? 'Refresh the mission revision and finish the active mission before creating an issue.' :
       'A mission is already active. Run status to resume it.', 'active_mission')
+  if (previous !== latest) throw new InputError('State advanced. Run status before trying again.', 'stale_revision')
   // Older controllers may have left an issue intent without an admission record.
   const intents = readdirSync(store.root).filter(name => /^create-[0-9a-f]{64}\.json$/.test(name))
     .filter(name => !existsSync(join(store.root,name+'.rejected')) && JSON.parse(readFileSync(join(store.root,name),'utf8')).previous === latest)
   if (intents.some(name => name !== 'create-'+id+'.json'))
-    throw new InputError('Another start owns project admission. Resume the original request.', 'admission_pending')
-  publish(store.root,name,JSON.stringify({id,previous:latest}))
+    throw new InputError('Another start owns project admission. Resume the original request.', request ? 'active_mission' : 'admission_pending')
+  const first = publish(store.root,name,JSON.stringify({id,previous:latest,...(request && {request})}))
   const saved = JSON.parse(readFileSync(path,'utf8'))
-  if (saved.id !== id) throw new InputError('Another start owns project admission. Resume the original request.', 'admission_pending')
-  return saved.previous
+  if (saved.id !== id) throw new InputError('Another start owns project admission. Resume the original request.', request ? 'active_mission' : 'admission_pending')
+  return request ? !first : saved.previous
 }
 
 function submitRequest(store, key, args, previous, id, text) {
@@ -164,7 +202,7 @@ function submitRequest(store, key, args, previous, id, text) {
   return changeMission(store,'submit',[key,text],previous,true)
 }
 
-export function startMission(config, store, args, previous, tracker) {
+function prepare(config, store, args, previous) {
   if (!Number.isSafeInteger(previous) || previous < 0 || previous >= Number.MAX_SAFE_INTEGER)
     throw invalid('Invalid expected revision.')
   const text = normalizeMarkdown(args.markdown)
@@ -177,8 +215,54 @@ export function startMission(config, store, args, previous, tracker) {
   const id = digest(JSON.stringify([config.projectId,args.requestId]))
   reserveRequest(store,args,id,text)
   const replay = replayRequest(store,id,args,text)
+  return {id,text,replay}
+}
+
+export function admissions(store, config) {
+  return readdirSync(store.root).filter(name=>/^admission-\d+(?:-\d+)?\.json$/.test(name))
+    .map(name=>JSON.parse(readFileSync(join(store.root,name),'utf8')))
+    .map(record=>{
+      if (record.request) return record
+      const path=join(store.root,'admitted-request-'+record.id+'.json')
+      return existsSync(path) ? {...record,request:JSON.parse(readFileSync(path,'utf8'))} : record
+    })
+    .filter(record=>record.request?.projectId === config.projectId && record.request.repository === config.repository)
+}
+
+export function reserveMission(config,store,args,previous) {
+  const {id,text,replay} = prepare(config,store,args,previous)
   if (replay) return replay
-  const admitted = admit(store,id,previous,args.issue === undefined)
+  const existing=admissions(store,config).find(entry=>entry.id===id)
+  if (existing) return {record:existing,replay:true}
+  const request = {projectId:config.projectId,repository:config.repository,missionId:'m-'+id,requestId:args.requestId,
+    markdown:text,issue:args.issue,conversationId:args.conversationId,acceptedAt:new Date().toISOString()}
+  let wasReserved
+  try {
+    wasReserved = admit(store,id,previous,args.issue === undefined,request)
+  } catch (error) {
+    const committed=replayRequest(store,id,args,text)
+    if (committed) return committed
+    throw error
+  }
+  // Upgrade an interrupted legacy reservation without replacing its immutable slot.
+  let record = admissions(store,config).find(entry=>entry.id===id)
+  if (!record) {
+    publish(store.root,'admitted-request-'+id+'.json',JSON.stringify(request))
+    record = admissions(store,config).find(entry=>entry.id===id)
+  }
+  return {record,replay:wasReserved}
+}
+
+export function startMission(config, store, args, previous, tracker) {
+  const {id,text,replay} = prepare(config,store,args,previous)
+  if (replay) return replay
+  let admitted
+  try { admitted=admit(store,id,previous,args.issue===undefined) }
+  catch (error) {
+    const committed=replayRequest(store,id,args,text)
+    if (committed) return committed
+    throw error
+  }
   const created = args.issue === undefined ? createTaskIssue(store,args,admitted,tracker,id,text) : null
   if (created && created.previous !== admitted) throw blocked()
   const key = identity(config.repository, created?.issue ?? args.issue, config.projectId)

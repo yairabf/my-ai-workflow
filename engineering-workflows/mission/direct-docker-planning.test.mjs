@@ -101,8 +101,10 @@ for(const failPlan of [false,true]) test(failPlan?'failed Plan records a worker 
     while(Date.now()<until){
       await delay(500)
       assert.ok(worker.exitCode===null && worker.signalCode===null)
-      const latest=store.read(store.revisions()[0]).mission
-      const checkpoint=join(state,'job-'+first.jobId+'.json')
+      const revision=store.revisions()[0]
+      if (!revision) continue
+      const latest=store.read(revision).mission
+      const checkpoint=join(state,'job-'+[latest.projectId,latest.number,latest.startedRevision].join('-')+'.json')
       if(!existsSync(checkpoint)) continue
       const job=JSON.parse(readFileSync(checkpoint))
       if(failPlan && job.failures){
@@ -126,12 +128,14 @@ for(const failPlan of [false,true]) test(failPlan?'failed Plan records a worker 
       if(completed.length<2) continue
       status=client('mission_status',ticket)
       const replay=client('submit_mission',request)
-      assert.equal(replay.jobId,first.jobId)
-      assert.equal(replay.revision,first.revision)
+      assert.equal(first.jobId,null)
+      assert.equal(replay.missionId,first.missionId)
+      assert.equal(replay.jobId,status.jobId)
+      assert.equal(replay.revision,latest.startedRevision)
       assert.ok(replay.replay)
       const again=client('mission_status',ticket)
       assert.deepEqual(again.pendingDecision,status.pendingDecision)
-      assert.equal(again.jobId,first.jobId)
+      assert.equal(again.jobId,status.jobId)
       assert.equal(again.activeRole,null)
       assert.equal(again.pendingDecision.kind,'plan')
       assert.ok(again.pendingDecision.revision>first.revision)
@@ -181,7 +185,7 @@ test('missing fixture checkout records worker failure before role dispatch',t=>{
   const status=serviceCall(config,serviceTools[1],ticket)
   assert.equal(status.worker.failures,1)
   assert.ok(status.worker.failureId)
-  assert.match(status.worker.error,/checkout/)
+  assert.match(status.worker.error,/stored diagnostics/)
   assert.equal(status.pendingDecision,null)
 })
 
@@ -211,7 +215,7 @@ test('Pi planning preserves a failed readiness receipt and denies implementation
   const status=serviceCall(planning,serviceTools[1],ticket)
   assert.equal(status.jobId,first.jobId)
   assert.equal(status.stage,'preparation')
-  assert.match(status.worker.error,/register/i)
+  assert.match(status.worker.error,/stored diagnostics/)
   const failure=JSON.parse(readFileSync(store.artifact(status.worker.receipt),'utf8'))
   assert.equal(failure.failureId,status.worker.failureId)
   assert.equal(failure.jobId,first.jobId)

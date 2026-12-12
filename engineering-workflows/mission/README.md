@@ -380,7 +380,7 @@ The SSH identity and trusted project registration establish scope. Submit the
 ticket's repository, issue, stable requestId and Markdown using `submit_mission`. Retrieve the
 exact pending plan with `mission_status`, then send its filename and observed
 revision to `approve_plan`. Reconnecting to the same registration returns the
-same job identifier. Read status for the active stage, stored diagnostics and
+same job identifier. Read status for the active stage, failure revision and identifier, and
 pending decision. Manual merge remains an operator decision for the reviewed PR
 head. Reuse server-owned settings for verification and delivery.
 
@@ -394,7 +394,7 @@ the normal conflict-preserving upgrade before selecting a different pack pin.
 
 Run both trusted service containers as the mission-state owner with access to the Docker socket group. Mount the same state directory and registration in both. Role containers receive neither the registration nor the socket.
 
-After three failures at one revision, inspect the stored diagnostic. Once the cause is addressed, call `retry_mission` with the repository, issue, expected revision and the worker’s failureId. An old grant cannot authorize another retry.
+After three failures at one revision, use the failure ID and revision from status to locate the raw diagnostic in the operator-owned job checkpoint. Once the cause is addressed, call `retry_mission` with the repository, issue, expected revision and the worker’s failureId. An old grant cannot authorize another retry.
 
 All registered submissions require a stable `requestId` and can optionally include
 `conversationId`. Keep the same identifiers, ticket and Markdown when retrying
@@ -479,7 +479,10 @@ For a manual merge, use the `pendingDecision` returned by `mission_status`.
 Call `approve_merge` with the repository, issue, `expectedRevision`, `head`
 and `evidenceId` from that decision. The server preserves the decision across
 reconnects and revalidates the saved evidence and live merge gates before any
-merge request. A new mission revision or changed evidence identity requires a new
+merge request. Before the next supervisor tick, status reports the exact approval
+in `mergeApproval` with its `approvedAt` time and clears `pendingDecision`.
+The approval counts toward `updatedAt` in status and filtered mission lists.
+A new mission revision or changed evidence identity requires a new
 decision, even when the candidate head stays the same. Decisions are immutable
 and stored by evidence identity; older revision-only records authorize only
 matching evidence. Resource updates
@@ -554,3 +557,27 @@ For a dedicated installation, set `projectRoot` in its operator-owned service co
 Start an operator-only stdio endpoint with `node engineering-workflows/mission-mcp.mjs --operator-service CONFIG`. Call `register_project` with an absolute `checkout` path to adopt a Git root. Omit the path to reuse the existing mapping or clone at the numeric ID destination. A competing explicit path requires operator resolution. After an interrupted clone, inspect the destination and any reported lock before retrying. Keep operator launch access restricted to the trusted builder operator.
 
 The ordinary `--service CONFIG` endpoint exposes `inspect_project` with empty arguments when a project root is configured. Check the independent knowledge, execution and delivery results for missing inputs and recovery actions. Model discovery describes the local Pi catalog. An authenticated role smoke test belongs to runtime qualification. Existing service configurations continue to use their existing entry points.
+
+### Reconnecting to a registered mission
+
+Keep the `missionId` and `requestId` returned by `submit_mission`. A response with
+`stage: admitted` and a null job ID confirms the durable project reservation.
+The supervisor verifies an existing issue or reconciles creation of a new issue
+before assigning the job ID. A tracker outage is recoverable on the same mission.
+A rejected issue remains visible and releases admission for a corrected request.
+Disconnecting the client does not cancel intake. Replay the same request ID
+and normalized task to recover its identity after a lost acknowledgement.
+A different task needs its own request ID.
+
+Call `list_missions` with optional `stage` and `updatedSince` filters.
+Pass a returned mission ID to `mission_status`, or read
+`ew://mission/<missionId>/status`. Poll after reconnecting to a subscription.
+Status lists artifact IDs. Pass the mission ID, artifact ID and optional
+revision to `get_mission_artifact` to retrieve verified Markdown and SHA-256.
+Decision tools accept a mission ID or repository and issue together with
+the revision and evidence required by the decision.
+
+A trusted registration can restrict its connection with `clientPermissions`
+containing any subset of `read`, `submit` and `decide`. Existing registrations
+default to all three. The server reloads the registration on each operation.
+Operator registration and adapter-specific decisions retain their own gates.

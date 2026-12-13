@@ -1,3 +1,4 @@
+import { approvalChoices, manualPlanAction, withApprovalLock } from './approval-settings.mjs'
 import { completion } from './lifecycle.mjs'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, existsSync, readdirSync } from 'node:fs'
@@ -234,7 +235,7 @@ export function reserveMission(config,store,args,previous) {
   if (replay) return replay
   const existing=admissions(store,config).find(entry=>entry.id===id)
   if (existing) return {record:existing,replay:true}
-  const request = {projectId:config.projectId,repository:config.repository,missionId:'m-'+id,requestId:args.requestId,
+  const request = {...(config.projectRoot && {requiresPreparation:true}),projectId:config.projectId,repository:config.repository,missionId:'m-'+id,requestId:args.requestId,
     markdown:text,issue:args.issue,conversationId:args.conversationId,acceptedAt:new Date().toISOString()}
   let wasReserved
   try {
@@ -266,5 +267,11 @@ export function startMission(config, store, args, previous, tracker) {
   const created = args.issue === undefined ? createTaskIssue(store,args,admitted,tracker,id,text) : null
   if (created && created.previous !== admitted) throw blocked()
   const key = identity(config.repository, created?.issue ?? args.issue, config.projectId)
-  return submitRequest(store,key,args,admitted,id,text)
+  const submit = () => submitRequest(store,key,args,admitted,id,text)
+  if (config.adapter !== 'direct-docker-pi-planning') return submit()
+  return withApprovalLock(store,config.repository,() => {
+    if (approvalChoices(store,config.repository,config.projectId).plan)
+      throw new InputError(manualPlanAction,'preparation_required')
+    return submit()
+  },config.projectId)
 }

@@ -37,7 +37,8 @@ export function planningHandoff(investigating,base,briefName,document,url) {
 export async function planStage(config, mission, store) {
   if (!['preparation','investigation','planning'].includes(mission.stage)) throw new Error('Planning stops for human approval.')
   if (mission.approvalGrants?.plan || mission.approvalGrants?.problem) throw new Error('Select manual plan approval in the isolated registration.')
-  const inspection = inspectProject(config)
+  const ready = mission.stage === 'preparation' ? null : readFileSync(store.artifact(mission.ready.file),'utf8')
+  const inspection = inspectProject(config,{missionBase:ready === null ? 'upstream' : field(ready,'Starting commit')})
   const gaps = [...inspection.knowledge.missing,...inspection.execution.missing]
   const choices = readChoices(inspection.registration.checkout)
   for (const role of ['investigate','plan']) {
@@ -46,14 +47,11 @@ export async function planStage(config, mission, store) {
   if (gaps.length) throw new Error(gaps.map(gap => [gap.input,gap.action,gap.observed].filter(Boolean).join(' ')).join('\n'))
   const checkout = inspection.registration.checkout
   const url = 'https://github.com/' + mission.repository + '/issues/' + mission.number
-  const git = (...args) => execFileSync('git',['-C',checkout,...args],{encoding:'utf8'}).trim()
+  const base = inspection.baseCommit
   if (mission.stage === 'preparation') {
-    const base = git('rev-parse','--verify','refs/remotes/origin/' + inspection.observedDefaultBranch + '^{commit}')
     const issue = capturePlanningIssue(config,mission,checkout,store)
     return ['ready',url+'\n**Issue snapshot:** '+issue+'\n**Checkout:** '+checkout+'\n**Base branch:** '+inspection.observedDefaultBranch+'\n**Starting commit:** '+base+'\n## Readiness\nVerified registered planning inputs.']
   }
-  const ready = readFileSync(store.artifact(mission.ready.file),'utf8')
-  const base = field(ready,'Starting commit')
   const issueFile = ready.includes('**Issue snapshot:**') ? field(ready,'Issue snapshot') : capturePlanningIssue(config,mission,checkout,store)
   const issue = readFileSync(store.artifact(issueFile),'utf8')
   const investigating = mission.stage === 'investigation'
@@ -65,8 +63,6 @@ export async function planStage(config, mission, store) {
   const pinned = relative => execFileSync('git',['-C',sourceRoot,'show',pin+':'+skill+relative],{encoding:'utf8'})
   const brief = investigating ? '' : readFileSync(store.artifact(mission.brief),'utf8')
   if (!investigating && mission.brief !== 'brief-'+digest(brief)+'.md') throw new Error('Investigation handoff digest differs.')
-  const context = ['AGENTS.md','blueprint/context/project-overview.md','blueprint/build-plan.md']
-    .map(path => path+'\n'+readFileSync(checkout+'/'+path,'utf8')).join('\n\n')
   const rolePath = 'workflow-'+role+'/'
   const guardPath = 'workflow-initiate/references/models.md'
   const guard = pinned(guardPath)
@@ -77,7 +73,7 @@ export async function planStage(config, mission, store) {
     investigating ? 'Under ## Verified findings start each finding with "- **Finding:** " followed by "  - **Evidence:** ". Include the full base SHA in Repository context.'
       : 'Under ## Mission and evidence cite the exact brief filename. In ## Human approval include one line exactly "**Decision:** Pending".',
     'For every verified finding, write exactly one Evidence line. After **Evidence:** use exactly file `path` lines 1-3 (substitute real repository-relative path and lines), or observation N, exit X, output "exact excerpt" using an Observation number returned by your tool. Put all explanation in Finding or Planning impact.',
-    'Verified GitHub issue snapshot (live at preparation):\n'+issue, context,readFileSync(store.artifact(mission.file),'utf8'),mission.brief ?? '',brief].join('\n\n')
+    'Verified GitHub issue snapshot (live at preparation):\n'+issue,readFileSync(store.artifact(mission.file),'utf8'),mission.brief ?? '',brief].join('\n\n')
   const session = randomUUID()
   const prefix = 'ew-pi-'+session
   const reader = prefix+'-provider', workspace = prefix+'-workspace'

@@ -228,9 +228,9 @@ printf '%s\\n' '{"id":101,"full_name":"example/project"}'
   t.after(()=>{process.env.PATH=oldPath})
   const first=serviceCall(config,submit,request)
   const {mission}=store.read(first.revision)
-  const artifact=store.saveArtifact('fixture','Preparation evidence')
-  const plan=store.saveArtifact('plan','# Implementation plan\n\n**Decision:** Pending\n')
   const head='a'.repeat(40)
+  const artifact=store.saveArtifact('fixture','**Starting commit:** '+head)
+  const plan=store.saveArtifact('plan','# Implementation plan\n\n**Decision:** Pending\n')
   Object.assign(mission,{stage:'approval',ready:{file:artifact,base:head,checkout:dir},brief:artifact,plans:[{file:plan}]})
   store.save(2,digest('pending plan fixture'),mission)
   const observed=serviceCall({...config},status,{})
@@ -241,6 +241,22 @@ printf '%s\\n' '{"id":101,"full_name":"example/project"}'
   assert.match(observed.pendingDecision.reason,automatic ? /plan scope/ : /no grant/)
   assert.match(observed.pendingNotification,automatic ? /plan scope/ : /no grant/)
   tick({...config},()=>assert.fail('worker ran before approval'))
+  if (mode === 'manual') {
+    // Exercise a prepared admission whose registered checkout is currently unavailable.
+    const registered = {...config,projectRoot:dir}
+    const admission = join(store.root,'admission-0-99.json')
+    writeFileSync(admission,JSON.stringify({previous:0,request:{...request,projectId:101,requiresPreparation:true}}))
+    const path = join(store.root,'job-'+first.jobId+'.json')
+    const idle = JSON.stringify({revision:2,failures:0})
+    writeFileSync(path,idle)
+    for (let i=0;i<2;i++) tick(registered,()=>assert.fail('idle approval dispatched'))
+    assert.equal(readFileSync(path,'utf8'),idle)
+    writeFileSync(path,JSON.stringify({revision:2,preparationBlocker:'previous diagnostic'}))
+    tick(registered,()=>assert.fail('blocked approval dispatched'))
+    assert.match(JSON.parse(readFileSync(path,'utf8')).preparationBlocker,/Register the verified checkout/)
+    assert.throws(()=>serviceCall(registered,approve,{repository:config.repository,issue:7,plan,expectedRevision:2}),/Register the verified checkout/)
+    rmSync(admission)
+  }
   if (mode === 'writer') {
     const readyPlan=store.saveArtifact('plan','# Implementation plan\n\n**Decision:** Pending\n**Plan readiness:** Scoped and unambiguous\n')
     mission.plans=[{file:readyPlan}]
@@ -283,6 +299,42 @@ printf '%s\\n' '{"id":101,"full_name":"example/project"}'
   tick({...config},()=>{calls++})
   assert.equal(calls,1)
   assert.equal(serviceCall(config,submit,request).jobId,first.jobId)
+})
+
+for (const stage of ['implementation','repair']) test(stage+' checks preparation only when retry is eligible', async t => {
+  const {openStore,digest} = await import('./store.mjs')
+  const dir = mkdtempSync(join(tmpdir(),'ew-retry-'))
+  t.after(() => rmSync(dir,{recursive:true,force:true}))
+  const config = {state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const request = {repository:config.repository,issue:7,markdown:'Document installation.',requestId:'paused'}
+  const first = serviceCall(config,serviceTools[0],request)
+  const store = openStore(config.state,process.cwd(),true)
+  const {mission} = store.read(first.revision)
+  mission.stage = stage
+  const base = 'a'.repeat(40)
+  const file = store.saveArtifact('fixture','**Starting commit:** '+base)
+  mission.ready = {file,base,checkout:dir}
+  mission.brief = file
+  mission.plans = [{file,approved:file}]
+  if (stage === 'repair') mission.candidates = [{file,evidence:file,sha:base,round:0,reviews:[{file}]}]
+  store.save(2,digest('paused '+stage),mission)
+  config.projectRoot = dir
+  writeFileSync(join(store.root,'admission-0-99.json'),JSON.stringify({
+    previous:0,request:{...request,projectId:101,requiresPreparation:true}
+  }))
+  const path = join(store.root,'job-'+first.jobId+'.json')
+  const poll = () => tick(config,()=>assert.fail('dispatched without a registered checkout'))
+  for (const pause of [{nextAttempt:Date.now()+60000},{roleBlocked:true},{failures:3}]) {
+    const checkpoint = JSON.stringify({revision:2,failureId:'paused',...pause})
+    writeFileSync(path,checkpoint)
+    poll()
+    poll()
+    assert.equal(readFileSync(path,'utf8'),checkpoint)
+  }
+  const retry = serviceTools.find(tool => tool.name === 'retry_mission')
+  serviceCall(config,retry,{repository:config.repository,issue:7,expectedRevision:2,failureId:'paused'})
+  poll()
+  assert.match(JSON.parse(readFileSync(path,'utf8')).preparationBlocker,/Register the verified checkout/)
 })
 
 test('a deliberately new start can reuse the same task after confirmed completion', async t => {

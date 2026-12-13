@@ -1,3 +1,5 @@
+import {initializationGaps} from './initialization-runtime.mjs'
+import {initializeProject,initializationTool} from './project-initialization.mjs'
 import {planStage,planningRegistration} from './pi-planning.mjs'
 import {registerProject} from './project-registration.mjs'
 import {inspectProject} from './project-inspection.mjs'
@@ -83,7 +85,7 @@ const registerTool = {name:'register_project', description:'Verify and register 
 
 export function projectServiceTools(config, operator) {
   if (!config.projectRoot) return serviceTools
-  return [...serviceTools, inspectTool, ...(operator ? [registerTool] : [])]
+  return [...serviceTools, inspectTool, ...(operator ? [registerTool, initializationTool] : [])]
 }
 
 function advisoryDecision(mission, revision) {
@@ -172,11 +174,19 @@ function runnable(store, mission, decision) {
   return false
 }
 
+export function checkMissionPreparation(config,missionBase = 'upstream') {
+  const report = inspectProject(config,{confirmation:false,missionBase})
+  if (!report.observedDefaultBranch) throw invalid('Restore the registered checkout identity before preparing a mission.')
+  const gaps = initializationGaps(config,report,livePlanning(config))
+  if (gaps.length) throw new InputError(gaps.map(({input,action}) => input+': '+action).join('\n'),'preparation_required')
+}
+
 export function serviceCall(config, tool, args, tracker = registeredTracker(config), execute = execFileSync, selectedRecord) {
   if (!args || typeof args !== 'object' || Array.isArray(args) ||
       Object.keys(args).some(k=>!Object.hasOwn(tool.inputSchema.properties,k)) ||
       tool.inputSchema.required?.some(k=>!Object.hasOwn(args,k))) throw invalid('Expected the advertised arguments.')
   if (args.repository !== undefined && args.repository !== config.repository) throw invalid('Outside the registered repository.')
+  if (tool === initializationTool) return initializeProject(config,args)
   if (tool === registerTool || tool === inspectTool) {
     try { return tool === registerTool ? registerProject(config, args.checkout) : inspectProject(config) }
     catch (error) {
@@ -255,18 +265,21 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     if (diagnostic.error) job.error=failureMessage
     if (status.lastFailure!==null) status.lastFailure=failureMessage
     const paused = !status.completion && job.revision === found.revision && (job.roleBlocked || job.failures >= 3)
-    const operationalBlocker = prerequisite || resolutionBlocker || plan?.operational || advisory ||
+    const preparationBlocker = diagnostic.revision === found.revision && diagnostic.preparationBlocker
+    if (preparationBlocker) status.nextAction = preparationBlocker
+    const operationalBlocker = preparationBlocker || prerequisite || resolutionBlocker || plan?.operational || advisory ||
       (status.stage === 'review-blocked' && !needsReviewEvidence(found.mission)) ||
       (status.stage === 'repair-paused' && !needsRepairDiagnosis(found.mission)) ||
       ['investigation-waiting','planning-waiting','regression-blocked'].includes(status.stage)
     const blocker = !record.current || status.completion ? null : paused ? job.error : operationalBlocker ? status.nextAction : null
     const pending = !record.current ? null : blocker ??
       ((automatic.has(status.stage) && !advisory || needsReviewEvidence(found.mission) || needsRepairDiagnosis(found.mission) || plan?.allowed || status.mergeApproval) ? null : status.nextAction)
-    return {...status,jobId:jobId(found.mission),activeRole:record.current && runnable(store,found.mission,plan) && !paused ? status.stage : null,
+    return {...status,jobId:jobId(found.mission),activeRole:record.current && runnable(store,found.mission,plan) && !paused && !preparationBlocker ? status.stage : null,
       pendingNotification:pending, blocker, worker:job}
   }
   const previous = args.expectedRevision === undefined ? 0 : args.expectedRevision
   if (tool.name === 'submit_mission') {
+    if (config.projectRoot) checkMissionPreparation(config)
     const result = startMission(config, store, args, previous, tracker)
     return {...result,jobId:jobId(store.read(result.revision).mission)}
   }
@@ -303,6 +316,8 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
   }
   if (!mission || mission.number !== key.number || !/^plan-[0-9a-f]{64}\.md$/.test(args.plan))
     throw invalid('Specify the pending plan for the current ticket.')
+  if (admissions(store,config).some(entry => entry.request.requiresPreparation && entry.previous+1 === mission.startedRevision))
+    checkMissionPreparation(config,field(readFileSync(store.artifact(mission.ready.file),'utf8'),'Starting commit'))
   const result = changeMission(store,'approve',[args.plan],previous,true)
   return {...result,jobId:jobId(mission)}
 }
@@ -316,6 +331,7 @@ export function tick(config, execute=execFileSync, tracker=registeredTracker(con
     !existsSync(join(store.root,'create-'+entry.id+'.json.rejected')) && !existsSync(join(store.root,'intake-'+entry.id+'.rejected')))
   if (waiting) {
     try {
+      if (waiting.request.requiresPreparation) checkMissionPreparation(config)
       if (waiting.request.issue!==undefined) tracker.verifyIssue(waiting.request.issue)
       startMission(config,store,waiting.request,waiting.previous,tracker)
     }
@@ -327,11 +343,28 @@ export function tick(config, execute=execFileSync, tracker=registeredTracker(con
     return
   }
   if (!mission || livePlanning(config) && !['preparation','investigation','planning'].includes(mission.stage)) return
-  const decision = mission.stage === 'approval' ? registeredPlanDecision(config,store,mission) : null
-  if (!runnable(store,mission,decision)) return
   const {path,data}=checkpoint(config,mission)
   const granted = data.failureId && existsSync(path + '.retry-' + data.failureId)
-  if (data.revision === revision && !granted && (data.nextAttempt > Date.now() || data.roleBlocked || data.failures >= 3)) return
+  const paused = data.revision === revision && !granted &&
+    (data.nextAttempt > Date.now() || data.roleBlocked || data.failures >= 3)
+  if (paused && !data.preparationBlocker) return
+  const decision = mission.stage === 'approval' ? registeredPlanDecision(config,store,mission) : null
+  const preparedAdmission = reservations.some(entry => entry.request.requiresPreparation && entry.previous+1 === mission.startedRevision)
+  if (preparedAdmission && ['approval','implementation','repair','delivery'].includes(mission.stage)) {
+    const currentBlocker = data.revision === revision && data.preparationBlocker
+    if (mission.stage === 'approval' && !decision.allowed && !currentBlocker) return
+    try { checkMissionPreparation(config,field(readFileSync(store.artifact(mission.ready.file),'utf8'),'Starting commit')) } catch (error) {
+      if (!(error instanceof InputError)) throw error
+      if (data.preparationBlocker !== error.message || data.revision !== revision)
+        save(path,{...data,revision,preparationBlocker:error.message})
+      return
+    }
+    if (currentBlocker) {
+      delete data.preparationBlocker
+      save(path,data)
+    }
+  }
+  if (paused || !runnable(store,mission,decision)) return
   const failures=data.revision===revision && !granted ? data.failures ?? 0 : 0
   const run={revision,failures,startedAt:new Date().toISOString(),stage:mission.stage,approvedPlan:mission.plans.at(-1)?.approved ?? null}
   save(path,run)

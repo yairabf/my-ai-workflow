@@ -51,18 +51,22 @@ export function validateRegisteredCheckout(config, record) {
   return repo.default_branch
 }
 
-function verifyRecoveredClone(checkout, repository, root) {
-  const options = {cwd:checkout, stdio:'ignore'}
-  try { execFileSync('git', ['rev-parse','--verify','HEAD^{commit}'], options); return }
-  catch { /* An unborn HEAD is valid only for a verified empty upstream. */ }
+export function emptyUpstream(repository,root) {
   const [owner, name] = repository.split('/')
   const query = 'query($owner:String!,$name:String!){repository(owner:$owner,name:$name){isEmpty}}'
   try {
     const empty = execFileSync('gh', ['api','--hostname','github.com','graphql','-f','query=' + query,
       '-f','owner=' + owner,'-f','name=' + name,'--jq','.data.repository.isEmpty'],
       {cwd:root, encoding:'utf8', stdio:['ignore','pipe','ignore']}).trim()
-    if (empty === 'true') return
-  } catch { /* Preserve the checkout when the host cannot establish emptiness. */ }
+    return empty === 'true'
+  } catch { return false }
+}
+
+function verifyRecoveredClone(checkout, repository, root) {
+  const options = {cwd:checkout, stdio:'ignore'}
+  try { execFileSync('git', ['rev-parse','--verify','HEAD^{commit}'], options); return }
+  catch { /* An unborn HEAD is valid only for a verified empty upstream. */ }
+  if (emptyUpstream(repository,root)) return
   throw reject('Unfinished clone. Verify or complete the checkout before retrying registration.')
 }
 

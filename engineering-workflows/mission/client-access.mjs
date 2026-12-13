@@ -1,3 +1,4 @@
+import {initializeProject} from './project-initialization.mjs'
 import {readFileSync,statSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -5,7 +6,7 @@ import {mergeDecisionUpdates} from './merge-decision.mjs'
 import {completion} from './lifecycle.mjs'
 import {openStore,handoffs,digest,InputError} from './store.mjs'
 import {admissions,reserveMission} from './start-issue.mjs'
-import {configuration,jobId,serviceCall,projectServiceTools} from './service.mjs'
+import {configuration,checkMissionPreparation,jobId,serviceCall,projectServiceTools} from './service.mjs'
 
 const pack = fileURLToPath(new URL('../../',import.meta.url))
 const invalid = () => new InputError('Expected the advertised arguments.','invalid_input')
@@ -21,12 +22,12 @@ const artifact = {name:'get_mission_artifact',description:'Read a verified artif
 
 function capability(name) {
   if (reads.has(name)) return 'read'
-  if (name==='register_project') return 'operator'
+  if (['register_project','initialize_project'].includes(name)) return 'operator'
   return name==='submit_mission' ? 'submit' : 'decide'
 }
 
 function allowed(config,name,operator) {
-  if (name==='register_project') return operator
+  if (['register_project','initialize_project'].includes(name)) return operator
   const permissions=config.clientPermissions ?? ['read','submit','decide']
   return permissions.includes(capability(name))
 }
@@ -151,7 +152,8 @@ export function clientCall(config,operator,name,args,refresh=()=>config) {
   }
   if (args.repository!==undefined && args.repository!==config.repository) throw denied()
   const original=projectServiceTools(config,operator).find(t=>t.name===name)
-  if (name==='register_project'||name==='inspect_project') return serviceCall(config,original,args)
+  if (name==='initialize_project') return initializeProject(config,args,refresh)
+  if (['register_project','inspect_project'].includes(name)) return serviceCall(config,original,args)
   const store=openStore(config.state,pack,true)
   if (name==='submit_mission') {
     if (config.adapter && args.issue===undefined) throw new InputError('Planning requires an existing issue.','invalid_input')
@@ -167,7 +169,15 @@ export function clientCall(config,operator,name,args,refresh=()=>config) {
     const record=revision===undefined ? records.find(r=>r.missionId===arrival.record.request.missionId) :
       records.find(r=>r.saved?.mission.startedRevision===revision)
     if (!record) throw missing()
-    return {...summary(record),revision:revision ?? record.revision,requestId:args.requestId,replay:arrival.replay}
+    const result = {...summary(record),revision:revision ?? record.revision,requestId:args.requestId,replay:arrival.replay}
+    if (!record.saved && arrival.record?.request.requiresPreparation) {
+      try { checkMissionPreparation(config) }
+      catch (error) {
+        if (!(error instanceof InputError)) throw error
+        return {...result,stage:'blocked',blocker:error.message}
+      }
+    }
+    return result
   }
   const records=catalog(store,config)
   if (name==='list_missions') {

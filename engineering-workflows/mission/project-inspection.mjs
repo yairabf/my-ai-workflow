@@ -1,3 +1,6 @@
+import {initializationDirectory,runtimeSnapshot} from './initialization-runtime.mjs'
+import {resolveRepository} from '../builder-project.mjs'
+import {archiveKnowledge,inspectKnowledge} from './project-knowledge.mjs'
 import {providerOptions} from './pi-runtime.mjs'
 import {execFileSync, spawnSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
@@ -50,7 +53,7 @@ function dimension(run) {
   return {ready:missing.length === 0, evidence, missing}
 }
 
-export function inspectProject(config) {
+export function inspectProject(config,{confirmation = true, missionBase} = {}) {
   const registration = registeredCheckout(config)
   const {checkout} = registration
   // Read settings only after re-establishing the checkout trust boundary.
@@ -59,11 +62,24 @@ export function inspectProject(config) {
     const blocked = dimension(record => record(false, 'Git and repository identity', error.message))
     return {registration, knowledge:blocked, execution:blocked, delivery:blocked}
   }
-  const knowledge = dimension(record => {
-    for (const file of ['AGENTS.md','blueprint/context/project-overview.md','blueprint/build-plan.md'])
-      record(Boolean(evidence(checkout, file)?.toString().trim()), file, 'Confirm the project knowledge source during Initiate.')
-  })
+  let knowledge,baseCommit
+  if (missionBase !== undefined) {
+    try {
+      baseCommit = missionBase === 'upstream' ? execFileSync('git',['rev-parse','--verify','refs/remotes/origin/'+observedDefaultBranch+'^{commit}'],{cwd:checkout,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim() : missionBase
+      if (!/^[a-f0-9]{40}$/.test(baseCommit)) throw new Error('Invalid mission base')
+      knowledge = archiveKnowledge(checkout,baseCommit)
+    } catch {
+      knowledge = {...dimension(record => record(false,'mission knowledge snapshot','Fetch the verified base and ensure Git and Python 3 can read its archive.')),areas:{}}
+    }
+  } else knowledge = inspectKnowledge(checkout)
+  const preparing = Boolean(lstatSync(initializationDirectory(config),{throwIfNoEntry:false}))
   const execution = dimension(record => {
+    if (preparing) {
+      const identity = spawnSync('git',['var','GIT_AUTHOR_IDENT'],{cwd:checkout,stdio:'ignore'})
+      record(identity.status === 0,'Git author identity','Confirm the Git identity in the registered checkout.')
+      record(knowledge.areas.build?.status === 'ready' && knowledge.areas.tests?.status === 'ready',
+        'baseline verification commands','Confirm the project build and verification commands or their explicit inapplicability.')
+    }
     try { installation(checkout, config, record) }
     catch { record(false, 'workflow source revision', 'Make the selected source revision and Git available to the service.') }
     const execute = (binary, args, options) => {
@@ -71,11 +87,12 @@ export function inspectProject(config) {
         return spawnSync('docker', ['run','--rm','--network=none',...providerOptions(config),
           '--entrypoint','/opt/ew-runtime/node_modules/.bin/pi',config.piImage,...args],options)
       }
+      if (binary === 'pi') return spawnSync('docker',['exec',config.reader,'pi',...args],options)
       return spawnSync(binary,args,options)
     }
     for (const binary of ['pi','python3','graphify']) {
       const result = execute(binary, ['--version'], {cwd:sourceRoot, timeout:5000, stdio:'ignore'})
-      record(result.status === 0, binary, 'Make ' + binary + ' available in the project service runtime.')
+      record(result.status === 0, binary, binary === 'pi' && config.adapter !== 'direct-docker-pi-planning' ? 'Make Pi available in the configured reader.' : 'Make ' + binary + ' available in the project service runtime.')
     }
     for (const skill of prerequisites) {
       const relative = join(skill.perHarness ? '.pi/skills' : '.agents/skills', skill.id)
@@ -94,9 +111,7 @@ export function inspectProject(config) {
       for (const [role, choice] of Object.entries(choices ?? {})) {
         if (!providers.has(choice.provider)) providers.set(choice.provider, discoverModels('pi', choice.provider, sourceRoot, execute))
         const result = providers.get(choice.provider)
-        const eligible = config.adapter === 'direct-docker-pi-planning'
-          ? candidatesFor(role,choice,result.available ?? [])
-          : [choice.model].filter(model => result.available?.includes(model))
+        const eligible = candidatesFor(role,choice,result.available ?? [])
         record(eligible.length > 0, role + ' model ' + choice.provider + '/' + (eligible[0] ?? choice.model),
           'Restore the selected provider/model in Pi or update the approved preferences.', result.status)
       }
@@ -107,6 +122,11 @@ export function inspectProject(config) {
       const settings = readDeliverySettings(checkout)
       if (observedDefaultBranch !== registration.defaultBranch)
         record(settings?.base === observedDefaultBranch, 'GitHub default branch', 'Reconfirm delivery settings for ' + observedDefaultBranch, observedDefaultBranch)
+      if (preparing && settings) {
+        const destination = resolveRepository(checkout,config.repository)
+        record(destination.id === config.projectId && destination.allow_squash_merge === true,'squash merge method',
+          'Confirm the registered destination permits the workflow’s squash merge method.')
+      }
       const reason = settings && deliveryEligibility({repository:config.repository,ready:{base:observedDefaultBranch}},settings)
       record(settings && !reason && confirmedConnection(checkout, settings), 'approved delivery settings and connection',
         reason || 'Confirm the GitHub account, destination, base and delivery settings during Initiate.')
@@ -114,5 +134,14 @@ export function inspectProject(config) {
     try { record(readRecipe(checkout), 'regression recipe', 'Confirm the regression recipe during Initiate.') }
     catch { record(false, 'regression recipe', 'Restore or confirm a valid regression recipe during Initiate.') }
   })
-  return {registration, observedDefaultBranch, knowledge, execution:{...execution, packRevision:config.packRevision, modelEvidence:'offline discovery', authenticatedSmokeTest:'unverified'}, delivery}
+  const report = {registration,observedDefaultBranch,...(baseCommit && {baseCommit}),knowledge,execution:{...execution,packRevision:config.packRevision,modelEvidence:'offline discovery',authenticatedSmokeTest:'unverified'},delivery}
+  if (confirmation && preparing) {
+    const runtime = runtimeSnapshot(config,report)
+    if (runtime.executionEvidence) report.execution.authenticatedSmokeTest = 'verified'
+    else report.execution.missing.push({input:'authenticated role smoke',action:'Confirm execution in initialize_project.'})
+    if (!runtime.deliveryConfirmed) delivery.missing.push({input:'delivery confirmation',action:'Confirm the reviewed delivery settings and recipe in initialize_project.'})
+    report.execution.ready = !report.execution.missing.length
+    delivery.ready = !delivery.missing.length
+  }
+  return report
 }

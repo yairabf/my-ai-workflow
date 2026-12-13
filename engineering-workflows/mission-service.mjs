@@ -14,7 +14,7 @@ else if(mode==='serve'){
   const script=fileURLToPath(import.meta.url)
   while(true){
     try{
-      if(['direct-docker-planning-fixture','direct-docker-pi-planning'].includes(config.adapter)){
+      if(['direct-docker-planning-fixture','direct-docker-pi-planning','direct-docker-pi-private'].includes(config.adapter)){
         const lock=join(config.state,'fixture-tick.lock')
         mkdirSync(config.state,{recursive:true})
         mkdirSync(lock)

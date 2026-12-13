@@ -1,3 +1,5 @@
+import {isDirectPi,privatePi} from './pi-runtime.mjs'
+import {privateStage} from './private-stage.mjs'
 import {initializationGaps} from './initialization-runtime.mjs'
 import {initializeProject,initializationTool} from './project-initialization.mjs'
 import {planStage,planningRegistration} from './pi-planning.mjs'
@@ -27,7 +29,6 @@ const stale = message => new InputError(message,'stale_revision')
 const invalid = message => new InputError(message, 'invalid_input')
 const sha = /^[0-9a-f]{40}$/
 
-const livePlanning = config => config.adapter === 'direct-docker-pi-planning'
 const direct = config => config.adapter === 'direct-docker-planning-fixture'
 
 export function configuration(path) {
@@ -39,8 +40,8 @@ export function configuration(path) {
   if (!Number.isSafeInteger(config.projectId) || config.projectId < 1 ||
       typeof config.state !== 'string' || resolve(config.state) !== config.state ||
       basename(config.state) !== 'mission-state' || !/^ew-[a-z0-9-]+$/.test(basename(dirname(config.state))) ||
-      (config.adapter !== undefined && !direct(config) && !livePlanning(config)) ||
-      (livePlanning(config) ? !planningRegistration(config) : direct(config) ? typeof config.image !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(config.image) : ![config.runner, config.writer, config.reader].every(name => typeof name === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name))) ||
+      (config.adapter !== undefined && !direct(config) && !isDirectPi(config)) ||
+      (isDirectPi(config) ? !planningRegistration(config) : direct(config) ? typeof config.image !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(config.image) : ![config.runner, config.writer, config.reader].every(name => typeof name === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name))) ||
       typeof config.packRevision !== 'string' || !sha.test(config.packRevision)) throw invalid('Invalid server project registration.')
   return config
 }
@@ -177,7 +178,7 @@ function runnable(store, mission, decision) {
 export function checkMissionPreparation(config,missionBase = 'upstream') {
   const report = inspectProject(config,{confirmation:false,missionBase})
   if (!report.observedDefaultBranch) throw invalid('Restore the registered checkout identity before preparing a mission.')
-  const gaps = initializationGaps(config,report,livePlanning(config))
+  const gaps = initializationGaps(config,report,isDirectPi(config))
   if (gaps.length) throw new InputError(gaps.map(({input,action}) => input+': '+action).join('\n'),'preparation_required')
 }
 
@@ -195,7 +196,8 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
       throw invalid(error.message)
     }
   }
-  if (livePlanning(config) && !(tool.name === 'mission_status' || tool.name === 'retry_mission' ||
+  if (isDirectPi(config) && !(privatePi(config) && ['approve_plan','continue_repair'].includes(tool.name) ||
+      tool.name === 'mission_status' || tool.name === 'retry_mission' ||
       tool.name === 'submit_mission' && args.issue !== undefined)) throw invalid('Planning supports existing issues, status and retry only.')
   if (direct(config) && !(tool.name === 'mission_status' || tool.name === 'submit_mission' && args.issue !== undefined)) throw invalid('Fixture supports existing issues and status only.')
   const {store,mission} = selectedRecord && tool.name==='mission_status'
@@ -222,8 +224,9 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
       ci: status.ci, deliveryCurrent: currentDelivery,
       regressionCurrent: currentRegression(found.mission),
     }
-    const prerequisite = record.current && !completion(store,found.mission) && deliveryPrerequisite(found.mission)
-    if (record.current && !prerequisite && !completion(store,found.mission)) {
+    const handedOff = privatePi(config) && status.stage === 'delivery'
+    const prerequisite = !handedOff && record.current && !completion(store,found.mission) && deliveryPrerequisite(found.mission)
+    if (!handedOff && record.current && !prerequisite && !completion(store,found.mission)) {
       const summary = mergeSummary(found.mission, found.revision, true)
       if (summary) {
         status.mergeApproval = savedMergeApproval(store,found.mission,summary)
@@ -244,8 +247,11 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     if (resolutionBlocker) status.nextAction = resolutionBlocker
     if (prerequisite) status.nextAction = prerequisite
     const blocked = record.current && repairPause(found.mission)
-    if (blocked && !found.mission.automaticRepairDiagnosis) status.pendingDecision = {kind:'continue_repair', revision:found.revision,
-      ...blocked}
+    if (blocked && (privatePi(config) || !found.mission.automaticRepairDiagnosis)) {
+      status.pendingDecision = {kind:'continue_repair', revision:found.revision, ...blocked}
+      if (privatePi(config)) status.nextAction = blocked.diagnosis +
+        ' Human decision required. Review the evidence before using continue_repair to authorize one more repair.'
+    }
     status.completion = completion(store,found.mission)
     if (status.completion) {
       status.pendingDecision = null
@@ -256,25 +262,27 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
         ? 'Collect the missing evidence on the reviewed candidate and resubmit it for independent review.'
         : field(readFileSync(store.artifact(review.file), 'utf8'), 'Verdict')
     }
+    if (handedOff) status.nextAction = 'Private review passed for '+candidate.sha+'. Await trusted delivery.'
     const diagnostic = checkpoint(config,found.mission).data
     const job = {}
     for (const field of ['revision','stage','failures','roleBlocked','failureId','startedAt','finishedAt','nextAttempt','approvedPlan','receipt']) {
       if (Object.hasOwn(diagnostic,field)) job[field]=diagnostic[field]
     }
     const failureMessage='Worker failed. Ask the operator to inspect the stored diagnostics.'
-    if (diagnostic.error) job.error=failureMessage
+    if (diagnostic.error) job.error=diagnostic.privateAction ?? failureMessage
+    if (diagnostic.privateAction && diagnostic.revision === found.revision) status.nextAction = job.error
     if (status.lastFailure!==null) status.lastFailure=failureMessage
     const paused = !status.completion && job.revision === found.revision && (job.roleBlocked || job.failures >= 3)
     const preparationBlocker = diagnostic.revision === found.revision && diagnostic.preparationBlocker
     if (preparationBlocker) status.nextAction = preparationBlocker
     const operationalBlocker = preparationBlocker || prerequisite || resolutionBlocker || plan?.operational || advisory ||
       (status.stage === 'review-blocked' && !needsReviewEvidence(found.mission)) ||
-      (status.stage === 'repair-paused' && !needsRepairDiagnosis(found.mission)) ||
+      (status.stage === 'repair-paused' && (privatePi(config) || !needsRepairDiagnosis(found.mission))) ||
       ['investigation-waiting','planning-waiting','regression-blocked'].includes(status.stage)
     const blocker = !record.current || status.completion ? null : paused ? job.error : operationalBlocker ? status.nextAction : null
     const pending = !record.current ? null : blocker ??
       ((automatic.has(status.stage) && !advisory || needsReviewEvidence(found.mission) || needsRepairDiagnosis(found.mission) || plan?.allowed || status.mergeApproval) ? null : status.nextAction)
-    return {...status,jobId:jobId(found.mission),activeRole:record.current && runnable(store,found.mission,plan) && !paused && !preparationBlocker ? status.stage : null,
+    return {...status,jobId:jobId(found.mission),activeRole:!handedOff && !(privatePi(config) && status.stage==='repair-paused') && record.current && runnable(store,found.mission,plan) && !paused && !preparationBlocker ? status.stage : null,
       pendingNotification:pending, blocker, worker:job}
   }
   const previous = args.expectedRevision === undefined ? 0 : args.expectedRevision
@@ -297,7 +305,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     return {revision:previous,jobId:jobId(mission)}
   }
   if (tool.name === 'continue_repair') {
-    if (typeof args.resolution !== 'string' || !args.resolution.trim()) throw invalid('Supply a repair resolution.')
+    if (typeof args.resolution !== 'string' || !args.resolution.trim()) throw invalid('Refresh the paused repair decision and supply its resolution.')
     const blocked = mission && repairPause(mission)
     if (!blocked || mission.number !== key.number || store.revisions()[0] !== previous ||
         blocked.head !== args.head || blocked.blockerFile !== args.blockerFile) throw stale('Refresh the paused repair decision and supply its resolution.')
@@ -342,7 +350,10 @@ export function tick(config, execute=execFileSync, tracker=registeredTracker(con
     }
     return
   }
-  if (!mission || livePlanning(config) && !['preparation','investigation','planning'].includes(mission.stage)) return
+  if (!mission) return
+  const postPlan = !['preparation','investigation','planning'].includes(mission.stage)
+  if (isDirectPi(config) && postPlan && !(privatePi(config) &&
+      ['implementation','repair','review','review-blocked'].includes(mission.stage))) return
   const {path,data}=checkpoint(config,mission)
   const granted = data.failureId && existsSync(path + '.retry-' + data.failureId)
   const paused = data.revision === revision && !granted &&
@@ -367,6 +378,7 @@ export function tick(config, execute=execFileSync, tracker=registeredTracker(con
   if (paused || !runnable(store,mission,decision)) return
   const failures=data.revision===revision && !granted ? data.failures ?? 0 : 0
   const run={revision,failures,startedAt:new Date().toISOString(),stage:mission.stage,approvedPlan:mission.plans.at(-1)?.approved ?? null}
+  if (privatePi(config) && postPlan) run.owner = randomUUID()
   save(path,run)
   function advanced() {
     const latest = current(config)
@@ -378,17 +390,28 @@ export function tick(config, execute=execFileSync, tracker=registeredTracker(con
     const failure=join(config.state,'failure-'+latest.revision+'.md')
     const failureRecord = {finishedAt:new Date().toISOString(),revision:latest.revision,stage:latest.mission.stage,failures:(latest.revision===revision?failures:0)+1,
       failureId:randomUUID(),error:existsSync(failure)?readFileSync(failure,'utf8'):String(error.stderr || error.message).trim().slice(-2500),nextAttempt:Date.now()+10000}
-    if (livePlanning(config)) {
+    if (isDirectPi(config)) {
+      if (privatePi(config) && postPlan) {
+        failureRecord.error = error.privateAction ?? 'Check the private handoff and current mission revision.'
+        failureRecord.privateAction = failureRecord.error
+      }
       if (error.roleBlocked) failureRecord.roleBlocked = true
       failureRecord.receipt = store.saveArtifact('failure-receipt',JSON.stringify({jobId:jobId(mission),...failureRecord}))
     }
     save(path,failureRecord)
   }
-  if (livePlanning(config)) {
-    return planStage(config,mission,store).then(payload => {
+  if (isDirectPi(config)) {
+    const owns = () => store.revisions()[0] === revision && checkpoint(config,mission).data.owner === run.owner
+    const operation = postPlan
+      ? privateStage(config,mission,store,revision,run.owner,owns)
+      : planStage(config,mission,store)
+    return operation.then(payload => {
+      if (postPlan && !owns()) return
       changeMission(store,'record',payload,revision,true,(...args) => registeredGh(config,...args))
       advanced()
-    }).catch(failed)
+    }).catch(error => {
+      if (!postPlan || owns()) failed(error)
+    })
   }
   try {
     if (direct(config)) runPlanningFixture(config,store,mission,revision)

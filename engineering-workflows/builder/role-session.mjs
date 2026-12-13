@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline'
 // Outputs belong outside the source checkout, including ignored build products.
 export const sourceIdentityCommand = 'git rev-parse HEAD && git status --porcelain --untracked-files=all --ignored=matching'
 
-export async function roleSession(reader, staging, prompt, container, sessionId, role, requested, observe, observations) {
+export async function roleSession(reader, staging, prompt, container, sessionId, role, requested, observe, observations, reviewPages) {
   const args = ['exec', '-i', reader]
   const path = staging + '/role-prompt-' + sessionId + '.md'
   const save = spawnSync('docker', [...args, 'sh', '-c', 'umask 077; cat > "$1"', 'sh', path], { input: prompt })
@@ -28,6 +28,11 @@ export async function roleSession(reader, staging, prompt, container, sessionId,
         continue
       }
       if (!container || typeof message.command !== 'string' || result !== undefined) throw new Error('Invalid Pi tool request.')
+      if (reviewPages && message.command.startsWith('review-diff-page ')) {
+        const output = reviewPages.next(message.command)
+        child.stdin.write(JSON.stringify({output}) + '\n')
+        continue
+      }
       const identity = () => observe ? spawnSync('docker', ['exec', container, 'sh', '-c', sourceIdentityCommand], {encoding:'utf8'}) : null
       const before = identity()
       const run = spawnSync('docker', ['exec', container, 'sh', '-c', message.command], {

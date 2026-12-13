@@ -1,3 +1,4 @@
+import {isDirectPi} from './pi-runtime.mjs'
 import {initializationDirectory,runtimeSnapshot} from './initialization-runtime.mjs'
 import {resolveRepository} from '../builder-project.mjs'
 import {archiveKnowledge,inspectKnowledge} from './project-knowledge.mjs'
@@ -83,7 +84,7 @@ export function inspectProject(config,{confirmation = true, missionBase} = {}) {
     try { installation(checkout, config, record) }
     catch { record(false, 'workflow source revision', 'Make the selected source revision and Git available to the service.') }
     const execute = (binary, args, options) => {
-      if (binary === 'pi' && config.adapter === 'direct-docker-pi-planning') {
+      if (binary === 'pi' && isDirectPi(config)) {
         return spawnSync('docker', ['run','--rm','--network=none',...providerOptions(config),
           '--entrypoint','/opt/ew-runtime/node_modules/.bin/pi',config.piImage,...args],options)
       }
@@ -92,7 +93,7 @@ export function inspectProject(config,{confirmation = true, missionBase} = {}) {
     }
     for (const binary of ['pi','python3','graphify']) {
       const result = execute(binary, ['--version'], {cwd:sourceRoot, timeout:5000, stdio:'ignore'})
-      record(result.status === 0, binary, binary === 'pi' && config.adapter !== 'direct-docker-pi-planning' ? 'Make Pi available in the configured reader.' : 'Make ' + binary + ' available in the project service runtime.')
+      record(result.status === 0, binary, binary === 'pi' && !isDirectPi(config) ? 'Make Pi available in the configured reader.' : 'Make ' + binary + ' available in the project service runtime.')
     }
     for (const skill of prerequisites) {
       const relative = join(skill.perHarness ? '.pi/skills' : '.agents/skills', skill.id)

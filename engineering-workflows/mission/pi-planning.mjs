@@ -88,10 +88,7 @@ export async function planStage(config, mission, store) {
     remove.push(['rm','-f',workspace])
     docker(['run','-d',...providerOptions(config),'-e','EW_CREDENTIAL_CANARY='+session,'--entrypoint','sleep','--name',reader,config.piImage,'infinity'])
     remove.push(['rm','-f',reader])
-    const staging = '/tmp/ew-pack'
-    docker(['exec',reader,'mkdir','-p',staging+'/builder',staging+'/.agents/skills/workflow-initiate/scripts'])
-    for (const path of ['builder/pi-session.mjs','builder/pi-model.mjs','builder/workspace-tool.mjs','.agents/skills/workflow-initiate/scripts/model-preferences.mjs'])
-      docker(['cp',fileURLToPath(new URL('../'+path,import.meta.url)),reader+':'+staging+'/'+path])
+    const staging = stageProvider(docker,reader)
     docker(['exec',workspace,'sh','-ec','test -r /workspace && test ! -w /workspace && test ! -e /var/run/docker.sock && test ! -e /tmp/agent/auth.json && test -z "$EW_CREDENTIAL_CANARY" && ! touch /workspace/.ew-write-check 2>/dev/null'])
     const started = Date.now()
     const observations = []
@@ -115,4 +112,12 @@ export async function planStage(config, mission, store) {
   } finally {
     for (const args of remove.reverse()) docker(args)
   }
+}
+
+export function stageProvider(docker,reader) {
+  const staging = '/tmp/ew-pack'
+  docker(['exec',reader,'mkdir','-p',staging+'/builder',staging+'/.agents/skills/workflow-initiate/scripts'])
+  for (const path of ['builder/pi-session.mjs','builder/pi-model.mjs','builder/workspace-tool.mjs','.agents/skills/workflow-initiate/scripts/model-preferences.mjs'])
+    docker(['cp',fileURLToPath(new URL('../'+path,import.meta.url)),reader+':'+staging+'/'+path])
+  return staging
 }

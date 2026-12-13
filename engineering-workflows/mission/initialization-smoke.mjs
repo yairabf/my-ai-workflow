@@ -1,3 +1,4 @@
+import {isDirectPi} from './pi-runtime.mjs'
 // Runs as a child so the synchronous MCP dispatcher can capture only the receipt.
 import {readFileSync} from 'node:fs'
 import {randomUUID} from 'node:crypto'
@@ -6,7 +7,7 @@ import {providerOptions} from './pi-runtime.mjs'
 
 try {
   const {config,choices} = JSON.parse(readFileSync(0,'utf8'))
-  const direct = config.adapter === 'direct-docker-pi-planning'
+  const direct = isDirectPi(config)
   const binary = direct ? '/opt/ew-runtime/node_modules/.bin/pi' : 'pi'
   const args = direct ? ['run','--rm','-i',...providerOptions(config),'--entrypoint',binary,config.piImage] :
     ['exec','-i',config.reader,binary]

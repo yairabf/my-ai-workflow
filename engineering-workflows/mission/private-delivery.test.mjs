@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
-import {mkdirSync,mkdtempSync,readFileSync,rmSync} from 'node:fs'
+import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import test from 'node:test'
@@ -213,12 +213,31 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
       }
       return store.saveArtifact('pr',JSON.stringify({receipt,session:ctx.owner,document:'Verified handoff'}))
     }
+    const preflight = reason => assert.rejects(runPrivateDelivery(ctx,
+      ()=>assert.fail('Publication preflight dispatched a role'),
+      ()=>assert.fail('Publication preflight ran an external command')),
+    error => {
+      assert.match(error.privateAction,reason)
+      assert.doesNotMatch(error.privateAction,/fixture-sensitive-marker/)
+      return true
+    })
     ctx.settings.deliveryConfirmed = false
-    await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/Confirm trusted delivery/)
+    await preflight(/Confirm trusted delivery settings and the regression recipe in Initiate/)
     ctx.settings.deliveryConfirmed = true
     ctx.mission.candidates[0].branch = 'mission/wrong'
-    await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/restore the independently reviewed/)
+    await preflight(/Restore the independently reviewed private candidate/)
     ctx.mission.candidates[0].branch = privateBranch
+
+    const pack = join(worktree,sha+'.pack')
+    const savedPack = readFileSync(pack)
+    writeFileSync(pack,'fixture-sensitive-marker')
+    await preflight(/Corrupt candidate snapshot/)
+    writeFileSync(pack,savedPack)
+    const receipt = join(worktree,sha+'.json')
+    const savedReceipt = readFileSync(receipt)
+    writeFileSync(receipt,'"fixture-sensitive-marker')
+    await preflight(/Check the retained candidate snapshot and verification checkpoint/)
+    writeFileSync(receipt,savedReceipt)
     malformedPRPage = true
     await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/Cannot confirm all matching pull request identities/)
     malformedPRPage = false

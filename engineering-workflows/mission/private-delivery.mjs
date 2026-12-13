@@ -38,9 +38,10 @@ export function publicationView(ctx) {
   const root = join(store.root,'private-'+key)
   const branch = 'workflow/issue-'+mission.number
   const privateBranch = 'mission/'+key
-  requireInput(settings.deliveryConfirmed && settings.settings && !deliveryEligibility(mission,settings.settings) && settings.recipe &&
-    candidate?.branch === privateBranch && candidate.worktree === root && review?.verdict === 'Pass',
-    'Confirm trusted delivery and restore the independently reviewed private candidate.')
+  requireInput(settings.deliveryConfirmed && settings.settings && !deliveryEligibility(mission,settings.settings) && settings.recipe,
+    'Confirm trusted delivery settings and the regression recipe in Initiate.')
+  requireInput(candidate?.branch === privateBranch && candidate.worktree === root && review?.verdict === 'Pass',
+    'Restore the independently reviewed private candidate.')
   const pack = snapshot(root,candidate.sha)
   const saved = JSON.parse(readFileSync(join(root,candidate.sha+'.json'),'utf8'))
   requireInput(saved.revokedAt && saved.base === base && saved.branch === privateBranch &&
@@ -57,39 +58,42 @@ export function publicationView(ctx) {
 
 export async function runPrivateDelivery(ctx, summarize, execute = execFileSync) {
   const {store,guard,settings,owner,mission} = ctx
-  const {pack,identity,view} = publicationView(ctx)
-  const env = publicationEnvironment()
-  const cwd = mkdtempSync(join(tmpdir(),'ew-private-delivery-'))
-  const run = (bin,args,input) => execute(bin,args,{cwd,env,input,encoding:'utf8',
-    stdio:['pipe','pipe','pipe'],timeout:120000,maxBuffer:32*1024*1024}).trim()
-  const git = (...args) => run('git',args)
-  const gh = (...args) => run('gh',args)
-  const api = 'repos/'+identity.repository
-  const observePR = url => JSON.parse(gh('pr','view',url,'--json',
-    'url,state,headRefOid,headRefName,headRepositoryOwner,headRepository,baseRefName,statusCheckRollup'))
-  function authorize() {
-    guard()
-    const account = gh('api','user','--jq','.login')
-    const repo = JSON.parse(gh('api',api))
-    requireInput(account === settings.settings.account && repo.id === identity.projectId &&
-      repo.full_name?.toLowerCase() === identity.repository && repo.permissions?.push === true &&
-      repo.default_branch === identity.baseBranch,'Confirm the registered publication account and repository.')
-  }
-  let liveBase
-  let operation = 'verify the configured publication account and repository'
-  function observeBase() {
-    const ref = JSON.parse(gh('api',api+'/branches/'+encodeURIComponent(identity.baseBranch)))
-    const head = ref.commit?.sha
-    requireInput(ref.name === identity.baseBranch && /^[a-f0-9]{40}$/.test(head ?? ''),
-      'Cannot verify the current base branch.')
-    if (head !== identity.base) {
-      const comparison = JSON.parse(gh('api',api+'/compare/'+identity.base+'...'+head))
-      requireInput(comparison.status === 'ahead' && comparison.merge_base_commit?.sha === identity.base,
-        'The live base no longer descends from the reviewed base. Inspect the branch before resuming.')
-    }
-    return head
-  }
+  let cwd
+  const preflight = 'validate the publication settings and retained private candidate'
+  let operation = preflight
   try {
+    const {pack,identity,view} = publicationView(ctx)
+    const env = publicationEnvironment()
+    cwd = mkdtempSync(join(tmpdir(),'ew-private-delivery-'))
+    const run = (bin,args,input) => execute(bin,args,{cwd,env,input,encoding:'utf8',
+      stdio:['pipe','pipe','pipe'],timeout:120000,maxBuffer:32*1024*1024}).trim()
+    const git = (...args) => run('git',args)
+    const gh = (...args) => run('gh',args)
+    const api = 'repos/'+identity.repository
+    const observePR = url => JSON.parse(gh('pr','view',url,'--json',
+      'url,state,headRefOid,headRefName,headRepositoryOwner,headRepository,baseRefName,statusCheckRollup'))
+    function authorize() {
+      guard()
+      const account = gh('api','user','--jq','.login')
+      const repo = JSON.parse(gh('api',api))
+      requireInput(account === settings.settings.account && repo.id === identity.projectId &&
+        repo.full_name?.toLowerCase() === identity.repository && repo.permissions?.push === true &&
+        repo.default_branch === identity.baseBranch,'Confirm the registered publication account and repository.')
+    }
+    let liveBase
+    function observeBase() {
+      const ref = JSON.parse(gh('api',api+'/branches/'+encodeURIComponent(identity.baseBranch)))
+      const head = ref.commit?.sha
+      requireInput(ref.name === identity.baseBranch && /^[a-f0-9]{40}$/.test(head ?? ''),
+        'Cannot verify the current base branch.')
+      if (head !== identity.base) {
+        const comparison = JSON.parse(gh('api',api+'/compare/'+identity.base+'...'+head))
+        requireInput(comparison.status === 'ahead' && comparison.merge_base_commit?.sha === identity.base,
+          'The live base no longer descends from the reviewed base. Inspect the branch before resuming.')
+      }
+      return head
+    }
+    operation = 'verify the configured publication account and repository'
     authorize()
     liveBase = observeBase()
     operation = 'restore the reviewed candidate in the trusted publisher'
@@ -233,9 +237,11 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync)
     confirmObservation(fresh)
     return [result.kind,result.document+'\n\n**Trusted delivery receipt:** '+receipt+'\n**PR role handoff:** '+handoff]
   } catch (error) {
-    const reason = error instanceof InputError ? error.message : 'Inspect the live ref, PR, and current delivery evidence.'
+    const reason = error instanceof InputError ? error.message : operation === preflight
+      ? 'Check the retained candidate snapshot and verification checkpoint.'
+      : 'Inspect the live ref, PR, and current delivery evidence.'
     throw Object.assign(error,{privateAction:'Could not '+operation+'. '+reason})
   } finally {
-    rmSync(cwd,{recursive:true,force:true})
+    if (cwd) rmSync(cwd,{recursive:true,force:true})
   }
 }

@@ -29,6 +29,8 @@ Run feature-level review with checkpoint commits disabled, followed by Blueprint
 - [x] Persist immutable receipts and validate the read-only role copy before dispatch. Expose current verdict and historical artifacts using MCP. Done when Blocked and its reason remain retrievable after a successful refresh and corrupt evidence prevents dispatch.
 - [x] Verify the delivery boundary with an independent change on main and interrupted publication. Done when the candidate and intervening commit survive and the mission stops at delivery or an actionable blocker.
 
+- [x] Preserve safe publication preflight diagnostics for F-61. Done when missing delivery confirmation, a mismatched branch and a corrupt snapshot report an actionable blocker through the dispatcher’s error contract, before launching a command or role.
+
 ## Files / areas
 
 `engineering-workflows/mission/` private dispatch, workspace, controller and service. `engineering-workflows/builder/` publication, check evidence and role handoff. Reuse Initiate delivery settings and the existing advisory producer and reader.

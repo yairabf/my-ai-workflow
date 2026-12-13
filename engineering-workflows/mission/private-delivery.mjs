@@ -9,6 +9,20 @@ import {checkEvidence} from '../builder/check-evidence.mjs'
 import {observeDeliveryAdvisory} from '../builder/advisory.mjs'
 import {deliveryEligibility} from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 
+const deliveryIdentityQuery = `query($owner:String!,$repo:String!,$number:Int!,$base:String!,$head:String!){
+  viewer { login }
+  repository(owner:$owner,name:$repo) {
+    databaseId viewerPermission
+    base:ref(qualifiedName:$base) { target { oid } }
+    head:ref(qualifiedName:$head) { target { oid } }
+    pullRequest(number:$number) {
+      url state baseRefName headRefName headRefOid
+      headRepositoryOwner { login }
+      headRepository { name databaseId }
+    }
+  }
+}`
+
 function publicationEnvironment() {
   const allowed = /^(PATH|HOME|USERPROFILE|SYSTEMROOT|TMP|TEMP|GH_CONFIG_DIR|GH_TOKEN|GITHUB_TOKEN|SSL_CERT_FILE)$/i
   return {...Object.fromEntries(Object.entries(process.env).filter(([name]) => allowed.test(name))),
@@ -135,9 +149,12 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync)
         const pages = JSON.parse(read('api','--paginate','--slurp',endpoint))
         requireInput(Array.isArray(pages) && pages.length && pages.every(Array.isArray),
           'Cannot confirm all matching pull requests.')
-        return pages.flat().filter(pr => pr.head?.repo?.id === identity.projectId).map(pr => {
-          requireInput(pr.head.ref === branch && pr.base?.repo?.id === identity.projectId &&
-            pr.base.ref === identity.baseBranch && Number.isSafeInteger(pr.number) && pr.number > 0,
+        const listed = pages.flat()
+        requireInput(listed.every(pr => Number.isSafeInteger(pr?.number) && pr.number > 0 &&
+          pr.head?.ref === branch && Number.isSafeInteger(pr.head?.repo?.id)),
+          'Cannot confirm all matching pull request identities.')
+        return listed.filter(pr => pr.head.repo.id === identity.projectId).map(pr => {
+          requireInput(pr.base?.repo?.id === identity.projectId && pr.base.ref === identity.baseBranch,
             'A matching publication branch has an unexpected PR target.')
           return JSON.parse(read('pr','view',String(pr.number),'-R',identity.repository,'--json',fields))
         })
@@ -154,6 +171,32 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync)
       },
     }
     operation = 'reconcile the publication and observe current CI and review results'
+    function confirmObservation(observation) {
+      const mode = settings.settings.review
+      const advisory = observeDeliveryAdvisory(gh,identity.repository,observation.pr,observation.head,observation.checks,mode)
+      requireInput(advisory?.fingerprint === observation.advisoryEvidence?.fingerprint,
+        'Advisory evidence changed during the final evidence refresh.')
+      const latest = observePR(observation.pr)
+      trusted.verifyPR(latest,identity.branch)
+      requireInput(latest.url.toLowerCase() === observation.pr.toLowerCase() &&
+        checkEvidence(observation.head,latest.statusCheckRollup,observation.required,settings.settings,mode !== 'skip') ===
+        checkEvidence(observation.head,observation.checks,observation.required,settings.settings,mode !== 'skip'),
+        'The PR checks changed during the final evidence refresh.')
+      const [repoOwner,repoName] = identity.repository.split('/')
+      const response = JSON.parse(gh('api','graphql','-f','query='+deliveryIdentityQuery,
+        '-f','owner='+repoOwner,'-f','repo='+repoName,'-F','number='+Number(observation.pr.split('/').at(-1)),
+        '-f','base=refs/heads/'+identity.baseBranch,'-f','head='+ref))
+      const repo = response.data?.repository
+      requireInput(!response.errors?.length && response.data?.viewer?.login === settings.settings.account &&
+        repo?.databaseId === identity.projectId && ['WRITE','MAINTAIN','ADMIN'].includes(repo.viewerPermission),
+        'Confirm the registered publication account and repository.')
+      requireInput(repo.base?.target?.oid === liveBase,'The base changed during the final evidence refresh.')
+      requireInput(repo.head?.target?.oid === identity.candidate &&
+        repo.pullRequest?.headRepository?.databaseId === identity.projectId &&
+        repo.pullRequest.url?.toLowerCase() === observation.pr.toLowerCase(),
+        'The published branch or PR changed during the final evidence refresh.')
+      trusted.verifyPR(repo.pullRequest,identity.branch)
+    }
     const result = publishCandidate(view,store,bundle,undefined,trusted)
     authorize()
     verifyRemote()
@@ -164,7 +207,11 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync)
       const saved = JSON.parse(readFileSync(store.artifact(prior.receipt),'utf8'))
       if (saved.candidate === identity.candidate && saved.liveBase === liveBase &&
           saved.plan === identity.plan && saved.policy === identity.policy && saved.recipe === identity.recipe &&
-          readFileSync(store.artifact(prior.observation),'utf8') === result.document) return null
+          readFileSync(store.artifact(prior.observation),'utf8') === result.document) {
+        operation = 'reconfirm unchanged delivery evidence'
+        confirmObservation(result)
+        return null
+      }
     }
     const receipt = store.saveArtifact('delivery-receipt',JSON.stringify({...identity,owner,role:'pr',
       session:owner,observedAt:new Date().toISOString(),liveBase,pr:result.pr,checks:result.checks,
@@ -180,19 +227,7 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync)
     const fresh = publishCandidate(view,store,bundle,undefined,{...trusted,
       beforeWrite() { throw new Error('Publication changed during the PR handoff. Refresh delivery.') }})
     requireInput(fresh.document === result.document,'PR evidence changed during the role handoff. Refresh delivery.')
-    authorize()
-    verifyRemote()
-    requireInput(observeBase() === liveBase,'The base changed during the final evidence refresh.')
-    const mode = settings.settings.review
-    const latestAdvisory = observeDeliveryAdvisory(gh,identity.repository,result.pr,result.head,fresh.checks,mode)
-    requireInput(latestAdvisory?.fingerprint === fresh.advisoryEvidence?.fingerprint,
-      'Advisory evidence changed during the final evidence refresh.')
-    const latestPR = observePR(result.pr)
-    trusted.verifyPR(latestPR,identity.branch)
-    requireInput(latestPR.url.toLowerCase() === result.pr.toLowerCase() &&
-      checkEvidence(result.head,latestPR.statusCheckRollup,fresh.required,settings.settings,mode !== 'skip') ===
-      checkEvidence(result.head,fresh.checks,fresh.required,settings.settings,mode !== 'skip'),
-      'The PR checks changed during the final evidence refresh.')
+    confirmObservation(fresh)
     return [result.kind,result.document+'\n\n**Trusted delivery receipt:** '+receipt+'\n**PR role handoff:** '+handoff]
   } catch (error) {
     const reason = error instanceof InputError ? error.message : 'Inspect the live ref, PR, and current delivery evidence.'

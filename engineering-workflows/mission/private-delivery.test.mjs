@@ -35,8 +35,14 @@ test('required policy reconciliation retains configured and unreported host requ
   }
   assert.deepEqual(currentRequiredChecks(empty,'example/demo','pr','workflow/issue-25','main').checks,
     [{name:'Version',state:'PENDING',bucket:'pending'}])
-  assert.throws(()=>currentRequiredChecks((cmd,...args)=>args.includes('--paginate')?'[null]':gh(cmd,...args),
-    'example/demo','pr','workflow/issue-25','main'),/active branch rules/)
+  for (const invalid of ['[null]','[[{}]]','[[null]]']) {
+    assert.throws(()=>currentRequiredChecks((cmd,...args)=>args.includes('--paginate')?invalid:gh(cmd,...args),
+      'example/demo','pr','workflow/issue-25','main'),/active branch rules/)
+  }
+  const classic = (cmd,...args) => cmd === 'api' && args.at(-1).endsWith('/protection') ? '{}' :
+    cmd === 'api' && args.at(-1).endsWith('/branches/main') ? '{"name":"main","protected":true}' : gh(cmd,...args)
+  assert.throws(()=>currentRequiredChecks(classic,'example/demo','pr','workflow/issue-25','main'),
+    /Classic branch protection unavailable/)
 })
 
 for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
@@ -80,6 +86,7 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     let verdict = 'wait'
     let liveTarget = 'main'
     let duplicate = false
+    let malformedPRPage = false
     let retargetOnRepairRecheck = false
     let liveHead = sha
     let liveBase = upstream
@@ -89,6 +96,8 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     let interruptBeforePush = true
     let hostObservations = 0
     let reviewRun = 1
+    let advanceOnAdvisory = 0
+    let rerunOnAuth = 0
     const receipts = []
     const live = () => ({url,state:'OPEN',headRefOid:liveHead,headRefName:publicBranch,baseRefName:liveTarget,
       headRepositoryOwner:{login:'example'},headRepository:{name:'demo'},statusCheckRollup:checks})
@@ -113,12 +122,18 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
         throw new Error('Lost push response')
       }
       if (binary === 'git') return execFileSync(binary,args,options)
-      if (args.includes('user')) return 'fixture'
+      if (args.includes('user')) {
+        if (rerunOnAuth && --rerunOnAuth === 0) reviewRun++
+        return 'fixture'
+      }
       if (args.includes('repos/'+repository)) return JSON.stringify({id:101,full_name:repository,
         permissions:{push:true},default_branch:'main'})
-      if (args.some(arg=>arg.startsWith('repos/'+repository+'/pulls?'))) return JSON.stringify([pr ? Array.from({length:duplicate ? 2 : 1},(_,index)=>({
-        number:8+index,base:{ref:'main',repo:{id:101}},head:{ref:publicBranch,repo:{id:101}},
-      })) : []])
+      if (args.some(arg=>arg.startsWith('repos/'+repository+'/pulls?'))) {
+        if (malformedPRPage) return '[[{}]]'
+        return JSON.stringify([pr ? Array.from({length:duplicate ? 2 : 1},(_,index)=>({
+          number:8+index,base:{ref:'main',repo:{id:101}},head:{ref:publicBranch,repo:{id:101}},
+        })) : []])
+      }
       if (args.some(arg=>arg.includes('/compare/'))) return JSON.stringify({status:'ahead',merge_base_commit:{sha:base}})
       if (args.some(arg=>arg.includes('/rules/branches/'))) {
         hostObservations++
@@ -138,6 +153,12 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
       }
       if (args.some(arg=>arg.endsWith('/branches/main'))) return JSON.stringify({name:'main',protected:false,commit:{sha:liveBase}})
       if (args[1] === 'graphql') {
+        if (args.some(arg=>arg.includes('viewer { login }'))) {
+          const pullRequest = live()
+          pullRequest.headRepository.databaseId = 101
+          return JSON.stringify({data:{viewer:{login:'fixture'},repository:{databaseId:101,viewerPermission:'WRITE',
+            base:{target:{oid:liveBase}},head:{target:{oid:liveHead}},pullRequest}}})
+        }
         const pageInfo = {hasNextPage:false}
         return JSON.stringify({data:{repository:{pullRequest:{headRefOid:liveHead,
           comments:{pageInfo,totalCount:2,nodes:[
@@ -147,9 +168,12 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
           ]},reviews:{pageInfo,nodes:[]},reviewThreads:{pageInfo,nodes:[]},
         }}}})
       }
-      if (args.some(arg=>arg.includes('/actions/workflows/8/runs'))) return JSON.stringify([{
-        total_count:1,workflow_runs:[{id:21,run_attempt:reviewRun,status:'completed',conclusion:'success',head_sha:sha,pull_requests:[]}],
-      }])
+      if (args.some(arg=>arg.includes('/actions/workflows/8/runs'))) {
+        if (advanceOnAdvisory && --advanceOnAdvisory === 0) liveBase = 'c'.repeat(40)
+        return JSON.stringify([{
+          total_count:1,workflow_runs:[{id:21,run_attempt:reviewRun,status:'completed',conclusion:'success',head_sha:sha,pull_requests:[]}],
+        }])
+      }
       if (args.some(arg=>arg.includes('/actions/workflows?'))) return JSON.stringify([{
         total_count:1,workflows:[{id:8,name:'OpenCodeReview',path:'.github/workflows/open-code-review.yml'}],
       }])
@@ -191,6 +215,9 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     ctx.mission.candidates[0].branch = 'mission/wrong'
     await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/restore the independently reviewed/)
     ctx.mission.candidates[0].branch = privateBranch
+    malformedPRPage = true
+    await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/Cannot confirm all matching pull request identities/)
+    malformedPRPage = false
     assert.equal(pushes+creates,0)
     await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/delivery command failed|Lost push before remote effect/)
     ctx.owner = 'fixture-reconnect'
@@ -288,13 +315,20 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
       return handoff(receipt)
     },execute),/Advisory evidence changed during delivery/)
     reviewRun--
+    await assert.rejects(runPrivateDelivery(ctx,receipt=>{
+      advanceOnAdvisory = 3
+      return handoff(receipt)
+    },execute),/The base changed during the final evidence refresh/)
+    liveBase = upstream
     const classified = await runPrivateDelivery(ctx,handoff,execute)
     assert.match(classified[1],/Advisory review:\*\* Resolved/)
     record(ctx.mission,...classified,store)
     assert.equal(ctx.mission.stage,'regression')
 
     assert.equal(await runPrivateDelivery(ctx,()=>assert.fail('unchanged handoff relaunched the PR role'),execute),null)
-    reviewRun++
+    rerunOnAuth = 2
+    await assert.rejects(runPrivateDelivery(ctx,()=>assert.fail('unstable evidence relaunched the PR role'),execute),
+      /Advisory evidence changed during the final evidence refresh/)
     const rerun = await runPrivateDelivery(ctx,handoff,execute)
     assert.equal(rerun[0],'delivery-review')
     record(ctx.mission,...rerun,store)

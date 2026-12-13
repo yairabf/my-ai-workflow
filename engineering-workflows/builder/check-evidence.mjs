@@ -38,8 +38,9 @@ export function currentRequiredChecks(gh, repo, pr, branch, base) {
   const ref = encodeURIComponent(base)
   const target = JSON.parse(gh('api', path + '/branches/' + ref))
   const pages = JSON.parse(gh('api', '--paginate', '--slurp', path + '/rules/branches/' + ref + '?per_page=100'))
-  if (target.name !== base || typeof target.protected !== 'boolean' ||
-      !Array.isArray(pages) || !pages.length || !pages.every(Array.isArray))
+  if (target?.name !== base || typeof target.protected !== 'boolean' ||
+      !Array.isArray(pages) || !pages.length || !pages.every(Array.isArray) ||
+      pages.flat().some(rule => typeof rule?.type !== 'string' || !rule.type.trim()))
     throw new Error('Cannot verify the active branch rules. Refresh host required checks.')
   const rules = pages.flat().filter(rule => rule.type === 'required_status_checks')
   const checks = rules.flatMap(rule => {
@@ -50,9 +51,16 @@ export function currentRequiredChecks(gh, repo, pr, branch, base) {
   if (target.protected) {
     try {
       protection = JSON.parse(gh('api', path + '/branches/' + ref + '/protection'))
-      const contexts = protection.required_status_checks?.contexts ?? []
-      if (!Array.isArray(contexts)) throw new Error('Incomplete branch protection.')
-      checks.push(...contexts)
+      if (typeof protection?.url !== 'string' || !protection.url)
+        throw new Error('Incomplete branch protection.')
+      const required = protection.required_status_checks
+      if (required != null) {
+        const {contexts, checks: integrations} = required
+        if ((contexts !== undefined && !Array.isArray(contexts)) ||
+            (integrations !== undefined && !Array.isArray(integrations)) ||
+            (contexts === undefined && integrations === undefined)) throw new Error('Incomplete branch protection.')
+        checks.push(...(contexts ?? []), ...(integrations ?? []).map(check => check?.context))
+      }
     } catch (error) {
       if (error.status !== 1 || !/Branch not protected \(HTTP 404\)/.test(error.stderr ?? ''))
         throw new Error('Classic branch protection unavailable. Refresh host required checks.')

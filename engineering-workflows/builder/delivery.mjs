@@ -303,10 +303,10 @@ export function publishCandidate(m, store, bundle, disposition, trusted) {
     }
     let verificationEvidence
     if (required !== null || outcome.state === 'ready') {
-      const live = JSON.parse(gh('pr', 'view', pr.url, '--json', prFields))
-      trusted?.verifyPR(live, branch)
       const latestHost = trusted && hostEvidence ? observeRequired() : hostEvidence
       const latestRequired = latestHost?.checks ?? null
+      const live = JSON.parse(gh('pr', 'view', pr.url, '--json', prFields))
+      trusted?.verifyPR(live, branch)
       if (live.headRefOid !== head || latestHost?.policyDigest !== hostEvidence?.policyDigest ||
           checkEvidence(head, live.statusCheckRollup, latestRequired, policy) !== checkEvidence(head, checks, required, policy))
         throw new Error('Verification evidence changed during delivery. Refresh delivery.')

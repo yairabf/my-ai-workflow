@@ -5,6 +5,7 @@ import {join} from 'node:path'
 import {digest,InputError,publish,requireInput} from './store.mjs'
 import {snapshot} from './private-workspace.mjs'
 import {publishCandidate} from '../builder/delivery.mjs'
+import {checkEvidence} from '../builder/check-evidence.mjs'
 import {deliveryEligibility} from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 
 function publicationEnvironment() {
@@ -49,6 +50,8 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync)
   const git = (...args) => run('git',args)
   const gh = (...args) => run('gh',args)
   const api = 'repos/'+identity.repository
+  const observePR = url => JSON.parse(gh('pr','view',url,'--json',
+    'url,state,headRefOid,headRefName,headRepositoryOwner,headRepository,baseRefName,statusCheckRollup'))
   function authorize() {
     guard()
     const account = gh('api','user','--jq','.login')
@@ -102,8 +105,7 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync)
         }
         if (effect === 'push' && old) {
           const previous = mission.delivery.at(-1)
-          const live = JSON.parse(gh('pr','view',previous.pr,'--json',
-            'url,state,headRefOid,headRefName,headRepositoryOwner,headRepository,baseRefName'))
+          const live = observePR(previous.pr)
           requireInput(live.url.toLowerCase() === previous.pr.toLowerCase(),
             'The repair PR differs from the saved publication.')
           trusted.verifyPR(live,identity.branch,old)
@@ -177,6 +179,15 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync)
     const fresh = publishCandidate(view,store,bundle,undefined,{...trusted,
       beforeWrite() { throw new Error('Publication changed during the PR handoff. Refresh delivery.') }})
     requireInput(fresh.document === result.document,'PR evidence changed during the role handoff. Refresh delivery.')
+    authorize()
+    verifyRemote()
+    requireInput(observeBase() === liveBase,'The base changed during the final evidence refresh.')
+    const latestPR = observePR(result.pr)
+    trusted.verifyPR(latestPR,identity.branch)
+    requireInput(latestPR.url.toLowerCase() === result.pr.toLowerCase() &&
+      checkEvidence(result.head,latestPR.statusCheckRollup,fresh.required,settings.settings) ===
+      checkEvidence(result.head,fresh.checks,fresh.required,settings.settings),
+      'The PR checks changed during the final evidence refresh.')
     return [result.kind,result.document+'\n\n**Trusted delivery receipt:** '+receipt+'\n**PR role handoff:** '+handoff]
   } catch (error) {
     const reason = error instanceof InputError ? error.message : 'Inspect the live ref, PR, and current delivery evidence.'

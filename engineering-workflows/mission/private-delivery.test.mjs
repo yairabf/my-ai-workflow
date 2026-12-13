@@ -82,6 +82,9 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     let duplicate = false
     let retargetOnRepairRecheck = false
     let liveHead = sha
+    let liveBase = upstream
+    let advanceDuringRefresh = false
+    let retargetDuringRefresh = false
     let interruptBeforePush = true
     let hostObservations = 0
     let reviewRun = 1
@@ -118,9 +121,17 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
       if (args.some(arg=>arg.includes('/compare/'))) return JSON.stringify({status:'ahead',merge_base_commit:{sha:base}})
       if (args.some(arg=>arg.includes('/rules/branches/'))) {
         hostObservations++
+        if (advanceDuringRefresh) {
+          liveBase = 'c'.repeat(40)
+          advanceDuringRefresh = false
+        }
+        if (retargetDuringRefresh) {
+          liveTarget = 'other'
+          retargetDuringRefresh = false
+        }
         return '[[]]'
       }
-      if (args.some(arg=>arg.endsWith('/branches/main'))) return JSON.stringify({name:'main',protected:false,commit:{sha:upstream}})
+      if (args.some(arg=>arg.endsWith('/branches/main'))) return JSON.stringify({name:'main',protected:false,commit:{sha:liveBase}})
       if (args[1] === 'graphql') {
         const pageInfo = {hasNextPage:false}
         return JSON.stringify({data:{repository:{pullRequest:{headRefOid:liveHead,
@@ -213,6 +224,18 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
       checks[0].detailsUrl = url+'/checks/43'
       return handoff
     },execute),/PR evidence changed during the role handoff/)
+    await assert.rejects(runPrivateDelivery(ctx,async(receipt,result)=>{
+      const handoff = await summarize(receipt,result)
+      advanceDuringRefresh = true
+      return handoff
+    },execute),/The base changed during the final evidence refresh/)
+    liveBase = upstream
+    await assert.rejects(runPrivateDelivery(ctx,async(receipt,result)=>{
+      const handoff = await summarize(receipt,result)
+      retargetDuringRefresh = true
+      return handoff
+    },execute),/PR identity, target or reviewed head changed/)
+    liveTarget = 'main'
     const [kind,document] = await runPrivateDelivery(ctx,summarize,execute)
     record(ctx.mission,kind,document,store)
     assert.equal(ctx.mission.stage,'regression')

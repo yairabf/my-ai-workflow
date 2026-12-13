@@ -99,7 +99,7 @@ export function openStore(path, pack, create) {
     return file
   }
 
-  function read(revision) {
+  function readMetadata(revision) {
     const path = join(root, 'mission-' + revision + '.json')
     const invalid = 'Invalid mission state at revision ' + revision + '. Restore the saved record before proceeding.'
     requireInput(lstatSync(path, { throwIfNoEntry: false })?.isFile(), invalid)
@@ -112,12 +112,17 @@ export function openStore(path, pack, create) {
     }
     requireInput(saved?.revision === revision && saved?.version === 1 &&
       /^[a-f0-9]{64}$/.test(saved.request) && validMission(saved.mission), invalid)
+    return saved
+  }
+
+  function read(revision) {
+    const saved = readMetadata(revision)
     for (const name of handoffs(saved.mission)) artifact(name)
     return saved
   }
 
   return {
-    root, artifact, read, revisions,
+    root, artifact, read, readMetadata, revisions,
     saveArtifact(kind, contents) {
       const name = kind + '-' + digest(contents) + '.md'
       publish(root, name, contents)
@@ -169,7 +174,7 @@ function hasStageInputs(mission) {
   return stage !== 'delivered' || delivery.length > 0
 }
 
-function handoffs(mission) {
+export function handoffs(mission) {
   return [
     mission.file, mission.ready?.file, mission.brief,
     ...mission.notes.map((note) => note.file),

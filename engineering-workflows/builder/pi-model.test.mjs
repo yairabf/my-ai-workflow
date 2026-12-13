@@ -59,7 +59,7 @@ for await (const line of createInterface({input:process.stdin})) {
   if(request.type==='set_model') reply({provider:request.provider,id:request.modelId})
   if(request.type==='prompt') {
     reply({})
-    output({type:'agent_end',messages:[{role:'assistant',provider:'openai-codex',stopReason:mode==='failure'?'error':'stop',content:[{type:'text',text:'completed'}],...(mode==='reported'?{responseModel:'runtime-reported-model'}:{})}]})
+    output({type:'agent_end',messages:[{role:'assistant',provider:'openai-codex',stopReason:['failure','expired'].includes(mode)?'error':'stop',errorMessage:mode==='expired'?'401 token expired':'',content:[{type:'text',text:'completed'}],...(mode==='reported'?{responseModel:'runtime-reported-model'}:{})}]})
   }
 }
 `)
@@ -72,10 +72,12 @@ for await (const line of createInterface({input:process.stdin})) {
   assert.deepEqual(unreported.modelEvidence.actual,{status:'unavailable'})
   await assert.rejects(run('premium'), /No eligible model/)
   await assert.rejects(run('failure'), /failed after launch/)
+  await assert.rejects(run('expired'), /owner renewal/)
   assert.deepEqual(readFileSync(log,'utf8').trim().split('\n'),[
     'get_available_models','set_model','prompt',
     'get_available_models','set_model','prompt',
     'get_available_models',
+    'get_available_models','set_model','prompt',
     'get_available_models','set_model','prompt',
   ])
 })

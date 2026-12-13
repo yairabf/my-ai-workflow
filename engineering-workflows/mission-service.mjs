@@ -7,14 +7,14 @@ import {configuration,tick} from './mission/service.mjs'
 
 const [mode,file]=process.argv.slice(2)
 const config=configuration(file)
-if(mode==='tick') tick(config)
+if(mode==='tick') await tick(config)
 else if(mode==='serve'){
   // The fixed trusted runner survives SSH and controller disconnects. A second
   // controller tick exits immediately while the previous one owns the lock.
   const script=fileURLToPath(import.meta.url)
   while(true){
     try{
-      if(config.adapter === 'direct-docker-planning-fixture'){
+      if(['direct-docker-planning-fixture','direct-docker-pi-planning','direct-docker-pi-private'].includes(config.adapter)){
         const lock=join(config.state,'fixture-tick.lock')
         mkdirSync(config.state,{recursive:true})
         mkdirSync(lock)

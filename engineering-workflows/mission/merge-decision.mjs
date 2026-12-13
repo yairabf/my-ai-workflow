@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { statSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { digest, publish, InputError } from './store.mjs'
 import { currentRegression } from './regression.mjs'
@@ -36,13 +36,32 @@ function decisionName(mission, revision, evidenceId) {
   return `${identity}${evidenceId ? '-'+evidenceId : ''}.json`
 }
 
+export function savedMergeApproval(store, mission, summary) {
+  if (!summary) return null
+  for (const id of [summary.evidenceId, null]) {
+    const file = join(store.root, decisionName(mission, summary.revision, id))
+    const stat = statSync(file, {throwIfNoEntry:false})
+    if (stat?.isFile() && readFileSync(file,'utf8') === summary.evidenceId)
+      return {...summary, approvedAt:new Date(stat.mtimeMs).toISOString()}
+  }
+  return null
+}
+
 export function manualMergeAllowed(store, mission, revision, required) {
-  const summary = mergeSummary(mission, revision, required)
-  if (!summary) return false
-  return [summary.evidenceId, null].some(id => {
-    const file = join(store.root, decisionName(mission, revision, id))
-    return existsSync(file) && readFileSync(file,'utf8') === summary.evidenceId
-  })
+  return Boolean(savedMergeApproval(store, mission, mergeSummary(mission, revision, required)))
+}
+
+// Keep a mission's last update even when newer evidence supersedes its approval.
+export function mergeDecisionUpdates(store) {
+  const updates = new Map()
+  for (const name of readdirSync(store.root)) {
+    const match = /^merge-decision-(\d+)-\d+(?:-[0-9a-f]{64})?\.json$/.exec(name)
+    if (!match) continue
+    const start = Number(match[1])
+    const stat = statSync(join(store.root,name), {throwIfNoEntry:false})
+    if (stat?.isFile()) updates.set(start, Math.max(updates.get(start) ?? 0, stat.mtimeMs))
+  }
+  return updates
 }
 
 export function approveMerge(store, mission, revision, args, required) {

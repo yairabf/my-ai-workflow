@@ -1,3 +1,4 @@
+import { implementationApproval } from './implementation-approval.mjs'
 import { saveRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import { openStore as fixtureStore } from './store.mjs'
 import { callTool, tools } from './tools.mjs'
@@ -106,6 +107,23 @@ test('recovers the same mission, rejects competing creation, and ignores an inte
   assert.match(f.raw(['status']).stderr, /Invalid mission state at revision 2/)
 })
 
+test('implementation approval binds saved plan bytes and the human decision revision', (t) => {
+  const f = fixture(t)
+  const plan = prepare(f)
+  const pending = filename(f.record('plan', plan, 'approval'), 'Pending plan')
+  const store = fixtureStore(f.state, process.cwd(), false)
+  const decision = f.revision
+  assert.throws(() => implementationApproval(store, decision, store.read(decision).mission), /human decision/)
+  const approved = filename(f.accept(['approve', pending], 'implementation'), 'Approved plan')
+  const {mission} = store.read(f.revision)
+  assert.deepEqual(implementationApproval(store, f.revision, mission), {
+    decisionRevision: decision, plan: pending, approved, digest: approved.slice(14, -3),
+  })
+  assert.throws(() => implementationApproval(store, f.revision, {...mission, number: mission.number + 1}), /human decision/)
+  writeFileSync(join(f.state, approved), 'changed')
+  assert.throws(() => implementationApproval(store, f.revision, mission), /handoff was changed/)
+})
+
 test('requires approval of the current revision and fresh review when the PR head changes', (t) => {
   const f = fixture(t)
   const statusTool = tools.find(tool => tool.name === 'mission_status')
@@ -199,12 +217,15 @@ async function legacyRepairMission(f, config) {
   return {...result, jobId:config.projectId + '-7-' + result.revision}
 }
 
-test('preserves blocked reviews and counts only completed unsuccessful repairs', async (t) => {
+for (const mode of ['legacy', 'private']) test(mode + ' preserves blocked reviews and counts only completed unsuccessful repairs', async (t) => {
   const f = fixture(t)
   const {serviceCall,serviceTools,tick} = await import('./service.mjs')
   const config = {state:f.state,repository:'example/demo',projectId:101}
   const tool = name => serviceTools.find(t => t.name === name)
-  const start = await legacyRepairMission(f, config)
+  if (mode === 'private') execFileSync('git', ['init', '-q', f.target])
+  const start = mode === 'legacy' ? await legacyRepairMission(f, config) :
+    serviceCall(config,tool('submit_mission'),{repository:config.repository,issue:7,requestId:'private-pause',markdown:'Show a fixture option.'})
+  if (mode === 'private') config.adapter = 'direct-docker-pi-private'
   f.syncRevision(start.revision)
   const pending = filename(f.record('plan', prepare(f,true), 'approval'), 'Pending plan')
   const approved = filename(f.accept(['approve', pending], 'implementation'), 'Approved plan')
@@ -256,6 +277,11 @@ test('preserves blocked reviews and counts only completed unsuccessful repairs',
   assert.equal(decision.kind,'continue_repair')
   assert.equal(decision.cause,'repair-budget-exhausted')
   assert.equal(decision.blockerFile,filename(output,'Outstanding findings'))
+  if (mode === 'private') {
+    assert.equal(fixtureStore(f.state,process.cwd(),false).read(f.revision).mission.automaticRepairDiagnosis,true)
+    assert.match(status.nextAction,/Human decision required.*continue_repair/)
+    assert.equal(status.blocker,status.nextAction)
+  }
   assert.match(status.blocker,/Automatic repair budget exhausted/)
   assert.equal(status.activeRole,null)
   tick(config,()=>assert.fail('Exhausted repair ran'))
@@ -1082,4 +1108,28 @@ test('new manual-gate jobs investigate a failed repair without asking for anothe
       assert.match(stopped.blocker, /Upstream sample unavailable/)
     }
   }
+})
+
+test('private dispatch blocks missing runtime proof once and keeps planning-only jobs stopped', async t => {
+  const f = fixture(t)
+  const {serviceCall,serviceTools,tick} = await import('./service.mjs')
+  const config = {state:f.state,repository:'example/demo',projectId:101,adapter:'direct-docker-pi-planning'}
+  const start = await legacyRepairMission(f,config)
+  f.syncRevision(start.revision)
+  const pending = filename(f.record('plan',prepare(f,true),'approval'),'Pending plan')
+  const approval = serviceTools.find(tool=>tool.name==='approve_plan')
+  const args = {repository:config.repository,issue:7,expectedRevision:f.revision,plan:pending}
+  assert.throws(()=>serviceCall(config,approval,args),/existing issues/)
+  config.adapter='direct-docker-pi-private'
+  assert.throws(()=>serviceCall(config,approval,{...args,expectedRevision:f.revision-1}),/State advanced/)
+  const accepted = serviceCall(config,approval,args)
+  const replay = serviceCall(config,approval,args)
+  assert.equal(replay.revision,accepted.revision)
+  const status = ()=>serviceCall(config,serviceTools[1],{repository:config.repository,issue:7})
+  await tick(config,()=>assert.fail('Legacy dispatch'))
+  const blocked=status()
+  assert.equal(blocked.worker.roleBlocked,true)
+  assert.match(blocked.nextAction,/pinned checkout/)
+  await tick(config,()=>assert.fail('Unapproved retry'))
+  assert.equal(status().worker.failureId,blocked.worker.failureId)
 })

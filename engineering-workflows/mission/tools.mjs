@@ -47,7 +47,11 @@ export function callTool(state, tool, args, scope = null) {
     return { revision }
   }
   const store = openStore(state, pack, false)
-  const { saved: { mission, revision }, current } = findMission(store, key)
+  const { saved, current } = findMission(store, key)
+  return statusFor(store,saved,current,scope)
+}
+
+export function statusFor(store,{mission,revision},current,scope) {
   if (scope && mission.repository !== scope)
     throw new InputError('Request is outside the configured repository scope.', 'invalid_input')
   const failure = join(store.root, 'failure-' + revision + '.md')

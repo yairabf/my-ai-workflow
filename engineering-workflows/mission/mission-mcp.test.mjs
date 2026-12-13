@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import {configuration,tick as intakeTick} from './service.mjs'
 
 const script = name => fileURLToPath(new URL('../' + name, import.meta.url))
 const ticket = { repository: 'example/demo', issue: 7 }
@@ -41,7 +42,8 @@ function fixture(t, scope = [], registered = false) {
     assert.deepEqual(JSON.parse(reply.result.content[0].text), reply.result.structuredContent)
     return reply.result
   }
-  return { root, state, session, tool }
+  const verifyTicket=()=>intakeTick(configuration(config),undefined,{verifyIssue(issue){assert.equal(issue,ticket.issue)}})
+  return { root, state, session, tool, verifyTicket }
 }
 
 test('discovers both tools and classifies protocol, input and store errors', async t => {
@@ -144,7 +146,7 @@ test('registered transport preserves start identity and conversation across sess
   const [list, idle] = await f.session(request('tools/list', {}, 2),
     request('resources/read', {uri:'ew://mission/status'}, 4))
   assert.deepEqual(list.result.tools.map(tool => tool.name),
-    ['submit_mission','mission_status','approve_plan','retry_mission','approve_merge','continue_repair','resolve_advisory'])
+    ['submit_mission','mission_status','approve_plan','retry_mission','approve_merge','continue_repair','resolve_advisory','list_missions','get_mission_artifact'])
   assert.equal(JSON.parse(idle.result.contents[0].text).stage, 'idle')
   assert.ok(list.result.tools[0].inputSchema.required.includes('requestId'))
   assert.equal((await f.tool('submit_mission', submission)).structuredContent.code, 'invalid_input')
@@ -152,11 +154,347 @@ test('registered transport preserves start identity and conversation across sess
   const first = await f.tool('submit_mission', args)
   assert.equal(first.isError, undefined)
   assert.deepEqual((await f.tool('submit_mission', args)).structuredContent, {...first.structuredContent, replay:true})
+  assert.equal(first.structuredContent.jobId,null)
+  f.verifyTicket()
   const status = (await f.tool('mission_status', ticket)).structuredContent
-  assert.equal(status.jobId, first.structuredContent.jobId)
+  assert.equal(status.jobId,'42-7-1')
   assert.deepEqual(status.conversationIds, ['fixture-chat'])
   assert.equal(status.activeRole, 'preparation')
   const [resource] = await f.session(request('resources/read', {uri:'ew://mission/status'}, 4))
   assert.equal(JSON.parse(resource.result.contents[0].text).jobId, status.jobId)
   assert.equal((await f.tool('submit_mission', {...args, markdown:'Different task'})).structuredContent.code, 'invalid_input')
+})
+
+test('concurrent registered clients reserve one plain task before tracker contact', async t => {
+  const f=fixture(t,[],true)
+  const task={repository:ticket.repository,markdown:'Check the fixture documentation.',requestId:'duplicate'}
+  const replies=await Promise.all([f.tool('submit_mission',task),f.tool('submit_mission',task)])
+  const [first,second]=replies.map(reply=>reply.structuredContent)
+  assert.equal(first.stage,'admitted')
+  assert.equal(first.jobId,null)
+  assert.equal(first.missionId,second.missionId)
+  assert.deepEqual([first.replay,second.replay].sort(),[false,true])
+  assert.equal((await f.tool('submit_mission',{...task,requestId:'competitor'})).structuredContent.code,'active_mission')
+  const {missions}=(await f.tool('list_missions',{stage:'admitted'})).structuredContent
+  assert.deepEqual(missions.map(m=>m.missionId),[first.missionId])
+  const [resource]=await f.session(request('resources/read',{uri:'ew://mission/'+first.missionId+'/status'},4))
+  assert.equal(JSON.parse(resource.result.contents[0].text).stage,'admitted')
+})
+
+test('a connected client loses access when its trusted registration changes', async t => {
+  const {spawn}=await import('node:child_process')
+  const {readFileSync}=await import('node:fs')
+  const {createInterface}=await import('node:readline')
+  const f=fixture(t,[],true)
+  const file=join(f.root,'registration.json')
+  const registration=JSON.parse(readFileSync(file))
+  const child=spawn(process.execPath,[script('mission-mcp.mjs'),'--service',file],{stdio:['pipe','pipe','inherit']})
+  t.after(()=>child.kill())
+  const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]()
+  const send=message=>child.stdin.write(JSON.stringify(message)+'\n')
+  const reply=async message=>{send(message);return JSON.parse((await lines.next()).value)}
+  await reply(initialize)
+  send(request('notifications/initialized'))
+  const result=await reply(call('submit_mission',{...submission,requestId:'auth'}))
+  f.verifyTicket()
+  const {missionId}=result.result.structuredContent
+  const uri='ew://mission/'+missionId+'/status'
+  const resource=await reply(request('resources/read',{uri},4))
+  const artifactId=JSON.parse(resource.result.contents[0].text).artifacts[0]
+  const restrict=permissions=>writeFileSync(file,JSON.stringify({...registration,clientPermissions:permissions}))
+  restrict(['submit'])
+  for (const msg of [call('mission_status',{missionId}),call('get_mission_artifact',{missionId,artifactId}),
+    request('resources/read',{uri},5),request('resources/subscribe',{uri},6),request('resources/list',{},7)]) {
+    const response=await reply(msg)
+    assert.ok(response.error || response.result?.isError)
+    assert.ok(!JSON.stringify(response).includes(submission.markdown.split('\r')[0]))
+  }
+  restrict(['read'])
+  const tools=await reply(request('tools/list',{},8))
+  assert.deepEqual(tools.result.tools.map(tool=>tool.name),['mission_status','list_missions','get_mission_artifact'])
+  const denied=await reply(call('approve_plan',{missionId,expectedRevision:1,plan:artifactId}))
+  assert.equal(denied.result.isError,true)
+  assert.equal(denied.result.structuredContent.code,'denied')
+  const unknown=await reply(call('no_such_operation',{}))
+  assert.equal(unknown.error.code,-32602)
+  assert.equal(unknown.error.message,'Unknown tool.')
+  writeFileSync(file,JSON.stringify({...registration,projectId:43}))
+  assert.ok((await reply(request('resources/read',{uri},9))).error)
+  child.stdin.end()
+})
+
+test('concurrent decisions consume one pending plan after an advance grant is revoked', async t=>{
+  const {openStore,digest}=await import('./store.mjs')
+  const {saveApprovalSettings}=await import('./approval-settings.mjs')
+  const f=fixture(t,[],true)
+  const store=openStore(f.state,process.cwd(),true)
+  const settings=plan=>saveApprovalSettings(store,ticket.repository,{plan,merge:false},42)
+  settings(true)
+  const start=await f.tool('submit_mission',{...submission,requestId:'gate'})
+  const {missionId}=start.structuredContent
+  f.verifyTicket()
+  const mission=store.read(1).mission
+  const plan=store.saveArtifact('plan','# Plan\n\n**Decision:** Pending\n**Plan readiness:** Scoped and unambiguous\n')
+  const brief=store.saveArtifact('brief','Investigation')
+  Object.assign(mission,{stage:'approval',ready:{file:brief,base:'main',checkout:f.root},brief,plans:[{file:plan}]})
+  store.save(2,digest('pending manual decision'),mission)
+  settings(false)
+  const status=(await f.tool('mission_status',{missionId})).structuredContent
+  assert.equal(status.pendingDecision.kind,'plan')
+  assert.equal(status.activeRole,null)
+  const args={missionId,plan,expectedRevision:2}
+  const wrong=await f.tool('approve_plan',{...args,plan:brief})
+  assert.equal(wrong.structuredContent.code,'stale_revision')
+  assert.equal(wrong.structuredContent.currentRevision,2)
+  const replies=await Promise.all([f.tool('approve_plan',args),f.tool('approve_plan',args)])
+  assert.ok(replies.some(r=>!r.isError))
+  assert.equal(store.revisions()[0],3)
+  const stale=await f.tool('approve_plan',args)
+  assert.equal(stale.structuredContent.code,'stale_revision')
+  assert.equal(stale.structuredContent.currentRevision,3)
+  assert.equal(store.read(3).mission.stage,'implementation')
+})
+
+test('fresh supervisor ticks recover an acknowledged task through the registered tracker',async t=>{
+  const {readFileSync}=await import('node:fs')
+  const f=fixture(t,[],true)
+  const fake=join(f.root,'docker')
+  writeFileSync(fake,`#!/usr/bin/env node
+const fs=require('node:fs')
+const args=process.argv.slice(2)
+if (args.includes('repos/example/demo')) console.log(JSON.stringify({id:42,full_name:'example/demo'}))
+else if (args.includes('POST')) {
+  const payload=JSON.parse(fs.readFileSync(0,'utf8'))
+  fs.appendFileSync(process.env.TRACKER_POSTS,JSON.stringify({number:19,body:payload.body})+'\\n')
+  process.exit(1)
+} else if (args.includes('--paginate')) {
+  console.log(JSON.stringify([fs.readFileSync(process.env.TRACKER_POSTS,'utf8').trim().split('\\n').map(JSON.parse)]))
+} else process.exit(2)
+`,{mode:0o700})
+  const posts=join(f.root,'tracker.jsonl')
+  const env={...process.env,PATH:f.root+':'+process.env.PATH,TRACKER_POSTS:posts}
+  const tick=()=>execFileSync(process.execPath,[script('mission-service.mjs'),'tick',join(f.root,'registration.json')],{env})
+  const task={repository:ticket.repository,markdown:'Check the fixture README.',requestId:'lost-response'}
+  const {missionId}= (await f.tool('submit_mission',task)).structuredContent
+  assert.equal(existsSync(posts),false)
+  tick()
+  const status=async ()=>(await f.tool('mission_status',{missionId})).structuredContent
+  assert.equal((await status()).stage,'blocked')
+  assert.equal((await f.tool('submit_mission',{...task,requestId:'competing'})).structuredContent.code,'active_mission')
+  tick()
+  const found=await status()
+  assert.equal(found.jobId,'42-19-1')
+  assert.equal(found.stage,'preparation')
+  assert.equal(readFileSync(posts,'utf8').trim().split('\n').length,1)
+  assert.equal((await f.tool('submit_mission',task)).structuredContent.missionId,missionId)
+})
+
+test('registered existing issue intake survives a tracker outage and releases a rejected ticket',async t=>{
+  const f=fixture(t,[],true)
+  const tracker=join(f.root,'docker')
+  writeFileSync(tracker,`#!/bin/sh
+case "$5" in
+  repos/example/demo) echo '{"id":42,"full_name":"example/demo"}' ;;
+  */issues/7) echo '{"number":7,"pull_request":{}}' ;;
+  */issues/8) test "$AVAILABLE" = yes || exit 1
+    echo '{"number":8,"html_url":"https://github.com/example/demo/issues/8"}' ;;
+  *) exit 1 ;;
+esac
+`,{mode:0o700})
+  const run=available=>execFileSync(process.execPath,[script('mission-service.mjs'),'tick',join(f.root,'registration.json')],
+    {env:{...process.env,PATH:f.root+':'+process.env.PATH,AVAILABLE:available}})
+  const submit=async issue=>(await f.tool('submit_mission',{...submission,issue,requestId:'issue-'+issue})).structuredContent
+  const status=async missionId=>(await f.tool('mission_status',{missionId})).structuredContent
+  const rejected=await submit(7)
+  assert.equal(rejected.jobId,null)
+  run('yes')
+  assert.equal((await status(rejected.missionId)).stage,'blocked')
+  assert.equal(existsSync(join(f.state,'mission-1.json')),false)
+  const next=await submit(8)
+  assert.equal(next.stage,'admitted')
+  run('no')
+  assert.equal((await status(next.missionId)).jobId,null)
+  assert.equal((await submit(8)).missionId,next.missionId)
+  run('yes')
+  assert.equal((await status(next.missionId)).jobId,'42-8-1')
+  assert.equal((await status(rejected.missionId)).jobId,null)
+  const obsolete={missionId:next.missionId,expectedRevision:1}
+  for (const [name,args] of [
+    ['retry_mission',{failureId:'previous-failure'}],
+    ['continue_repair',{head:'a'.repeat(40),blockerFile:'old',resolution:'Rechecked'}],
+    ['resolve_advisory',{head:'b'.repeat(40),pr:'old',fingerprint:'c'.repeat(64),resolution:'Rechecked'}]
+  ]) {
+    const result=await f.tool(name,{...obsolete,...args})
+    assert.equal(result.structuredContent.code,'stale_revision')
+    assert.equal(result.structuredContent.currentRevision,1)
+  }
+  assert.equal((await f.tool('retry_mission',{...obsolete,failureId:''})).structuredContent.code,'invalid_input')
+  const malformed=await f.tool('continue_repair',{...obsolete,head:'a'.repeat(40),blockerFile:'old',resolution:''})
+  assert.equal(malformed.structuredContent.code,'invalid_input')
+})
+
+test('a subscription survives temporary catalog and artifact failures on the same connection',async t=>{
+  const {spawn}=await import('node:child_process')
+  const {readFileSync,utimesSync}=await import('node:fs')
+  const {createInterface}=await import('node:readline')
+  const {once}=await import('node:events')
+  const {setTimeout:delay}=await import('node:timers/promises')
+  const f=fixture(t,[],true)
+  const accepted=(await f.tool('submit_mission',{...submission,requestId:'poll-recovery'})).structuredContent
+  f.verifyTicket()
+  const status=(await f.tool('mission_status',{missionId:accepted.missionId})).structuredContent
+  const uri='ew://mission/'+accepted.missionId+'/status'
+  const child=spawn(process.execPath,[script('mission-mcp.mjs'),'--service',join(f.root,'registration.json')])
+  t.after(()=>child.kill())
+  const lines=createInterface({input:child.stdout})
+  const next=async()=>JSON.parse((await once(lines,'line',{signal:AbortSignal.timeout(12000)}))[0])
+  const send=msg=>child.stdin.write(JSON.stringify(msg)+'\n')
+  const reply=async msg=>{const response=next();send(msg);return response}
+  await reply(initialize)
+  send(request('notifications/initialized'))
+  assert.deepEqual((await reply(request('resources/subscribe',{uri},4))).result,{})
+  assert.equal((await next()).params.uri,uri)
+  const revision=join(f.state,'mission-1.json')
+  for (const file of [revision,join(f.state,status.artifacts[0])]) {
+    const saved=readFileSync(file)
+    writeFileSync(file,'temporarily unreadable')
+    await delay(2500)
+    writeFileSync(file,saved)
+    const changed=new Date(Date.now()+1000)
+    utimesSync(revision,changed,changed)
+    const notification=await next()
+    assert.equal(notification.method,'notifications/resources/updated')
+    assert.equal(notification.params.uri,uri)
+  }
+  child.stdin.end()
+})
+
+test('supervisor retries preflight on the acknowledged task before creating one issue and job',async t=>{
+  const {readFileSync,readdirSync}=await import('node:fs')
+  const f=fixture(t,[],true)
+  const posts=join(f.root,'posts')
+  writeFileSync(join(f.root,'docker'),`#!/bin/sh
+case "$5" in
+  repos/example/demo)
+    test "$AVAILABLE" = yes || exit 1
+    echo '{"id":42,"full_name":"example/demo"}' ;;
+  api)
+    test "$2" = -i || exit 2
+    cat >/dev/null
+    echo POST >> "$POSTS"
+    echo '{"number":23}' ;;
+  *) exit 3 ;;
+esac
+`,{mode:0o700})
+  const tick=available=>execFileSync(process.execPath,[script('mission-service.mjs'),'tick',join(f.root,'registration.json')],
+    {env:{...process.env,PATH:f.root+':'+process.env.PATH,AVAILABLE:available,POSTS:posts}})
+  const args={repository:ticket.repository,requestId:'preflight',markdown:'Check the instructions.'}
+  const {missionId}=(await f.tool('submit_mission',args)).structuredContent
+  const status=async ()=>(await f.tool('mission_status',{missionId})).structuredContent
+  tick('no')
+  assert.equal((await status()).stage,'blocked')
+  assert.equal(existsSync(posts),false)
+  assert.ok(!readdirSync(f.state).some(name=>name.startsWith('create-')))
+  tick('yes')
+  assert.equal((await status()).jobId,'42-23-1')
+  const replay=(await f.tool('submit_mission',args)).structuredContent
+  assert.equal(replay.missionId,missionId)
+  assert.equal(replay.jobId,'42-23-1')
+  assert.equal(readFileSync(posts,'utf8'),'POST\n')
+  assert.deepEqual(readdirSync(f.state).filter(name=>/^mission-\d+\.json$/.test(name)),['mission-1.json'])
+})
+
+test('registered tool and resource status keep worker filesystem diagnostics in operator storage',async t=>{
+  const {readFileSync}=await import('node:fs')
+  const f=fixture(t,[],true)
+  const {missionId}=(await f.tool('submit_mission',{...submission,requestId:'failure-privacy'})).structuredContent
+  f.verifyTicket()
+  const registered=configuration(join(f.root,'registration.json'))
+  const path=join(f.root,'operator-only','private-input')
+  const job=join(f.state,'job-42-7-1.json')
+  writeFileSync(job,JSON.stringify({revision:1,failures:2}))
+  intakeTick(registered,()=>readFileSync(path))
+  const raw=JSON.parse(readFileSync(job,'utf8'))
+  assert.ok(raw.error.includes(path))
+  writeFileSync(join(f.state,'failure-1.md'),raw.error)
+  const tool=await f.tool('mission_status',{missionId})
+  const [resource]=await f.session(request('resources/read',{uri:'ew://mission/'+missionId+'/status'},8))
+  for (const reply of [tool,resource]) assert.ok(!JSON.stringify(reply).includes(f.root))
+  for (const status of [tool.structuredContent,JSON.parse(resource.result.contents[0].text)]) {
+    assert.equal(status.worker.revision,1)
+    assert.equal(status.worker.failureId,raw.failureId)
+    assert.match(status.worker.error,/operator/)
+    assert.equal(status.blocker,status.worker.error)
+    assert.equal(status.pendingNotification,status.worker.error)
+    assert.equal(status.lastFailure,status.worker.error)
+  }
+})
+
+test('merge approval is visible to subscribers, reconnecting clients and update filters before dispatch',async t=>{
+  const {spawn}=await import('node:child_process')
+  const {once}=await import('node:events')
+  const {createInterface}=await import('node:readline')
+  const {openStore,digest}=await import('./store.mjs')
+  const {saveRecipe}=await import('../.agents/skills/workflow-initiate/scripts/regression-settings.mjs')
+  const {saveDeliverySettings}=await import('../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs')
+  const f=fixture(t,[],true)
+  execFileSync('git',['init','-q',f.root])
+  const {missionId}=(await f.tool('submit_mission',{...submission,requestId:'merge-watch'})).structuredContent
+  f.verifyTicket()
+  const store=openStore(f.state,process.cwd(),false)
+  const {mission}=store.read(1)
+  const file=store.saveArtifact('fixture','Verified candidate')
+  const head='a'.repeat(40), pr='https://github.com/example/demo/pull/8'
+  const {revision:recipe}=saveRecipe(f.root,{runtime:'Node',dependencies:'none',build:'none',environment:'fixture',
+    readiness:'none',fixtures:'isolated',cleanup:'remove fixture',ci:'none',requirements:[{id:'smoke',command:'node smoke.mjs',expected:'ready'}]})
+  const policy={remote:'origin',host:'github.com',repository:ticket.repository,account:'owner',connection:'cli',base:'main',
+    ci:{mode:'blocking',checks:['Verify']},review:'blocking'}
+  saveDeliverySettings(f.root,policy)
+  Object.assign(mission,{stage:'delivered',ready:{file,base:'main',checkout:f.root},brief:file,plans:[{file,approved:file}],
+    candidates:[{file,evidence:file,sha:head,round:0,reviews:[{file,verdict:'Pass'}],
+      regression:[{file,validated:true,corroborated:true,executionVersion:3,outcome:'Pass',recipe,head,pr}]}],
+    delivery:[{file,head,pr,ci:'Passed',advisory:'Resolved',verificationEvidence:'c'.repeat(64)}]})
+  store.save(2,digest('verified delivery'),mission)
+  const get=async ()=>(await f.tool('mission_status',{missionId})).structuredContent
+  const before=await get()
+  const {evidenceId}=before.pendingDecision
+  const uri='ew://mission/'+missionId+'/status'
+  const child=spawn(process.execPath,[script('mission-mcp.mjs'),'--service',join(f.root,'registration.json')])
+  t.after(()=>child.kill())
+  const lines=createInterface({input:child.stdout})
+  const next=async()=>JSON.parse((await once(lines,'line',{signal:AbortSignal.timeout(15000)}))[0])
+  const send=msg=>child.stdin.write(JSON.stringify(msg)+'\n')
+  const reply=async msg=>{const result=next();send(msg);return result}
+  await reply(initialize)
+  send(request('notifications/initialized'))
+  await reply(request('resources/subscribe',{uri},4))
+  assert.equal((await next()).params.uri,uri)
+  const updatedSince=new Date(Date.parse(before.updatedAt)+1).toISOString()
+  assert.deepEqual((await f.tool('list_missions',{updatedSince})).structuredContent.missions,[])
+  const notification=next()
+  const approve=()=>f.tool('approve_merge',{missionId,expectedRevision:2,head,evidenceId})
+  assert.ok(!(await approve()).isError)
+  assert.equal((await notification).params.uri,uri)
+  const resource=await reply(request('resources/read',{uri},5))
+  const after=await get()
+  for(const status of [after,JSON.parse(resource.result.contents[0].text)]) {
+    assert.equal(status.revision,2)
+    assert.equal(status.pendingDecision,null)
+    assert.equal(status.pendingNotification,null)
+    assert.equal(status.mergeApproval.evidenceId,evidenceId)
+    assert.equal(status.updatedAt,status.mergeApproval.approvedAt)
+    assert.match(status.nextAction,/Awaiting builder/)
+    assert.equal(status.completion,null)
+  }
+  const listed=(await f.tool('list_missions',{updatedSince})).structuredContent.missions
+  assert.deepEqual(listed.map(m=>[m.missionId,m.updatedAt]),[[missionId,after.updatedAt]])
+  assert.ok(!(await approve()).isError)
+  assert.equal((await get()).updatedAt,after.updatedAt)
+  saveDeliverySettings(f.root,{...policy,review:'advisory'})
+  const changed=await get()
+  assert.equal(changed.revision,2)
+  assert.equal(changed.pendingDecision.kind,'merge')
+  assert.notEqual(changed.pendingDecision.evidenceId,evidenceId)
+  assert.equal(changed.mergeApproval,null)
+  child.stdin.end()
 })

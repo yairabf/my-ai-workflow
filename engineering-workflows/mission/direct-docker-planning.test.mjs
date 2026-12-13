@@ -7,6 +7,7 @@ import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import test from 'node:test'
 import {configuration,serviceCall,serviceTools,tick} from './service.mjs'
+import {planningHandoff} from './pi-planning.mjs'
 import {saveApprovalSettings} from './approval-settings.mjs'
 import {openStore,digest} from './store.mjs'
 
@@ -100,8 +101,10 @@ for(const failPlan of [false,true]) test(failPlan?'failed Plan records a worker 
     while(Date.now()<until){
       await delay(500)
       assert.ok(worker.exitCode===null && worker.signalCode===null)
-      const latest=store.read(store.revisions()[0]).mission
-      const checkpoint=join(state,'job-'+first.jobId+'.json')
+      const revision=store.revisions()[0]
+      if (!revision) continue
+      const latest=store.read(revision).mission
+      const checkpoint=join(state,'job-'+[latest.projectId,latest.number,latest.startedRevision].join('-')+'.json')
       if(!existsSync(checkpoint)) continue
       const job=JSON.parse(readFileSync(checkpoint))
       if(failPlan && job.failures){
@@ -125,12 +128,14 @@ for(const failPlan of [false,true]) test(failPlan?'failed Plan records a worker 
       if(completed.length<2) continue
       status=client('mission_status',ticket)
       const replay=client('submit_mission',request)
-      assert.equal(replay.jobId,first.jobId)
-      assert.equal(replay.revision,first.revision)
+      assert.equal(first.jobId,null)
+      assert.equal(replay.missionId,first.missionId)
+      assert.equal(replay.jobId,status.jobId)
+      assert.equal(replay.revision,latest.startedRevision)
       assert.ok(replay.replay)
       const again=client('mission_status',ticket)
       assert.deepEqual(again.pendingDecision,status.pendingDecision)
-      assert.equal(again.jobId,first.jobId)
+      assert.equal(again.jobId,status.jobId)
       assert.equal(again.activeRole,null)
       assert.equal(again.pendingDecision.kind,'plan')
       assert.ok(again.pendingDecision.revision>first.revision)
@@ -180,7 +185,7 @@ test('missing fixture checkout records worker failure before role dispatch',t=>{
   const status=serviceCall(config,serviceTools[1],ticket)
   assert.equal(status.worker.failures,1)
   assert.ok(status.worker.failureId)
-  assert.match(status.worker.error,/checkout/)
+  assert.match(status.worker.error,/stored diagnostics/)
   assert.equal(status.pendingDecision,null)
 })
 
@@ -196,4 +201,65 @@ test('worker cleanup handles an observed early exit',{timeout:5000},async ()=>{
   await closed
   await stopWorker(worker,closed)
   assert.equal(worker.exitCode,7)
+})
+
+test('Pi planning preserves a failed readiness receipt and denies implementation authority',async t=>{
+  const {config,file,root,store}=setup(t)
+  const projectRoot=join(root,'projects')
+  mkdirSync(projectRoot)
+  writeFileSync(file,JSON.stringify({...config,projectRoot,adapter:'direct-docker-pi-planning',
+    authVolume:'test-provider',piImage:'sha256:'+'b'.repeat(64)}))
+  const planning=configuration(file)
+  assert.throws(()=>serviceCall(planning,serviceTools[0],request),/Register the verified checkout/)
+  // Simulate a previously admitted job whose registration became unavailable.
+  const first=serviceCall(config,serviceTools[0],request)
+  await tick(planning)
+  const status=serviceCall(planning,serviceTools[1],ticket)
+  assert.equal(status.jobId,first.jobId)
+  assert.equal(status.stage,'preparation')
+  assert.match(status.worker.error,/stored diagnostics/)
+  const failure=JSON.parse(readFileSync(store.artifact(status.worker.receipt),'utf8'))
+  assert.equal(failure.failureId,status.worker.failureId)
+  assert.equal(failure.jobId,first.jobId)
+  const approval=serviceTools.find(tool=>tool.name==='approve_plan')
+  assert.throws(()=>serviceCall(planning,approval,{...ticket,expectedRevision:first.revision,plan:'plan-'+'a'.repeat(64)+'.md'}),/existing issues, status and retry only/)
+})
+
+test('direct planning turns role questions into actionable recoverable blockers',()=>{
+  for (const investigating of [true,false]) {
+    const document = '## Findings\nThe scope differs.\n## Question\nWhich suite is in scope?\n## Why it matters\nIt affects verification.'
+    assert.throws(()=>planningHandoff(investigating,'a'.repeat(40),'brief.md',document,'https://example.com'),
+      /Role blocked: Which suite is in scope/)
+  }
+})
+
+test('brief evidence must identify existing base lines or match the observed command result', async ()=>{
+  const {checkPlanningEvidence} = await import('./planning-evidence.mjs')
+  const verify = evidence => checkPlanningEvidence('\n## Verified findings\n- **Finding:** Reported result\n  - **Evidence:** '+evidence,
+    path=>{assert.equal(path,'README.md');return 'first\nsecond\n'},[{exit:0,output:'11 tests passed'}])
+  verify('file `README.md` lines 1-2')
+  verify('observation 1, exit 0, output "11 tests passed"')
+  for (const invalid of ['file `absent.txt` line 1','file `README.md` line 3','absent.txt:12',
+    'observation 2, exit 0, output "11 tests passed"','observation 1, exit 0, output "20 tests passed"'])
+    assert.throws(()=>verify(invalid))
+})
+
+test('trusted issue snapshot retains ticket-only criteria and rejects an unreadable issue', async t=>{
+  const {capturePlanningIssue} = await import('./pi-planning.mjs')
+  const {config,root,store}=setup(t)
+  const old=process.env.PATH
+  process.env.PATH=root+':'+old
+  t.after(()=>{process.env.PATH=old})
+  const gh=join(root,'gh')
+  const metadata={id:config.projectId,full_name:ticket.repository}
+  const issue={number:ticket.issue,html_url:'https://github.com/'+ticket.repository+'/issues/'+ticket.issue,
+    title:'Verify docs',body:'Ticket-only criterion: document CI parity.'}
+  writeFileSync(join(root,'repo.json'),JSON.stringify(metadata))
+  writeFileSync(join(root,'issue.json'),JSON.stringify(issue))
+  writeFileSync(gh,'#!/bin/sh\ncase "$4" in */issues/*) cat issue.json;; *) cat repo.json;; esac\n',{mode:0o700})
+  const mission={repository:ticket.repository,number:ticket.issue}
+  const ref=capturePlanningIssue(config,mission,root,store)
+  assert.match(readFileSync(store.artifact(ref),'utf8'),/Ticket-only criterion: document CI parity/)
+  writeFileSync(gh,'#!/bin/sh\ncase "$4" in */issues/*) exit 1;; *) cat repo.json;; esac\n')
+  assert.throws(()=>capturePlanningIssue(config,mission,root,store),/GitHub lookup failed/)
 })

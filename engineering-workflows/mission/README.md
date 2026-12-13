@@ -380,7 +380,7 @@ The SSH identity and trusted project registration establish scope. Submit the
 ticket's repository, issue, stable requestId and Markdown using `submit_mission`. Retrieve the
 exact pending plan with `mission_status`, then send its filename and observed
 revision to `approve_plan`. Reconnecting to the same registration returns the
-same job identifier. Read status for the active stage, stored diagnostics and
+same job identifier. Read status for the active stage, failure revision and identifier, and
 pending decision. Manual merge remains an operator decision for the reviewed PR
 head. Reuse server-owned settings for verification and delivery.
 
@@ -394,7 +394,7 @@ the normal conflict-preserving upgrade before selecting a different pack pin.
 
 Run both trusted service containers as the mission-state owner with access to the Docker socket group. Mount the same state directory and registration in both. Role containers receive neither the registration nor the socket.
 
-After three failures at one revision, inspect the stored diagnostic. Once the cause is addressed, call `retry_mission` with the repository, issue, expected revision and the worker’s failureId. An old grant cannot authorize another retry.
+After three failures at one revision, use the failure ID and revision from status to locate the raw diagnostic in the operator-owned job checkpoint. Once the cause is addressed, call `retry_mission` with the repository, issue, expected revision and the worker’s failureId. An old grant cannot authorize another retry.
 
 All registered submissions require a stable `requestId` and can optionally include
 `conversationId`. Keep the same identifiers, ticket and Markdown when retrying
@@ -479,7 +479,10 @@ For a manual merge, use the `pendingDecision` returned by `mission_status`.
 Call `approve_merge` with the repository, issue, `expectedRevision`, `head`
 and `evidenceId` from that decision. The server preserves the decision across
 reconnects and revalidates the saved evidence and live merge gates before any
-merge request. A new mission revision or changed evidence identity requires a new
+merge request. Before the next supervisor tick, status reports the exact approval
+in `mergeApproval` with its `approvedAt` time and clears `pendingDecision`.
+The approval counts toward `updatedAt` in status and filtered mission lists.
+A new mission revision or changed evidence identity requires a new
 decision, even when the candidate head stays the same. Decisions are immutable
 and stored by evidence identity; older revision-only records authorize only
 matching evidence. Resource updates
@@ -554,3 +557,49 @@ For a dedicated installation, set `projectRoot` in its operator-owned service co
 Start an operator-only stdio endpoint with `node engineering-workflows/mission-mcp.mjs --operator-service CONFIG`. Call `register_project` with an absolute `checkout` path to adopt a Git root. Omit the path to reuse the existing mapping or clone at the numeric ID destination. A competing explicit path requires operator resolution. After an interrupted clone, inspect the destination and any reported lock before retrying. Keep operator launch access restricted to the trusted builder operator.
 
 The ordinary `--service CONFIG` endpoint exposes `inspect_project` with empty arguments when a project root is configured. Check the independent knowledge, execution and delivery results for missing inputs and recovery actions. Model discovery describes the local Pi catalog. An authenticated role smoke test belongs to runtime qualification. Existing service configurations continue to use their existing entry points.
+
+### Reconnecting to a registered mission
+
+Keep the `missionId` and `requestId` returned by `submit_mission`. A response with
+`stage: admitted` and a null job ID confirms the durable project reservation.
+The supervisor verifies an existing issue or reconciles creation of a new issue
+before assigning the job ID. A tracker outage is recoverable on the same mission.
+A rejected issue remains visible and releases admission for a corrected request.
+Disconnecting the client does not cancel intake. Replay the same request ID
+and normalized task to recover its identity after a lost acknowledgement.
+A different task needs its own request ID.
+
+Call `list_missions` with optional `stage` and `updatedSince` filters.
+Pass a returned mission ID to `mission_status`, or read
+`ew://mission/<missionId>/status`. Poll after reconnecting to a subscription.
+Status lists artifact IDs. Pass the mission ID, artifact ID and optional
+revision to `get_mission_artifact` to retrieve verified Markdown and SHA-256.
+Decision tools accept a mission ID or repository and issue together with
+the revision and evidence required by the decision.
+
+A trusted registration can restrict its connection with `clientPermissions`
+containing any subset of `read`, `submit` and `decide`. Existing registrations
+default to all three. The server reloads the registration on each operation.
+Operator registration and adapter-specific decisions retain their own gates.
+
+### Initialize a registered project
+
+On the operator endpoint, call `initialize_project` with `{}`. It reports the repository ID, template provenance, current revision and unresolved knowledge areas. Supply one public project decision as `{area, answer, expectedRevision}`. Each accepted answer survives a disconnect. Answers are intended for the project's documentation. Use the runtime's sign-in flow for credentials.
+
+Inspect the complete diff, base commit, destination and proposed branch. To open the initialization PR, send `{approveDigest, expectedRevision}` for that exact preview. Refresh the preview after a changed answer or base. For an empty upstream, first authorize an operator to create an empty initial commit on the named default branch. Fetch the verified base and preview again. Branch and PR retries reconcile their identities. Review and merge the PR using the project's existing policy.
+
+The generic source is the packaged template directory from `create-ai-blueprint@1.17.0`, upstream revision `4815081ef113aaebae829446c4ac526eebefb129`. Preparation uses its project and build worksheets, overview fingerprint and agent instructions. The local Blueprint manifest at implementation time was 1.16.1. The overview and onboarding conventions compared byte-for-byte with 1.17.0. The newer adoption convention removes placeholder commands and the onboarding marker and replaces the sample project title when preparing new instructions. Existing project settings and authored documents take precedence.
+
+Call `initialize_project` with `{"runtimeAction":"inspect"}` to see the configured models, delivery settings, regression recipe, permissions, settings digest and independent readiness results. To explicitly change one setting, use `save-models`, `save-delivery`, `save-recipe` or `save-permissions` with the reviewed `value` and current digest. These actions use the existing Initiate and approval helpers. Supply the current `settingsDigest` with each explicit runtime action. `install` invokes the pinned workflow installer and stages missing Pi prerequisites outside the target. This action can fetch prerequisite packages and provision the Graphify CLI. `confirm-execution` makes authenticated Pi smoke calls in the configured role environment. `confirm-delivery` confirms the destination, recipe and permissions. Changed settings invalidate their matching confirmation. The direct Pi planning registration can prepare a read-only plan while delivery confirmation is pending. A waiting submission retains its request and mission IDs.
+
+### Private implementation and review on Windows
+
+Use a dedicated test registration with `adapter` set to `direct-docker-pi-private`, a separate state directory, checkout, process and registration root, and the verified image, Pi image and approved authentication volume. Record the source revision and artifact digest. Confirm manual plan approval, the registered checkout, selected role models and authenticated execution via Initiate. The planning adapter retains its original permissions.
+
+Before starting, record the authoritative checkout HEAD, refs, status and digests of changed files, and a path and digest manifest for the Feature 27 acceptance records. Use the service endpoint for the isolated registration to submit an existing benign pilot documentation issue. Save its mission ID. Retrieve the exact pending plan, revision and digest. Have the human approve that revision through `approve_plan`, then disconnect. The supervised service continues from the saved decision.
+
+Reconnect to that mission and compare the approved artifact with the recorded decision. Check the private mission directory under the state root for attempt records and matching Git packs with SHA-256 receipts. Confirm the implementer and reviewer used separate sessions, writer removal preceded inspection, the restored SHA and verification results match, and the independent review passed for that commit. Verify the documented change and denied reviewer writes. Delivery is the terminal handoff for this adapter. Inspect retained failed volumes before authorizing a retry with the current revision and failure ID. Keep recovery data outside disposable containers.
+
+Compare the original checkout and acceptance manifests, verify zero publication effects and retain redacted receipts. Remove only disposable test resources after verified teardown. A missing human decision, unavailable provider or incomplete receipt leaves acceptance pending.
+
+For the separate Docker fixture set `DOCKER_HOST` to the test builder endpoint and `EW_PRIVATE_TEST_IMAGE` to the verified Linux image ID with Git and a shell. Run `node --test engineering-workflows/mission/private-workspace.test.mjs`. The fixture uses a temporary Git project and scripted roles. Live acceptance additionally requires the registered authenticated Pi run above.

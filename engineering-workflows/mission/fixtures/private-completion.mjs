@@ -72,7 +72,7 @@ export async function exerciseCompletion({ctx,execute,git,upstream,url}) {
     if (args.includes('PUT')) {
       writes++
       assert.ok(args.includes('sha='+head) && args.includes('merge_method=squash'))
-      git('merge','--squash',head)
+      git('-c','user.name=Demo','-c','user.email=demo@example.test','merge','--squash',head)
       git('-c','user.name=Demo','-c','user.email=demo@example.test','commit','-m','Squash')
       mergeCommit = git('rev-parse','HEAD')
       throw Error('Lost response')

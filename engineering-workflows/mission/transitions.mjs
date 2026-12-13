@@ -334,7 +334,7 @@ function regression(mission, text, store) {
 
 // Keep automatic evidence collection bounded per candidate, including across service restarts.
 export function trustedClassification(mission) {
-  const observation = mission.delivery.at(-1)
+  const observation = mission.delivery?.at(-1)
   return observation?.receipt && observation.classificationRequired && observation.head === mission.candidates.at(-1)?.sha
     ? observation : null
 }

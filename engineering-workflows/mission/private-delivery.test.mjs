@@ -80,6 +80,7 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     let verdict = 'wait'
     let liveTarget = 'main'
     let duplicate = false
+    let retargetOnRepairRecheck = false
     let interruptBeforePush = true
     let hostObservations = 0
     let reviewRun = 1
@@ -135,7 +136,8 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
       }
       if (args[1] === 'checks') return '[]'
       if (args.at(-1) === '.headRefOid') return sha
-      if (args[1] === 'view' && pr) return JSON.stringify(live())
+      if (args[1] === 'view' && pr) return JSON.stringify(retargetOnRepairRecheck && !args.includes('-R')
+        ? {...live(),baseRefName:'other'} : live())
       throw new Error('Unexpected fixture command: '+args.join(' '))
     }
     const summarize = async(receipt,result) => {
@@ -252,6 +254,18 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     assert.equal(decision.cause,'delivery-classification')
     record(ctx.mission,'continue','https://github.com/example/demo/issues/25\n\n## Resolution\nApply the reviewed correction.',store)
     assert.equal(ctx.mission.stage,'repair')
+    git('checkout','--detach',sha)
+    git('-c','user.name=Demo','-c','user.email=demo@example.test','commit','--allow-empty','-m','Reviewed repair')
+    const repaired = git('rev-parse','HEAD')
+    checkpoint(worktree,repaired,basePack(checkout,repaired),{base,branch:privateBranch,approval,deliveryId:'policy',
+      revokedAt:new Date().toISOString(),results:[{sha:repaired,exit:0}]})
+    ctx.mission.candidates.push({...ctx.mission.candidates[0],sha:repaired,round:1,
+      reviews:[{file:store.saveArtifact('review','The exact repair passed independent review.'),verdict:'Pass'}]})
+    ctx.mission.stage = 'delivery'
+    retargetOnRepairRecheck = true
+    await assert.rejects(runPrivateDelivery(ctx,handoff,execute),/PR identity, target or reviewed head changed/)
+    assert.equal(pushes,2)
+    assert.equal(creates,1)
 
   })
 }

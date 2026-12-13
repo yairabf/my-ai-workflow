@@ -143,6 +143,7 @@ export function publishCandidate(m, store, bundle, disposition, trusted) {
       // A head changed on GitHub follows the fresh-review path below.
       const earlier = m.candidates.slice(0, -1).some((record) => record.sha === previous.head)
       if (earlier) {
+        trusted?.verifyPR(pr,branch,previous.head)
         git('init', '--bare', '-q', '.')
         git('fetch', '--no-tags', bundle, 'HEAD')
         if (git('rev-parse', 'FETCH_HEAD') !== c.sha) throw new Error('Bundle differs from the reviewed commit.')

@@ -213,7 +213,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const diagnostic = checkpoint(config,found.mission).data
     const privateRefresh = privatePi(config) && privateDeliveryStage(found.mission.stage)
     const refreshBlocked = privateRefresh && diagnostic.revision === found.revision &&
-      (diagnostic.roleBlocked || diagnostic.preparationBlocker)
+      (diagnostic.roleBlocked || diagnostic.preparationBlocker || diagnostic.deliveryRefreshBlocked)
     const currentDelivery = Boolean(candidate && delivery?.head === candidate.sha && !delivery.changed &&
       !refreshBlocked && !(privateRefresh && deliveryPrerequisite(found.mission)))
     status.regression = regression ?? null
@@ -388,7 +388,11 @@ export function tick(config, execute=execFileSync, tracker=registeredTracker(con
   if (paused || !runnable(store,mission,decision)) return
   const failures=data.revision===revision && !granted ? data.failures ?? 0 : 0
   const run={revision,failures,startedAt:new Date().toISOString(),stage:mission.stage,approvedPlan:mission.plans.at(-1)?.approved ?? null}
-  if (privatePi(config) && postPlan) run.owner = randomUUID()
+  if (privatePi(config) && postPlan) {
+    run.owner = randomUUID()
+    if (privateDeliveryStage(mission.stage) && data.revision === revision &&
+        (data.roleBlocked || data.deliveryRefreshBlocked)) run.deliveryRefreshBlocked = true
+  }
   save(path,run)
   function advanced() {
     const latest = current(config)

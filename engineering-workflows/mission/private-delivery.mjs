@@ -100,6 +100,14 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync)
           requireInput(!trusted.listPRs(gh,identity.branch,'url').length,
             'A matching PR appeared during publication. Refresh before creating another.')
         }
+        if (effect === 'push' && old) {
+          const previous = mission.delivery.at(-1)
+          const live = JSON.parse(gh('pr','view',previous.pr,'--json',
+            'url,state,headRefOid,headRefName,headRepositoryOwner,headRepository,baseRefName'))
+          requireInput(live.url.toLowerCase() === previous.pr.toLowerCase(),
+            'The repair PR differs from the saved publication.')
+          trusted.verifyPR(live,identity.branch,old)
+        }
         guard()
         const intent = JSON.stringify({projectId:identity.projectId,repository:identity.repository,
           issue:identity.issue,start:identity.start,base:identity.base,baseBranch:identity.baseBranch,
@@ -131,10 +139,10 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync)
           return JSON.parse(read('pr','view',String(pr.number),'-R',identity.repository,'--json',fields))
         })
       },
-      verifyPR(pr,branch) {
+      verifyPR(pr,branch,expected = identity.candidate) {
         const url = new URL(pr.url)
         const [,repository,number] = /^\/([\w.-]+\/[\w.-]+)\/pull\/([1-9][0-9]*)$/.exec(url.pathname) ?? []
-        requireInput(pr.state === 'OPEN' && pr.headRefOid === identity.candidate &&
+        requireInput(pr.state === 'OPEN' && pr.headRefOid === expected &&
           pr.headRefName === branch && pr.baseRefName === identity.baseBranch &&
           (pr.headRepositoryOwner?.login+'/'+pr.headRepository?.name).toLowerCase() === identity.repository &&
           url.origin === 'https://github.com' && !url.username && !url.password && !url.search && !url.hash &&

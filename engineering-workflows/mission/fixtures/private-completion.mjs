@@ -4,7 +4,7 @@ import {clientCall} from '../client-access.mjs'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {join} from 'node:path'
-import {mkdirSync,mkdtempSync,rmSync,readFileSync,writeFileSync} from 'node:fs'
+import {existsSync,mkdirSync,mkdtempSync,rmSync,readFileSync,writeFileSync} from 'node:fs'
 import {digest} from '../store.mjs'
 import {tick} from '../service.mjs'
 import {advanceDelivery} from '../private-completion.mjs'
@@ -61,7 +61,12 @@ export async function exerciseCompletion({ctx,execute,git,upstream,url}) {
   const status = ()=>clientCall(config,false,'mission_status',{})
   const path = join(store.root,'job-101-25-1.json')
   let writes = 0, attempts = 0, mergeCommit, conflict = false, race = false
+  let squashAllowed = true
   const remote = (bin,args,options)=>{
+    if (bin==='gh' && args[1]==='repos/'+repository) {
+      const repo = JSON.parse(execute(bin,args,options))
+      return JSON.stringify({...repo,allow_squash_merge:squashAllowed})
+    }
     if (bin==='git' && args.includes('fetch'))
       return execFileSync(bin,['fetch','--no-tags',checkout,mergeCommit],options)
     if (args.includes('PUT')) {
@@ -126,6 +131,16 @@ export async function exerciseCompletion({ctx,execute,git,upstream,url}) {
   race = true
   retry(await step())
   race = false
+  for (const permission of [false,undefined]) {
+    squashAllowed = permission
+    const denied = await step()
+    assert.match(denied.blocker,/permits squash merges/)
+    assert.equal(denied.prUrl,url)
+    assert.equal(writes,0)
+    assert.equal(existsSync(join(store.root,'private-merge-'+mission.startedRevision+'.json')),false)
+    retry(denied)
+  }
+  squashAllowed = true
   assert.equal(writes,0)
   const pending = await step()
   assert.equal(pending.stage,'merged_pending_verification',JSON.stringify(pending.worker))

@@ -51,6 +51,9 @@ Use feature-level review with checkpoint commits disabled. Keep each step workin
 8. [x] **Repair F-46 and F-48 through F-50.** Validate all repeated exits, distinguish setup and teardown failures from reproduced defects, carry safe diagnoses to status and repair, and refresh an existing PR after confirmed settings changes.
    **Done when** both regression paths reject malformed evidence and invalid defect attribution, repair receives the matching check, status identifies the blocker, and a reconfirmed PR refreshes without republishing or retaining stale merge authority. Run Verify.
 
+9. [x] **Repair F-51.** Recheck current repository permission for squash under the merge lock before persisting intent.
+   **Done when** the offline delivery fixture observes zero intents and zero writes with denied or missing permission, then one merge after restoration, and Verify passes.
+
 ## Files / areas
 
 Paths below are relative to engineering-workflows/ unless noted.

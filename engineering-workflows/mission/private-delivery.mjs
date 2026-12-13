@@ -96,6 +96,7 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync,
       requireInput(account === settings.settings.account && repo.id === identity.projectId &&
         repo.full_name?.toLowerCase() === identity.repository && repo.permissions?.push === true &&
         repo.default_branch === identity.baseBranch,'Confirm the registered publication account and repository.')
+      return repo
     }
     let liveBase
     function observeBase() {
@@ -237,7 +238,7 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync,
         confirmObservation(result)
         if (onCurrent) {
           guard()
-          return onCurrent({pack,identity,liveBase,gh,result})
+          return onCurrent({pack,identity,liveBase,gh,result,authorize})
         }
         return null
       }

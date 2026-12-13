@@ -123,6 +123,8 @@ function requestMerge(ctx,current,summary,authority,handoff) {
       pr.html_url?.toLowerCase() === summary.pr.toLowerCase() && settings.mergeMethod === 'squash' &&
       (pr.mergeable_state === 'clean' || settings.settings.ci.mode === 'non-blocking' && pr.mergeable_state === 'unstable'),
     'Recheck PR identity, merge conflicts, required checks and branch rules.')
+    requireInput(current.authorize().allow_squash_merge === true,
+      'Confirm the registered repository permits squash merges before retrying.')
     guard()
     requireInput(JSON.stringify(authorityFor(ctx,summary)) === JSON.stringify(authority),'Merge authority changed.')
     const intent = {...identity,...summary,authority,handoff,endpoint,liveBase,account:settings.settings.account,

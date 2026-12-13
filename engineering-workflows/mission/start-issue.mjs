@@ -1,3 +1,4 @@
+import {isDirectPi} from './pi-runtime.mjs'
 import { approvalChoices, manualPlanAction, withApprovalLock } from './approval-settings.mjs'
 import { completion } from './lifecycle.mjs'
 import { execFileSync } from 'node:child_process'
@@ -15,7 +16,7 @@ export function registeredGh(config, ...args) {
     if (args[0] !== 'api' || args[1] !== 'repos/' + config.repository) throw new Error('Unsupported fixture lookup.')
     return JSON.stringify({id:0,full_name:config.repository})
   }
-  if (config.adapter === 'direct-docker-pi-planning')
+  if (isDirectPi(config))
     return execFileSync('gh',args,{encoding:'utf8',stdio:['ignore','pipe','pipe']})
   return execFileSync('docker', ['exec', config.writer, 'gh', ...args], {
     encoding:'utf8', stdio:['ignore','pipe','pipe'], maxBuffer:32*1024*1024,
@@ -268,7 +269,7 @@ export function startMission(config, store, args, previous, tracker) {
   if (created && created.previous !== admitted) throw blocked()
   const key = identity(config.repository, created?.issue ?? args.issue, config.projectId)
   const submit = () => submitRequest(store,key,args,admitted,id,text)
-  if (config.adapter !== 'direct-docker-pi-planning') return submit()
+  if (!isDirectPi(config)) return submit()
   return withApprovalLock(store,config.repository,() => {
     if (approvalChoices(store,config.repository,config.projectId).plan)
       throw new InputError(manualPlanAction,'preparation_required')

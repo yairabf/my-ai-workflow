@@ -85,7 +85,10 @@ function change(store, command, payload, previous, remote, gh) {
       const decision = planDecision(store, mission, remote, gh)
       requireInput(decision.allowed, decision.reason)
       approve(mission, payload[0], store, 'Advance project grant ' + decision.grant)
-    } else approve(mission, payload[0], store)
+    } else {
+      approve(mission, payload[0], store)
+      mission.plans.at(-1).humanDecisionRevision = previous
+    }
   }
   if (store.save(latest + 1, request, mission)) return { revision: latest + 1, replay: false }
   if (store.read(latest + 1).request === request) return { revision: latest + 1, replay: true }

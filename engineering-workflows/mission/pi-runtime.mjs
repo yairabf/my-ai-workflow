@@ -1,3 +1,6 @@
+export const privatePi = config => config.adapter === 'direct-docker-pi-private'
+export const isDirectPi = config => privatePi(config) || config.adapter === 'direct-docker-pi-planning'
+
 // Mount only the operator-selected provider credential file in the Pi process.
 // The role workspace uses a separate container with networking disabled.
 export function providerOptions(config) {

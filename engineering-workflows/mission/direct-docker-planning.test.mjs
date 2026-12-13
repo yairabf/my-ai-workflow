@@ -210,7 +210,9 @@ test('Pi planning preserves a failed readiness receipt and denies implementation
   writeFileSync(file,JSON.stringify({...config,projectRoot,adapter:'direct-docker-pi-planning',
     authVolume:'test-provider',piImage:'sha256:'+'b'.repeat(64)}))
   const planning=configuration(file)
-  const first=serviceCall(planning,serviceTools[0],request)
+  assert.throws(()=>serviceCall(planning,serviceTools[0],request),/Register the verified checkout/)
+  // Simulate a previously admitted job whose registration became unavailable.
+  const first=serviceCall(config,serviceTools[0],request)
   await tick(planning)
   const status=serviceCall(planning,serviceTools[1],ticket)
   assert.equal(status.jobId,first.jobId)

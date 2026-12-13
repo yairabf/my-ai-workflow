@@ -204,3 +204,11 @@ Local verification on base `7b5c5c6` passed all 73 tests in builder `handoff` an
 **Why it matters:** Inspection of the version 999 fixture returns a generic migration message. An operator must open the registry file to determine the recorded version, despite the spec requiring it in the report when available.
 **Suggested fix:** Include the numeric schema version when present and assert its presence in the existing fixture diagnostic.
 **Resolution:**
+
+### F-52 [P2] open - Post-merge status hides the delivery setting that prevents verification
+
+**File:** engineering-workflows/mission/service.mjs:171-172,266,284-298,313-318
+**Found:** 2026-12-14 by /audit independent current (scope: current, lenses: quality, tests)
+**Why it matters:** With a confirmed merge and a changed configured base, the worker correctly pauses for a delivery prerequisite. The merge status then overwrites the reason. In an offline AT-09 variant, both blocker and nextAction said to verify the commit, with no active role or failure ID. Restoring the original delivery setting allowed verification to resume. The receipt and single merge were preserved.
+**Suggested fix:** Preserve the delivery prerequisite in the blocker and next action while showing the recorded merge and pending verification. Cover a changed base after confirmation, then restore the setting and assert verification resumes without another merge.
+**Resolution:**

@@ -1,4 +1,5 @@
 export const privatePi = config => config.adapter === 'direct-docker-pi-private'
+export const privateDeliveryStage = stage => stage === 'delivery' || stage === 'regression'
 export const isDirectPi = config => privatePi(config) || config.adapter === 'direct-docker-pi-planning'
 
 // Mount only the operator-selected provider credential file in the Pi process.

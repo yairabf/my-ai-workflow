@@ -117,6 +117,11 @@ export function repairEvidence(candidate) {
 export function repairPause(mission) {
   if (mission.stage !== 'repair-paused') return null
   const candidate = mission.candidates.at(-1)
+  const review = candidate.reviews.at(-1)
+  if (trustedClassification(mission) && review?.verdict === 'Changes requested') {
+    return {cause:'delivery-classification',head:candidate.sha,blockerFile:review.file,
+      diagnosis:'The independent review confirmed blocking PR findings.'}
+  }
   const note = mission.notes.at(-1)
   const deliberate = note?.kind === 'repair-blocked' && note.head === candidate.sha && note.repair === repairEvidence(candidate) && note.round === mission.round
   return {
@@ -211,6 +216,8 @@ function review(mission, text, store) {
     mission.stage = 'delivery'
   } else if (verdict === 'Blocked') {
     mission.stage = 'review-blocked'
+  } else if (trustedClassification(mission)) {
+    mission.stage = 'repair-paused'
   } else {
     delete candidate.deliveryRepair
     if (candidate.round) mission.failedRepairs++
@@ -276,6 +283,18 @@ function delivery(mission, text, store, kind = 'delivery') {
   if (explicit) requireInput(field(text, 'Delivery readiness') === (outcome === 'ready' ? 'Pass' : 'Pending') &&
     (outcome !== 'ready' || deliveryReady(policy,ci,advisory)), 'Delivery outcome does not match readiness evidence.')
   mission.delivery.push({ file, pr, head, ci, outcome, ciPolicy: policy?.ci.mode, verificationChecks, verificationEvidence, advisory, advisoryEvidence, changed, findings, resolutionRecovery: recovery, resolutionBlocker: /^\*\*Thread resolution blocker:\*\* /m.test(text) ? field(text, 'Thread resolution blocker') : undefined })
+  if (/^\*\*Trusted delivery receipt:\*\* /m.test(text)) {
+    const receipt = field(text,'Trusted delivery receipt')
+    const handoff = field(text,'PR role handoff')
+    const evidence = JSON.parse(readFileSync(store.artifact(receipt),'utf8'))
+    const summary = JSON.parse(readFileSync(store.artifact(handoff),'utf8'))
+    requireInput(evidence.projectId === mission.projectId && evidence.repository === mission.repository &&
+      evidence.issue === mission.number && evidence.start === mission.startedRevision &&
+      evidence.candidate === candidate.sha && evidence.review === candidate.reviews.at(-1)?.file &&
+      evidence.pr === pr && evidence.outcome === outcome && summary.receipt === receipt &&
+      summary.session === evidence.session,'Trusted delivery receipt differs from this observation.')
+    Object.assign(mission.delivery.at(-1),{receipt,handoff,observation:evidence.evidence, blocker:evidence.reason})
+  }
   if (changed) mission.stage = 'delivery-head-changed'
   else if (mission.stage !== 'regression-blocked') mission.stage = outcome === 'ready' ? (currentRegression(mission) ? 'delivered' : 'regression') : 'delivery'
 }
@@ -314,8 +333,14 @@ function regression(mission, text, store) {
 }
 
 // Keep automatic evidence collection bounded per candidate, including across service restarts.
+export function trustedClassification(mission) {
+  const observation = mission.delivery?.at(-1)
+  return observation?.receipt && observation.classificationRequired && observation.head === mission.candidates.at(-1)?.sha
+    ? observation : null
+}
+
 export function needsReviewEvidence(mission) {
-  return mission.stage === 'review-blocked' && !mission.notes.some(note =>
+  return mission.stage === 'review-blocked' && !trustedClassification(mission) && !mission.notes.some(note =>
     note.kind === 'worker-evidence' && note.candidateIndex === mission.candidates.length - 1)
 }
 

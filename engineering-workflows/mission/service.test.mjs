@@ -938,3 +938,35 @@ test('one polling snapshot serves every subscribed selector',async t=>{
     syncBuiltinESMExports()
   }
 })
+
+test('private delivery refresh blocks stale readiness at the regression handoff', async t => {
+  const {execFileSync}=await import('node:child_process')
+  const {openStore,digest}=await import('./store.mjs')
+  const {saveDeliverySettings}=await import('../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs')
+  const dir=mkdtempSync(join(tmpdir(),'ew-private-refresh-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101,adapter:'direct-docker-pi-private'}
+  execFileSync('git',['init','-q',dir])
+  saveDeliverySettings(dir,{remote:'origin',host:'github.com',repository:config.repository,
+    account:'fixture',connection:'cli',base:'main',ci:{mode:'blocking',checks:['Verify']},review:'skip'})
+  const store=openStore(config.state,process.cwd(),true)
+  const artifact=store.saveArtifact('fixture','Recorded fixture evidence')
+  const head='a'.repeat(40)
+  store.save(1,digest('private delivery handoff'),{projectId:101,repository:config.repository,number:7,
+    startedRevision:1,round:0,failedRepairs:0,file:artifact,notes:[],stage:'regression',
+    ready:{file:artifact,base:'main',checkout:dir},brief:artifact,plans:[{file:artifact,approved:artifact}],
+    candidates:[{file:artifact,evidence:artifact,sha:head,round:0,reviews:[{file:artifact,verdict:'Pass'}]}],
+    delivery:[{file:artifact,receipt:artifact,head,pr:'https://github.com/example/project/pull/8',ci:'Passed',outcome:'ready'}]})
+  const status=()=>serviceCall(config,serviceTools[1],{})
+  assert.equal(status().deliveryVerdict,'Pass')
+  // The fixture has no approved plan grant. The refresh reaches the private
+  // guard, which stops the worker before any external command can run.
+  await tick(config)
+  const blocked=status()
+  assert.equal(blocked.stage,'regression')
+  assert.equal(blocked.worker.roleBlocked,true)
+  assert.equal(blocked.deliveryVerdict,'Blocked')
+  assert.equal(blocked.verification.deliveryCurrent,false)
+  assert.equal(blocked.pendingDecision,null)
+  assert.match(blocked.blocker,/approval and owner/)
+})

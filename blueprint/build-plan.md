@@ -48,7 +48,7 @@
 - [x] 28. **Durable intake and client access** — Add durable admission, replay, mission lookup, artifacts and scoped decisions to the existing MCP service. (Depends on: 26; evidence: W6/W7, AT-06/07.)
 - [x] 29. **Project initialization** — Inspect knowledge, propose missing content and confirm runtime, permissions, models, delivery and regression settings. (Depends on: 26; evidence: W2/W3, AT-03/04/07.)
 - [x] 30. **Private implementation and review** — Grant scoped writes, preserve a recoverable candidate, revoke writes and run independent review. (Depends on: 27, 28; evidence: W4/W5, candidate and workspace tests.)
-- [ ] 31. **Trusted delivery** — Publish a reviewed branch, reconcile the matching PR and provide fresh evidence to isolated roles. (Depends on: 29, 30; evidence: W5/W7, AT-08/09.)
+- [x] 31. **Trusted delivery** — Publish a reviewed branch, reconcile the matching PR and provide fresh evidence to isolated roles. (Depends on: 29, 30; evidence: W5/W7, AT-08/09.)
 - [ ] 32. **Regression and completion** — Verify a clean PR head, enforce merge decisions and reconcile post-merge verification. (Depends on: 31; evidence: W5/W6, AT-09.)
 - [ ] 33. **Concurrent missions** — Scope store selection, dispatch, workspace ownership and status to each mission while retaining shared approval revocation. (Depends on: 28, 30; evidence: W4/W6, AT-10.)
 - [ ] 34. **Automatic recovery** — Reconcile interrupted sessions and external operations with bounded retries and persisted ownership. (Depends on: 32, 33; evidence: W6, AT-11/14.)

@@ -1,4 +1,4 @@
-import {isDirectPi,privatePi} from './pi-runtime.mjs'
+import {isDirectPi,privateDeliveryStage,privatePi} from './pi-runtime.mjs'
 import {privateStage} from './private-stage.mjs'
 import {initializationGaps} from './initialization-runtime.mjs'
 import {initializeProject,initializationTool} from './project-initialization.mjs'
@@ -210,7 +210,12 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const regression = candidate?.regression?.at(-1)
     const delivery = found.mission.delivery.at(-1)
     const review = candidate?.reviews.at(-1)
-    const currentDelivery = Boolean(candidate && delivery?.head === candidate.sha && !delivery.changed)
+    const diagnostic = checkpoint(config,found.mission).data
+    const privateRefresh = privatePi(config) && privateDeliveryStage(found.mission.stage)
+    const refreshBlocked = privateRefresh && diagnostic.revision === found.revision &&
+      (diagnostic.roleBlocked || diagnostic.preparationBlocker || diagnostic.deliveryRefreshBlocked)
+    const currentDelivery = Boolean(candidate && delivery?.head === candidate.sha && !delivery.changed &&
+      !refreshBlocked && !(privateRefresh && deliveryPrerequisite(found.mission)))
     status.regression = regression ?? null
     status.conversationIds = conversations(store,found.mission)
     const plan = record.current && status.stage === 'approval' ? registeredPlanDecision(config,store,found.mission) : null
@@ -219,13 +224,19 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     } : null
     if (plan && !plan.allowed) status.nextAction = plan.reason + ' ' + status.nextAction
     status.ci = currentDelivery ? delivery.ci : null
+    if (delivery?.receipt) {
+      status.deliveryReceipt = delivery.receipt
+      status.deliveryVerdict = currentDelivery && delivery.outcome === 'ready' ? 'Pass' : 'Blocked'
+      if (currentDelivery && delivery.blocker) status.nextAction = delivery.blocker
+    }
     status.verification = {
       head: candidate?.sha ?? null, review: review?.verdict ?? null,
       ci: status.ci, deliveryCurrent: currentDelivery,
       regressionCurrent: currentRegression(found.mission),
     }
-    const handedOff = privatePi(config) && status.stage === 'delivery'
-    const prerequisite = !handedOff && record.current && !completion(store,found.mission) && deliveryPrerequisite(found.mission)
+    const handedOff = privatePi(config) && ['regression','delivered'].includes(status.stage)
+    const prerequisite = (!handedOff || privateRefresh) && record.current &&
+      !completion(store,found.mission) && deliveryPrerequisite(found.mission)
     if (!handedOff && record.current && !prerequisite && !completion(store,found.mission)) {
       const summary = mergeSummary(found.mission, found.revision, true)
       if (summary) {
@@ -262,8 +273,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
         ? 'Collect the missing evidence on the reviewed candidate and resubmit it for independent review.'
         : field(readFileSync(store.artifact(review.file), 'utf8'), 'Verdict')
     }
-    if (handedOff) status.nextAction = 'Private review passed for '+candidate.sha+'. Await trusted delivery.'
-    const diagnostic = checkpoint(config,found.mission).data
+    if (handedOff && currentDelivery) status.nextAction = 'Trusted delivery passed for '+candidate.sha+'. Await formal regression.'
     const job = {}
     for (const field of ['revision','stage','failures','roleBlocked','failureId','startedAt','finishedAt','nextAttempt','approvedPlan','receipt']) {
       if (Object.hasOwn(diagnostic,field)) job[field]=diagnostic[field]
@@ -275,7 +285,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const paused = !status.completion && job.revision === found.revision && (job.roleBlocked || job.failures >= 3)
     const preparationBlocker = diagnostic.revision === found.revision && diagnostic.preparationBlocker
     if (preparationBlocker) status.nextAction = preparationBlocker
-    const operationalBlocker = preparationBlocker || prerequisite || resolutionBlocker || plan?.operational || advisory ||
+    const operationalBlocker = preparationBlocker || prerequisite || (currentDelivery && delivery?.blocker) || resolutionBlocker || plan?.operational || advisory ||
       (status.stage === 'review-blocked' && !needsReviewEvidence(found.mission)) ||
       (status.stage === 'repair-paused' && (privatePi(config) || !needsRepairDiagnosis(found.mission))) ||
       ['investigation-waiting','planning-waiting','regression-blocked'].includes(status.stage)
@@ -353,7 +363,7 @@ export function tick(config, execute=execFileSync, tracker=registeredTracker(con
   if (!mission) return
   const postPlan = !['preparation','investigation','planning'].includes(mission.stage)
   if (isDirectPi(config) && postPlan && !(privatePi(config) &&
-      ['implementation','repair','review','review-blocked'].includes(mission.stage))) return
+      (privateDeliveryStage(mission.stage) || ['implementation','repair','review','review-blocked'].includes(mission.stage)))) return
   const {path,data}=checkpoint(config,mission)
   const granted = data.failureId && existsSync(path + '.retry-' + data.failureId)
   const paused = data.revision === revision && !granted &&
@@ -378,12 +388,18 @@ export function tick(config, execute=execFileSync, tracker=registeredTracker(con
   if (paused || !runnable(store,mission,decision)) return
   const failures=data.revision===revision && !granted ? data.failures ?? 0 : 0
   const run={revision,failures,startedAt:new Date().toISOString(),stage:mission.stage,approvedPlan:mission.plans.at(-1)?.approved ?? null}
-  if (privatePi(config) && postPlan) run.owner = randomUUID()
+  if (privatePi(config) && postPlan) {
+    run.owner = randomUUID()
+    if (privateDeliveryStage(mission.stage) && data.revision === revision &&
+        (data.roleBlocked || data.deliveryRefreshBlocked)) run.deliveryRefreshBlocked = true
+  }
   save(path,run)
   function advanced() {
     const latest = current(config)
+    const delay = privatePi(config) && privateDeliveryStage(latest.mission.stage) && latest.mission.delivery.at(-1)?.receipt
+      ? 60000 : 10000
     save(path,{finishedAt:new Date().toISOString(),revision:latest.revision,stage:latest.mission.stage,failures:0,
-      approvedPlan:latest.mission.plans.at(-1)?.approved ?? null,nextAttempt:Date.now()+10000})
+      approvedPlan:latest.mission.plans.at(-1)?.approved ?? null,nextAttempt:Date.now()+delay})
   }
   function failed(error) {
     const latest=current(config)
@@ -407,7 +423,7 @@ export function tick(config, execute=execFileSync, tracker=registeredTracker(con
       : planStage(config,mission,store)
     return operation.then(payload => {
       if (postPlan && !owns()) return
-      changeMission(store,'record',payload,revision,true,(...args) => registeredGh(config,...args))
+      if (payload) changeMission(store,'record',payload,revision,true,(...args) => registeredGh(config,...args))
       advanced()
     }).catch(error => {
       if (!postPlan || owns()) failed(error)

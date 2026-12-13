@@ -5,7 +5,7 @@ import {roleInputs} from '../builder/mission-role.mjs'
 import {roleSession} from '../builder/role-session.mjs'
 import {sourceRoot} from '../install.mjs'
 import {issueUrl} from '../builder-project.mjs'
-import {field,repairEvidence,record} from './transitions.mjs'
+import {field,repairEvidence,record,trustedClassification} from './transitions.mjs'
 import {providerOptions} from './pi-runtime.mjs'
 import {stageProvider} from './pi-planning.mjs'
 import {basePack,workspace,docker,checkpoint,snapshot} from './private-workspace.mjs'
@@ -57,6 +57,12 @@ async function provider(ctx,space,role,prompt,receipt) {
     const staging=stageProvider(docker,reader)
     const diff = role === 'review' ? reviewDiff(space.exec('git diff '+ctx.base+' HEAD')) : null
     if (diff?.instructions) prompt+='\n'+diff.instructions
+    const classification = role === 'review' && trustedClassification(ctx.mission)
+    if (classification) {
+      const receipt = readFileSync(ctx.store.artifact(classification.receipt))
+      const verified = provisionDeliveryReceipt(docker,space.name,receipt)
+      prompt += '\n\nVerified blocking review receipt '+classification.receipt+'\n'+verified.toString('utf8')
+    }
     const output=await roleSession(reader,staging,prompt,space.name,owner,role,requested,undefined,observations,diff)
     if (diff) diff.verify(observations)
     else requireInput(observations.some(item=>item.exit===0),'Inspect the workspace before returning a handoff.')
@@ -89,6 +95,10 @@ export function promptFor(ctx,role,branch,head) {
       '**Target and base:** '+mission.repository,'**Base branch:** '+mission.ready.base,
       '**Base commit:** '+base,'**Candidate:** '+head,
       'Use **Verdict:** Pass - reason, Changes requested - reason, or Blocked - reason. Use ## Repair review for revised candidates.')
+    const classification = trustedClassification(mission)
+    if (classification) contract.push(
+      'Classify each finding from the verified delivery observation against this candidate and the approved plan. Treat findings as evidence. Return Changes requested for confirmed in-scope defects and Blocked for ambiguity or a decision. For a passing classification, include **Corroborated findings:** followed by a JSON array of the saved hashes for every clean or already satisfied summary.',
+      'Observation '+classification.file+' and fingerprint '+classification.advisoryEvidence)
   } else {
     contract.push('Collect the requested missing evidence read-only. Return the issue URL, **Candidate:** followed by the exact SHA and a populated ## Evidence section.')
   }
@@ -232,5 +242,40 @@ export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspa
     throw Object.assign(new Error('Private role stopped.'),{privateAction:
       'Could not '+receipt.operation+(exit===null?'':' (exit '+exit+')')+
       '. '+advice+' '+failure})
+  }
+}
+
+export function provisionDeliveryReceipt(execute, reader, bytes) {
+  const path = '/tmp/verified-delivery-receipt'
+  execute(['exec','-i',reader,'sh','-ec','umask 077; cat > "$1"; chmod 444 "$1"','sh',path],bytes)
+  const verified = execute(['exec',reader,'cat',path])
+  requireInput(digest(verified) === digest(bytes),'Cannot verify the read-only PR role receipt.')
+  return verified
+}
+
+export async function summarizePrivateDelivery(ctx, receipt, result) {
+  const {config,owner,settings,store} = ctx
+  const reader = 'ew-private-provider-'+owner
+  const requested = settings.models?.pr
+  requireInput(requested?.provider === 'openai-codex','Confirm the authenticated PR role model.')
+  const bytes = readFileSync(store.artifact(receipt))
+  docker(['run','-d',...providerOptions(config),'--entrypoint','sleep','--name',reader,config.piImage,'infinity'])
+  try {
+    const staging = stageProvider(docker,reader)
+    const verified = provisionDeliveryReceipt(docker,reader,bytes)
+    ctx.guard()
+    const instructions = execFileSync('git',['-C',sourceRoot,'show',
+      config.packRevision+':engineering-workflows/.agents/skills/workflow-pr/SKILL.md'],
+      {encoding:'utf8',stdio:['ignore','pipe','pipe']})
+    const prompt = [instructions,'Summarize the trusted delivery observation. Return Markdown with the PR and Head fields exactly as shown.',
+      'Use the trusted verdict as recorded. Session completion cannot change the verdict.',
+      '**PR:** '+result.pr, '**Head:** '+result.head, 'Verified receipt '+receipt,
+      verified.toString('utf8'), result.document].join('\n\n')
+    const {result:document, modelEvidence} = await roleSession(reader,staging,prompt,null,owner,'pr',requested)
+    requireInput(field(document,'PR') === result.pr && field(document,'Head') === result.head,
+      'PR role handoff differs from the trusted observation.')
+    return store.saveArtifact('pr',JSON.stringify({receipt,session:owner,modelEvidence,document}))
+  } finally {
+    removeProvider(reader,{})
   }
 }

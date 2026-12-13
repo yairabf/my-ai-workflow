@@ -180,6 +180,6 @@ export function handoffs(mission) {
     ...mission.notes.map((note) => note.file),
     ...mission.plans.flatMap((plan) => [plan.file, plan.approved]),
     ...mission.candidates.flatMap((candidate) => [candidate.file, candidate.evidence, candidate.requestedBy?.file, ...candidate.reviews.map((review) => review.file), ...(candidate.regression ?? []).map(result => result.file)]),
-    ...mission.delivery.map((result) => result.file),
+    ...mission.delivery.flatMap((result) => [result.file,result.receipt,result.handoff,result.observation]),
   ].filter((name) => name !== undefined)
 }

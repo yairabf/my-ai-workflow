@@ -2,9 +2,10 @@ import {readFileSync} from 'node:fs'
 import {implementationApproval} from './implementation-approval.mjs'
 import {inspectProject} from './project-inspection.mjs'
 import {initializationGaps,runtimeSnapshot} from './initialization-runtime.mjs'
+import {runPrivateDelivery} from './private-delivery.mjs'
 import {field} from './transitions.mjs'
 import {requireInput} from './store.mjs'
-import {privatePi} from './pi-runtime.mjs'
+import {privateDeliveryStage,privatePi} from './pi-runtime.mjs'
 
 export async function privateStage(config,mission,store,revision,owner,owns) {
   let action = 'Refresh the current mission and verify the human plan approval and owner.'
@@ -32,8 +33,11 @@ export async function privateStage(config,mission,store,revision,owner,owns) {
       requireInput(current.digest === approval.digest && current.decisionRevision === approval.decisionRevision &&
         latest.executionId === settings.executionId && latest.deliveryId === settings.deliveryId,action)
     }
-    const {runPrivateRole} = await import('./private-role.mjs')
-    const payload = await runPrivateRole({config,mission,store,revision,owner,approval,base,settings,guard,read,ready})
+    const context = {config,mission,store,revision,owner,approval,base,settings,guard,read,ready}
+    const {runPrivateRole, summarizePrivateDelivery} = await import('./private-role.mjs')
+    const payload = privateDeliveryStage(mission.stage)
+      ? await runPrivateDelivery(context,(receipt,result) => summarizePrivateDelivery(context,receipt,result))
+      : await runPrivateRole(context)
     guard()
     return payload
   } catch (error) {

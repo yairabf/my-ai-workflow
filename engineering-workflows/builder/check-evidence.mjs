@@ -9,9 +9,9 @@ function canonical(value) {
   return value
 }
 
-export function checkEvidence(head, checks, required, policy) {
+export function checkEvidence(head, checks, required, policy, includeAdvisory = false) {
   const sorted = records => records.map(record => JSON.stringify(canonical(record))).sort()
-  return digest(JSON.stringify([head, Array.isArray(checks) ? sorted(checks.filter(c => !isAdvisory(c))) : null,
+  return digest(JSON.stringify([head, Array.isArray(checks) ? sorted(includeAdvisory ? checks : checks.filter(c => !isAdvisory(c))) : null,
     Array.isArray(required) ? sorted(required) : null, canonical(policy)]))
 }
 

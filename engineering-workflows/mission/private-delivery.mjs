@@ -6,6 +6,7 @@ import {digest,InputError,publish,requireInput} from './store.mjs'
 import {snapshot} from './private-workspace.mjs'
 import {publishCandidate} from '../builder/delivery.mjs'
 import {checkEvidence} from '../builder/check-evidence.mjs'
+import {observeDeliveryAdvisory} from '../builder/advisory.mjs'
 import {deliveryEligibility} from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 
 function publicationEnvironment() {
@@ -182,11 +183,15 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync)
     authorize()
     verifyRemote()
     requireInput(observeBase() === liveBase,'The base changed during the final evidence refresh.')
+    const mode = settings.settings.review
+    const latestAdvisory = observeDeliveryAdvisory(gh,identity.repository,result.pr,result.head,fresh.checks,mode)
+    requireInput(latestAdvisory?.fingerprint === fresh.advisoryEvidence?.fingerprint,
+      'Advisory evidence changed during the final evidence refresh.')
     const latestPR = observePR(result.pr)
     trusted.verifyPR(latestPR,identity.branch)
     requireInput(latestPR.url.toLowerCase() === result.pr.toLowerCase() &&
-      checkEvidence(result.head,latestPR.statusCheckRollup,fresh.required,settings.settings) ===
-      checkEvidence(result.head,fresh.checks,fresh.required,settings.settings),
+      checkEvidence(result.head,latestPR.statusCheckRollup,fresh.required,settings.settings,mode !== 'skip') ===
+      checkEvidence(result.head,fresh.checks,fresh.required,settings.settings,mode !== 'skip'),
       'The PR checks changed during the final evidence refresh.')
     return [result.kind,result.document+'\n\n**Trusted delivery receipt:** '+receipt+'\n**PR role handoff:** '+handoff]
   } catch (error) {

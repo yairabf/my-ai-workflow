@@ -85,6 +85,7 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     let liveBase = upstream
     let advanceDuringRefresh = false
     let retargetDuringRefresh = false
+    let rerunReviewDuringRefresh = false
     let interruptBeforePush = true
     let hostObservations = 0
     let reviewRun = 1
@@ -128,6 +129,10 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
         if (retargetDuringRefresh) {
           liveTarget = 'other'
           retargetDuringRefresh = false
+        }
+        if (rerunReviewDuringRefresh) {
+          reviewRun++
+          rerunReviewDuringRefresh = false
         }
         return '[[]]'
       }
@@ -278,6 +283,11 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     assert.throws(()=>record(ctx.mission,'review',review('Pass - Clean',[]),store),/requires corroboration/)
     const observation = ctx.mission.delivery.at(-1)
     record(ctx.mission,'review',review('Pass - Clean',observation.findings.map(finding=>finding.evidence)),store)
+    await assert.rejects(runPrivateDelivery(ctx,receipt=>{
+      rerunReviewDuringRefresh = true
+      return handoff(receipt)
+    },execute),/Advisory evidence changed during delivery/)
+    reviewRun--
     const classified = await runPrivateDelivery(ctx,handoff,execute)
     assert.match(classified[1],/Advisory review:\*\* Resolved/)
     record(ctx.mission,...classified,store)

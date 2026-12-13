@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { field, matchesTicket } from '../mission/transitions.mjs'
 import { digest } from '../mission/store.mjs'
 import { join } from 'node:path'
-import { advisoryEvidence } from './advisory.mjs'
+import { advisoryEvidence, observeDeliveryAdvisory } from './advisory.mjs'
 import { parseVerificationChecks } from './verification.mjs'
 
 export function manualDelivery(m, policy = deliveryConfiguration(m, m.projectId !== undefined).policy) {
@@ -218,12 +218,8 @@ export function publishCandidate(m, store, bundle, disposition, trusted) {
     let observed = null
     let advisoryUnavailable = false
     if (head === c.sha && policy?.review !== 'skip') {
-      try {
-        observed = advisoryEvidence(gh, repo, pr.url, head, checks)
-      } catch (error) {
-        if (policy?.review !== 'advisory') throw error
-        advisoryUnavailable = true
-      }
+      observed = observeDeliveryAdvisory(gh, repo, pr.url, head, checks, policy?.review)
+      advisoryUnavailable = !observed
     }
     if (policy?.review === 'blocking' && observed && !observed.completedReview)
       observed.ready = false
@@ -310,6 +306,9 @@ export function publishCandidate(m, store, bundle, disposition, trusted) {
       if (live.headRefOid !== head || latestHost?.policyDigest !== hostEvidence?.policyDigest ||
           checkEvidence(head, live.statusCheckRollup, latestRequired, policy) !== checkEvidence(head, checks, required, policy))
         throw new Error('Verification evidence changed during delivery. Refresh delivery.')
+      if (trusted && policy.review !== 'skip' &&
+          observeDeliveryAdvisory(gh, repo, pr.url, head, live.statusCheckRollup, policy.review)?.fingerprint !== fingerprint)
+        throw new Error('Advisory evidence changed during delivery. Refresh delivery.')
       if (trusted || outcome.state === 'ready') verificationEvidence = checkEvidence(head, checks, required, policy)
     }
     const document = [

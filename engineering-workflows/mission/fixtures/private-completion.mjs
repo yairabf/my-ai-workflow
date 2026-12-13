@@ -111,6 +111,16 @@ export async function exerciseCompletion({ctx,execute,git,upstream,url}) {
   assert.notEqual(mergeCommit,head)
   assert.equal(pending.mergeCommit,mergeCommit)
   assert.throws(()=>approve(decision))
+  const confirmed = ctx.settings.recipe
+  ctx.settings.recipe = {...confirmed,revision:'unconfirmed'}
+  ctx.settings.deliveryConfirmed = false
+  const unconfirmed = await step()
+  assert.equal(unconfirmed.stage,'merged_verification_failed')
+  assert.equal(unconfirmed.mergeReceipt,pending.mergeReceipt)
+  assert.equal(attempts,0)
+  ctx.settings.recipe = confirmed
+  ctx.settings.deliveryConfirmed = true
+  retry(unconfirmed)
   const failed = await step()
   assert.equal(failed.stage,'merged_verification_failed',JSON.stringify(failed.worker))
   assert.equal(failed.mergeReceipt,pending.mergeReceipt)

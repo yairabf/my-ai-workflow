@@ -168,11 +168,8 @@ function integratedPack(ctx,merge,execute=execFileSync) {
 }
 
 function executionArtifact(store,session) {
-  // Only publish command identities and digests. The regression handoff contains
-  // corroborated excerpts. Raw workspace logs stay outside the client API.
-  const {commands,...execution} = session.execution
-  execution.commands = commands.map(({command,exit,output,sourceHead,finalHead})=>
-    ({commandDigest:digest(command),exit,outputDigest:digest(output),sourceHead,finalHead}))
+  // The supervisor has already replaced raw commands and output with digests.
+  const execution = session.execution
   return store.saveArtifact('post-merge-execution',JSON.stringify({execution,recipe:session.recipe,
     outcome:session.outcome,file:session.file,startedAt:session.startedAt,finishedAt:session.finishedAt}))
 }
@@ -181,9 +178,12 @@ async function verifyMerged(ctx,state,regress,execute) {
   const {store,mission,owner,settings,guard} = ctx
   const {merge,receipt} = state
   const attempt = {mergeReceipt:receipt,head:merge.head,mergeCommit:merge.mergeCommit,
-    session:owner,recipe:settings.recipe.revision,startedAt:new Date().toISOString()}
-  let reason = 'Verify the actual squash parent and merged tree.'
+    session:owner,recipe:settings.recipe?.revision,startedAt:new Date().toISOString()}
+  let reason = 'Confirm the current delivery settings and regression recipe in Initiate.'
   try {
+    requireInput(settings.deliveryConfirmed && settings.recipe?.recipe,reason)
+    guard()
+    reason = 'Verify the actual squash parent and merged tree.'
     const {parent,packBytes} = integratedPack(ctx,merge,execute)
     attempt.parent = parent
     reason = 'Check post-merge regression results and cleanup.'
@@ -192,6 +192,7 @@ async function verifyMerged(ctx,state,regress,execute) {
     requireInput(session?.merged && session.execution.head === merge.mergeCommit && session.execution.cleaned &&
       session.recipe === attempt.recipe && session.outcome === 'Pass','Post-merge verification did not pass.')
     guard()
+    requireInput(settings.deliveryConfirmed && settings.recipe.revision === attempt.recipe,'Refresh recipe confirmation.')
     attempt.regression = session.file
     attempt.execution = executionArtifact(store,session)
     const file = store.saveArtifact('complete',JSON.stringify({...attempt,finishedAt:new Date().toISOString()}))

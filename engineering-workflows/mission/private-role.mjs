@@ -281,19 +281,11 @@ export async function summarizePrivateDelivery(ctx, receipt, result, role='pr') 
 }
 
 export async function regressionSession(ctx,space,execution,merged) {
-  const {config,settings,mission,owner,store} = ctx
+  const {config,settings,owner} = ctx
   const reader = 'ew-private-provider-'+owner
   const requested = settings.models.regression
   requireInput(requested?.provider === 'openai-codex','Confirm the authenticated regression model.')
-  const resource = path => execFileSync('git',['-C',sourceRoot,'show',
-    config.packRevision+':engineering-workflows/.agents/skills/workflow-regression/'+path],
-  {encoding:'utf8',stdio:['ignore','pipe','pipe']})
-  const prompt = [resource('SKILL.md'),resource('references/regression-handoff.md'),
-    roleInputs(mission,store),issueUrl(mission),
-    merged ? 'Post-merge verification. Test the actual merge commit below, not the PR head.' : 'Formal PR regression.',
-    'Run the entire recipe locally, including setup, smoke and cleanup. Execute each requirement verbatim. Use scratch outside the read-only checkout. Report literal output excerpts. Report Blocked for gaps.',
-    JSON.stringify(settings.recipe),'PR: '+mission.delivery.at(-1).pr,'Session: '+owner,
-    'Measured identity: '+JSON.stringify(execution)].join('\n\n')
+  const prompt = regressionPrompt(ctx,execution,merged)
   docker(['run','-d',...providerOptions(config),'--entrypoint','sleep','--name',reader,config.piImage,'infinity'])
   try {
     const staging = stageProvider(docker,reader)
@@ -301,4 +293,19 @@ export async function regressionSession(ctx,space,execution,merged) {
     return await roleSession(reader,staging,prompt,space.name,owner,'regression',requested,
       observation=>execution.commands.push(observation))
   } finally { removeProvider(reader,execution) }
+}
+
+export function regressionPrompt(ctx,execution,merged) {
+  const {config,settings,mission,owner,store} = ctx
+  const resource = path => execFileSync('git',['-C',sourceRoot,'show',
+    config.packRevision+':engineering-workflows/.agents/skills/workflow-regression/'+path],
+  {encoding:'utf8',stdio:['ignore','pipe','pipe']})
+  return [resource('SKILL.md'),resource('references/regression-handoff.md'),
+    roleInputs({...mission,stage:'regression'},store),issueUrl(mission),
+    merged ? 'Post-merge verification. Test the actual merge commit below, not the PR head.' : 'Formal PR regression.',
+    'Run the entire recipe locally, including setup, smoke and cleanup. Execute each requirement verbatim. Use scratch outside the read-only checkout. Report literal output excerpts. Report Blocked for gaps.',
+    'Use the measured source SHA for both Head and artifact. packDigest identifies transport only.',
+    'Run applicable setup, build, readiness and fixture commands verbatim before checks, then the configured cleanup command. Keep outputs in scratch. A literal expected value must match a complete output line after trimming. Never interpret descriptive prose as a command. Use exit 0 for exit-only checks. Block when a phase cannot be verified.',
+    JSON.stringify(settings.recipe),'PR: '+mission.delivery.at(-1).pr,'Session: '+owner,
+    'Measured identity: '+JSON.stringify(execution)].join('\n\n')
 }

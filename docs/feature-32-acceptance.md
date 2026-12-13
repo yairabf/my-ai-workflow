@@ -11,3 +11,9 @@ Run `bash .github/scripts/engineering-verify` from the repository root. The offl
 5. If verification fails, retain the receipt and diagnose the failure. Use retry_mission with the same job's current revision and exact failureId. Verify only the recorded merge SHA runs again and no second merge request occurs.
 
 Record skipped Docker, Windows and live GitHub exercises as pending. Mark operator-performed handoffs **assisted** and exclude them from autonomous acceptance.
+
+## Private regression evidence
+
+Confirm the recipe in Initiate before running it. Use a Node runtime such as `Node 22` or an exact version. The private runner compares it with the measured version in the isolated image. For each applicable phase, provide the exact command the role can run outside the read-only source tree. Use `none` or `inapplicable` for unused phases. The runner recognizes an isolated or offline checkout, clean checkout readiness and workspace removal directly.
+
+Run environment setup, dependencies, build, readiness and fixtures before the requirement commands. Run any role cleanup command afterward. Each requirement must exit successfully and produce the expected line after trimming, or specify `exit 0` for a command that asserts its own outcome. Unverifiable instructions block a pass. The runner checks literal observations in memory and retains digests, requirement positions, exit statuses and cleanup results. The artifact is the tested source SHA. The pack digest identifies its transport.

@@ -31,6 +31,7 @@ export async function privateStage(config,mission,store,revision,owner,owns) {
       const current = check()
       const latest = runtime()
       requireInput(current.digest === approval.digest && current.decisionRevision === approval.decisionRevision &&
+        (!settings.deliveryConfirmed || latest.deliveryConfirmed) &&
         latest.executionId === settings.executionId && latest.deliveryId === settings.deliveryId,action)
     }
     const context = {config,mission,store,revision,owner,approval,base,settings,guard,read,ready}

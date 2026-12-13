@@ -45,6 +45,9 @@ Use feature-level review with checkpoint commits disabled. Keep each step workin
 6. [x] **Exercise AT-09 end to end.** Extend the offline acceptance path through registered dispatch, a verified PR, intervening main change, current required CI, formal regression, authorized merge and post-merge checks. Include a disconnected client and verify the final evidence through reconnect. Document the separately authorized pilot procedure and any outstanding live evidence.
    **Done when** the repository Verify command passes and the offline fixture proves both changes survive on the tested commit. Report live AT-09 separately using the evidence criteria below.
 
+7. [x] **Repair independent review findings F-43 through F-47.** Enforce measured phases, runtime and expected results on both runs. Recheck delivery confirmation. Align pinned role inputs and artifact identity. Persist safe evidence and separate original and cleanup diagnostics.
+   **Done when** focused tests reject incomplete or stale verification, cover the pinned prompt and sanitized receipts, preserve combined failures, and offline AT-09 and Verify pass.
+
 ## Files / areas
 
 Paths below are relative to engineering-workflows/ unless noted.

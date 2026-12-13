@@ -15,13 +15,13 @@ import { parseVerificationChecks } from './verification.mjs'
 
 export function manualDelivery(m, policy = deliveryConfiguration(m, m.projectId !== undefined).policy) {
   if (!policy && m.projectId !== undefined) return {kind:'manual',document:
-    'Manual delivery required. Confirm project delivery settings in Initiate, including CI verification policy and review policy, then resume this job.'}
+    'Manual delivery required. Assisted handoff. Confirm project delivery settings in Initiate, including CI verification policy and review policy, then resume this job.'}
   if (!policy || (!deliveryEligibility(m,policy) && confirmedConnection(m.ready.checkout,policy))) return null
   const candidate = m.candidates.at(-1)
   const review = candidate.reviews.at(-1)
   if (review.verdict !== 'Pass') throw new Error('Delivery requires a passing review.')
   return {kind:'manual',document:[
-    'Manual delivery required. Confirm connection and project identity in Initiate.',
+    'Manual delivery required. Assisted handoff. Confirm connection and project identity in Initiate.',
     'Destination: '+policy.host+'/'+policy.repository,
     'Target branch: '+policy.base,
     'Reviewed commit: '+candidate.sha,

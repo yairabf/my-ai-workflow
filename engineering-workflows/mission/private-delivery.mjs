@@ -23,7 +23,7 @@ const deliveryIdentityQuery = `query($owner:String!,$repo:String!,$number:Int!,$
   }
 }`
 
-function publicationEnvironment() {
+export function publicationEnvironment() {
   const allowed = /^(PATH|HOME|USERPROFILE|SYSTEMROOT|TMP|TEMP|GH_CONFIG_DIR|GH_TOKEN|GITHUB_TOKEN|SSL_CERT_FILE)$/i
   return {...Object.fromEntries(Object.entries(process.env).filter(([name]) => allowed.test(name))),
     GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_GLOBAL:process.platform === 'win32' ? 'NUL' : '/dev/null',
@@ -56,7 +56,7 @@ export function publicationView(ctx) {
   return {pack,identity,view}
 }
 
-export async function runPrivateDelivery(ctx, summarize, execute = execFileSync) {
+export async function runPrivateDelivery(ctx, summarize, execute = execFileSync, onCurrent) {
   const {store,guard,settings,owner,mission} = ctx
   let cwd
   const preflight = 'validate the publication settings and retained private candidate'
@@ -114,6 +114,7 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync)
     const trusted = {
       env, policy:settings.settings, execute: (bin,args,options) => execute(bin,args,{...options,timeout:120000,maxBuffer:32*1024*1024}),
       beforeWrite(effect, old) {
+        requireInput(!onCurrent,'Publication changed. Reconcile the reviewed PR before continuing.')
         authorize()
         requireInput(observeBase() === liveBase,'The base moved during publication. Refresh delivery.')
         operation = effect === 'create-pr' ? 'reconcile or create the authorized PR' : 'reconcile or publish the authorized ref'
@@ -212,11 +213,15 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync)
     const prior = mission.delivery.at(-1)
     if (prior?.receipt && prior.observation) {
       const saved = JSON.parse(readFileSync(store.artifact(prior.receipt),'utf8'))
-      if (saved.candidate === identity.candidate && saved.liveBase === liveBase &&
+      if (saved.review === mission.candidates.at(-1).reviews.at(-1).file && saved.candidate === identity.candidate && saved.liveBase === liveBase &&
           saved.plan === identity.plan && saved.policy === identity.policy && saved.recipe === identity.recipe &&
           readFileSync(store.artifact(prior.observation),'utf8') === result.document) {
         operation = 'reconfirm unchanged delivery evidence'
         confirmObservation(result)
+        if (onCurrent) {
+          guard()
+          return onCurrent({pack,identity,liveBase,gh,result})
+        }
         return null
       }
     }

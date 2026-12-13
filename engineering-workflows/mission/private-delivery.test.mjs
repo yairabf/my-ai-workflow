@@ -1,3 +1,4 @@
+import {manualDelivery} from '../builder/delivery.mjs'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
@@ -10,7 +11,14 @@ import {basePack,checkpoint,docker,workspace} from './private-workspace.mjs'
 import {handoffs,openStore} from './store.mjs'
 import {record,repairPause} from './transitions.mjs'
 import {runPrivateDelivery} from './private-delivery.mjs'
+import {saveRecipe} from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
+import {exerciseCompletion} from './fixtures/private-completion.mjs'
+import {advanceDelivery} from './private-completion.mjs'
 import {provisionDeliveryReceipt} from './private-role.mjs'
+
+test('manual handoff is visibly assisted',()=>{
+  assert.match(manualDelivery({projectId:101},null).document,/^Manual delivery required. Assisted handoff/)
+})
 
 test('role provisioning refuses a corrupt or unreadable receipt',()=>{
   const bytes = Buffer.from('trusted observation')
@@ -56,9 +64,13 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     git('init','-qb','main')
     git('-c','user.name=Demo','-c','user.email=demo@example.test','commit','--allow-empty','-m','Base')
     const base = git('rev-parse','HEAD')
+    writeFileSync(join(checkout,'candidate'),'present')
+    git('add','candidate')
     git('-c','user.name=Demo','-c','user.email=demo@example.test','commit','--allow-empty','-m','Reviewed')
     const sha = git('rev-parse','HEAD')
     git('checkout','--detach',base)
+    writeFileSync(join(checkout,'intervening'),'present')
+    git('add','intervening')
     git('-c','user.name=Demo','-c','user.email=demo@example.test','commit','--allow-empty','-m','Independent main update')
     const upstream = git('rev-parse','HEAD')
     const repository = 'example/demo'
@@ -73,8 +85,11 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     const approval = {digest:'approved',approved:store.saveArtifact('approved-plan','approved')}
     checkpoint(worktree,sha,basePack(checkout,sha),{base,branch:privateBranch,approval,deliveryId:'policy',
       revokedAt:new Date().toISOString(),results:[{sha,exit:0}]})
+    const recipe = saveRecipe(checkout,{runtime:'Node',dependencies:'none',build:'none',environment:'isolated',
+      readiness:'clean source',fixtures:'none',cleanup:'remove workspace',ci:'local only',
+      requirements:[{id:'smoke',command:"node -p \"require('fs').readFileSync('candidate','utf8')\"",expected:'present'}]})
     const ctx = {approval,base,store,revision:4,owner:'fixture-owner',
-      settings:{deliveryConfirmed:true,settings:target,recipe:{revision:'recipe'},deliveryId:'policy'},
+      settings:{deliveryConfirmed:true,settings:target,recipe,mergeMethod:'squash',deliveryId:'policy'},
       mission:{projectId:101,repository,number:25,startedRevision:1,stage:'delivery',round:0,notes:[],
         ready:{base:'main',checkout},plans:[approval],delivery:[],candidates:[{sha,branch:privateBranch,worktree,
           evidence:store.saveArtifact('checks','Passed tests'),reviews:[{verdict:'Pass',file:store.saveArtifact('review','Pass')}]}]}}
@@ -303,6 +318,19 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     assert.equal(pushes,2)
     assert.equal(creates,1)
     assert.equal(git('rev-parse','HEAD'),upstream)
+    const dispatch = () => advanceDelivery(ctx,()=>assert.fail('unexpected PR handoff'),execute,
+      (_,pack,head)=>{ assert.equal(head,sha); assert.deepEqual(pack,savedPack); return ['regression','fixture'] })
+    ctx.settings.recipe = {}
+    await assert.rejects(dispatch(),/Refresh the reviewed PR/)
+    ctx.settings.recipe = recipe
+    ctx.mission.candidates[0].reviews[0].verdict = 'Blocked'
+    await assert.rejects(dispatch(),/Refresh the reviewed PR/)
+    ctx.mission.candidates[0].reviews[0].verdict = 'Pass'
+    liveHead = base
+    await assert.rejects(dispatch())
+    liveHead = sha
+    assert.deepEqual(await dispatch(),['regression','fixture'])
+    if (!dockerImage) await exerciseCompletion({ctx,execute,git,upstream,url})
     const observationsBeforeNonBlocking = hostObservations
     target.ci.mode = 'non-blocking'
     saveDeliverySettings(checkout,target)

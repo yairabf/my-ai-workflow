@@ -12,7 +12,7 @@ find engineering-workflows -type f -name '*.mjs' -exec bash -c '
 # Keep successful Verify runs silent, including when the runner captures regression evidence.
 report=$(mktemp)
 trap 'rm -f -- "$report"' EXIT
-if ! node --test engineering-workflows/mission/local-acceptance.test.mjs >"$report" 2>&1; then
+if ! node --test engineering-workflows/mission/{local-acceptance,private-delivery,private-regression}.test.mjs >"$report" 2>&1; then
   cat "$report" >&2
   exit 1
 fi

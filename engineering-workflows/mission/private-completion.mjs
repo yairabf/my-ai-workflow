@@ -1,0 +1,220 @@
+import {currentRegression} from './regression.mjs'
+import {runRegression} from './private-regression.mjs'
+import {publicationEnvironment,runPrivateDelivery} from './private-delivery.mjs'
+import {digest,publish,requireInput} from './store.mjs'
+import {mergeSummary,savedMergeApproval} from './merge-decision.mjs'
+import {effectiveApproval,withApprovalLock} from './approval-settings.mjs'
+import {execFileSync} from 'node:child_process'
+import {existsSync,readFileSync,mkdtempSync,rmSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {requireNoUncertainResolution} from '../builder/thread-resolution.mjs'
+import {snapshot} from './private-workspace.mjs'
+
+export async function advanceDelivery(ctx,summarize,execute,regress=runRegression) {
+  const {mission,settings,guard} = ctx
+  const state = mergeState(ctx.store,mission)
+  if (state) {
+    if (state.merge) return verifyMerged(ctx,state,regress,execute)
+    try { return reconcile(ctx,state.intent,execute) }
+    catch (error) {
+      throw Object.assign(error,{privateAction:'Unconfirmed merge request. Reconcile the exact remote PR before continuing.'})
+    }
+  }
+  const refresh = callback => runPrivateDelivery(ctx,(file,result)=>summarize(ctx,file,result),execute,callback)
+  if (mission.stage === 'delivery') {
+    const prior = mission.delivery.at(-1)
+    const published = prior?.receipt && prior.head === mission.candidates.at(-1)?.sha && !prior.changed
+    return refresh(published ? ()=>null : undefined)
+  }
+  const candidate = mission.candidates.at(-1)
+  const delivery = mission.delivery.at(-1)
+  requireInput(settings.recipe?.recipe && candidate?.reviews.at(-1)?.verdict === 'Pass' &&
+    delivery?.receipt && !delivery.changed && delivery.head === candidate.sha && delivery.outcome === 'ready',
+    'Refresh the reviewed PR, delivery and recipe before regression.')
+  let subject
+  const change = await refresh(current=>{ subject = current })
+  if (change) return change
+  requireInput(subject?.result.outcome === 'ready' && subject.result.pr === delivery.pr,
+    'Refresh the current passing delivery.')
+  const summary = mergeSummary(mission,ctx.revision,true)
+  if (summary) {
+    const authority = authorityFor(ctx,summary)
+    if (!authority) return null
+    const handoff = await prepareComplete(ctx,summarize,summary)
+    guard()
+    return refresh(current=>requestMerge(ctx,current,summary,authority,handoff))
+  }
+  requireInput(mission.stage === 'regression' || !currentRegression(mission),
+    'Refresh the installed merge gate before completion.')
+  const payload = await regress(ctx,subject.pack,candidate.sha)
+  guard()
+  return refresh(()=>payload)
+}
+
+export function authorityFor(ctx,summary) {
+  const {mission,store,revision} = ctx
+  requireInput(summary && store.revisions()[0] === revision &&
+    mergeSummary(mission,revision,true)?.evidenceId === summary.evidenceId,'Refresh the current merge evidence.')
+  const manual = savedMergeApproval(store,mission,summary)
+  if (manual) return {kind:'Human exact-head decision',approvedAt:manual.approvedAt}
+  const automatic = effectiveApproval(store,mission,'merge')
+  if (automatic.allowed && mission.failedRepairs < 2)
+    return {kind:'Advance project grant',grantDigest:digest(automatic.grant)}
+  return null
+}
+
+async function prepareComplete(ctx,summarize,summary) {
+  const {mission,owner,store,read} = ctx
+  const delivery = mission.delivery.at(-1)
+  const inputs = [ctx.approval.approved,summary.review,summary.delivery,delivery.receipt,summary.regression]
+  const receipt = store.saveArtifact('completion-input',JSON.stringify({summary,session:owner,
+    evidence:inputs.map(file=>({file,contents:read(file)}))}))
+  return summarize(ctx,receipt,{...summary,document:'Review current delivery, independent review and formal regression. The supervisor alone controls the merge.'},'complete')
+}
+
+
+const journal = mission => 'private-merge-'+mission.startedRevision
+function stored(store,name) {
+  const path = join(store.root,name+'.json')
+  return existsSync(path) ? JSON.parse(readFileSync(path,'utf8')) : null
+}
+
+export function mergeState(store,mission,revision) {
+  if (mission.stage !== 'delivered') return null
+  const key = journal(mission)
+  const intent = stored(store,key)
+  if (!intent || revision !== undefined && revision !== intent.revision) return null
+  const delivery = mission.delivery.at(-1)
+  requireInput(intent.projectId === mission.projectId && intent.repository === mission.repository &&
+    intent.issue === mission.number && intent.pr === delivery.pr && intent.head === delivery.head &&
+    intent.delivery === delivery.file && intent.start === mission.startedRevision,'Reconcile the existing merge intent before continuing.')
+  const receipt = stored(store,key+'-confirmed')
+  if (!receipt) return {intent}
+  const merge = JSON.parse(readFileSync(store.artifact(receipt.file),'utf8'))
+  requireInput(merge.evidenceId === intent.evidenceId && merge.head === intent.head &&
+    /^[a-f0-9]{40}$/.test(merge.mergeCommit),'Restore the confirmed merge receipt.')
+  return {intent,merge,receipt:receipt.file}
+}
+
+function confirmMerge(ctx,intent,gh) {
+  const {store,mission} = ctx
+  const pr = JSON.parse(gh('api',intent.endpoint))
+  requireInput(pr.merged === true && pr.merged_at && pr.html_url?.toLowerCase() === intent.pr.toLowerCase() &&
+    pr.base?.repo?.id === intent.projectId && pr.base.ref === intent.baseBranch &&
+    pr.head?.repo?.id === intent.projectId && pr.head.sha === intent.head && pr.head.ref === intent.branch &&
+    /^[a-f0-9]{40}$/.test(pr.merge_commit_sha),'Merge outcome uncertain. Reconcile this PR without another merge request.')
+  const file = store.saveArtifact('merge-receipt',JSON.stringify({...intent,mergeCommit:pr.merge_commit_sha,
+    mergedAt:pr.merged_at,observedAt:new Date().toISOString()}))
+  requireInput(publish(store.root,journal(mission)+'-confirmed.json',JSON.stringify({file})),
+    'Refresh the existing merge receipt.')
+}
+
+function requestMerge(ctx,current,summary,authority,handoff) {
+  const {mission,store,settings,guard} = ctx
+  const {identity,gh,liveBase} = current
+  const endpoint = 'repos/'+identity.repository+'/pulls/'+summary.pr.split('/').at(-1)
+  return withApprovalLock(store,mission.repository,()=>{
+    requireNoUncertainResolution(store)
+    const pr = JSON.parse(gh('api',endpoint))
+    requireInput(pr.state === 'open' && pr.draft === false && pr.mergeable === true &&
+      pr.head?.sha === summary.head && pr.head.repo?.id === mission.projectId && pr.head.ref === identity.branch &&
+      pr.base?.sha === liveBase && pr.base.repo?.id === mission.projectId && pr.base.ref === identity.baseBranch &&
+      pr.html_url?.toLowerCase() === summary.pr.toLowerCase() && settings.mergeMethod === 'squash' &&
+      (pr.mergeable_state === 'clean' || settings.settings.ci.mode === 'non-blocking' && pr.mergeable_state === 'unstable'),
+    'Recheck PR identity, merge conflicts, required checks and branch rules.')
+    requireInput(current.authorize().allow_squash_merge === true,
+      'Confirm the registered repository permits squash merges before retrying.')
+    guard()
+    requireInput(JSON.stringify(authorityFor(ctx,summary)) === JSON.stringify(authority),'Merge authority changed.')
+    const intent = {...identity,...summary,authority,handoff,endpoint,liveBase,account:settings.settings.account,
+      method:settings.mergeMethod,requestedAt:new Date().toISOString()}
+    requireInput(publish(store.root,journal(mission)+'.json',JSON.stringify(intent)),'Reconcile the existing merge request.')
+    try {
+      gh('api','--method','PUT',endpoint+'/merge','-f','sha='+summary.head,'-f','merge_method='+settings.mergeMethod)
+    } catch {
+      // A transport error cannot distinguish refusal from a successful remote write.
+    }
+    confirmMerge(ctx,intent,gh)
+    return null
+  },mission.projectId)
+}
+
+function reconcile(ctx,intent,execute=execFileSync) {
+  const gh = (...args)=>execute('gh',args,{encoding:'utf8',env:publicationEnvironment(),
+    timeout:120000,stdio:['ignore','pipe','pipe']})
+  confirmMerge(ctx,intent,gh)
+  return null
+}
+
+// Reconstruct the expected squash tree on the *actual* first parent, including
+// any unrelated main changes between the last observation and the host write.
+function integratedPack(ctx,merge,execute=execFileSync) {
+  const cwd = mkdtempSync(join(tmpdir(),'ew-integration-'))
+  const env = publicationEnvironment()
+  const options = {cwd,env,stdio:['pipe','pipe','pipe'],timeout:120000,maxBuffer:256*1024*1024}
+  const git = (...args)=>execute('git',args,{...options,encoding:'utf8'}).trim()
+  const sha = merge.mergeCommit
+  try {
+    git('init','--bare','-q','.')
+    const key = [merge.projectId,merge.issue,merge.start].join('-')
+    const pack = snapshot(join(ctx.store.root,'private-'+key),merge.head)
+    execute('git',['index-pack','--stdin','--strict'],{...options,input:pack})
+    git('-c','credential.helper=!gh auth git-credential','fetch','--no-tags',
+      'https://github.com/'+merge.repository+'.git','refs/heads/'+merge.baseBranch)
+    git('merge-base','--is-ancestor',sha,'FETCH_HEAD')
+    const parent = git('show','-s','--format=%P',sha)
+    requireInput(/^[a-f0-9]{40}$/.test(parent),'Expected one squash parent.')
+    git('merge-base','--is-ancestor',merge.liveBase,parent)
+    requireInput(git('merge-tree','--write-tree',parent,merge.head) === git('rev-parse',sha+'^{tree}'),
+      'The merged tree differs from the reviewed integration.')
+    const packBytes = execute('git',['pack-objects','--stdout','--revs'],{...options,input:sha+'\n'})
+    return {parent,packBytes}
+  } finally { rmSync(cwd,{recursive:true,force:true}) }
+}
+
+function executionArtifact(store,session) {
+  // The supervisor has already replaced raw commands and output with digests.
+  const execution = session.execution
+  return store.saveArtifact('post-merge-execution',JSON.stringify({execution,recipe:session.recipe,
+    outcome:session.outcome,file:session.file,startedAt:session.startedAt,finishedAt:session.finishedAt}))
+}
+
+async function verifyMerged(ctx,state,regress,execute) {
+  const {store,mission,owner,settings,guard} = ctx
+  const {merge,receipt} = state
+  const attempt = {mergeReceipt:receipt,head:merge.head,mergeCommit:merge.mergeCommit,
+    session:owner,recipe:settings.recipe?.revision,startedAt:new Date().toISOString()}
+  let reason = 'Confirm the current delivery settings and regression recipe in Initiate.'
+  try {
+    requireInput(settings.deliveryConfirmed && settings.recipe?.recipe,reason)
+    guard()
+    reason = 'Verify the actual squash parent and merged tree.'
+    const {parent,packBytes} = integratedPack(ctx,merge,execute)
+    attempt.parent = parent
+    reason = 'Check post-merge regression results and cleanup.'
+    await regress(ctx,packBytes,merge.mergeCommit,true)
+    const session = stored(store,'session-'+owner)
+    requireInput(session?.merged && session.execution.head === merge.mergeCommit && session.execution.cleaned &&
+      session.recipe === attempt.recipe && session.outcome === 'Pass','Post-merge verification did not pass.')
+    guard()
+    requireInput(settings.deliveryConfirmed && settings.recipe.revision === attempt.recipe,'Refresh recipe confirmation.')
+    attempt.regression = session.file
+    attempt.execution = executionArtifact(store,session)
+    const file = store.saveArtifact('complete',JSON.stringify({...attempt,finishedAt:new Date().toISOString()}))
+    const completion = {role:'complete',startedRevision:mission.startedRevision,head:merge.head,
+      mergeCommit:merge.mergeCommit,mergeAuthority:merge.authority.kind,file}
+    const name = mission.file+'-complete-'+merge.delivery+'.json'
+    requireInput(publish(store.root,name,JSON.stringify(completion)),'Refresh the recorded completion.')
+    return null
+  } catch (error) {
+    const session = stored(store,'session-'+owner)
+    if (session) {
+      attempt.execution = executionArtifact(store,session)
+      attempt.regression = session.file
+    }
+    const file = store.saveArtifact('verification-failure',JSON.stringify({...attempt,reason,finishedAt:new Date().toISOString()}))
+    publish(store.root,journal(mission)+'-failed-'+owner+'.json',JSON.stringify({file}))
+    throw Object.assign(error,{verificationFailure:file,privateAction:reason+' Retry verification only. Failure evidence: '+file})
+  }
+}

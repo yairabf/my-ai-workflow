@@ -969,4 +969,9 @@ test('private delivery refresh blocks stale readiness at the regression handoff'
   assert.equal(blocked.verification.deliveryCurrent,false)
   assert.equal(blocked.pendingDecision,null)
   assert.match(blocked.blocker,/approval and owner/)
+  const {mission} = store.read(1)
+  mission.stage = 'regression-blocked'
+  mission.candidates[0].regression = [{outcome:'Blocked',file:artifact,blocker:'Failed regression phase: fixtures'}]
+  store.save(2,digest('blocked regression'),mission)
+  assert.equal(status().blocker,'Failed regression phase: fixtures. Inspect '+artifact+'.')
 })

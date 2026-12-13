@@ -1,5 +1,6 @@
+import {mergeState} from './private-completion.mjs'
 import {initializeProject} from './project-initialization.mjs'
-import {readFileSync,statSync,existsSync} from 'node:fs'
+import {readFileSync,readdirSync,statSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {mergeDecisionUpdates} from './merge-decision.mjs'
@@ -98,6 +99,11 @@ function catalog(store,config) {
     const record={missionId,jobId:job,repository:m.repository,issue:m.number,revision,stage:m.stage,
       updatedAt:new Date(updated).toISOString(),
       requestId:admission?.request.requestId ?? null,saved,current:revision===revisions[0]}
+    if (m.stage === 'delivered' && config.adapter === 'direct-docker-pi-private' &&
+        mergeState(store,m)?.merge && !completion(store,m)) {
+      const worker = checkpoint && JSON.parse(readFileSync(join(store.root,'job-'+job+'.json'),'utf8'))
+      record.stage = worker?.verificationFailed ? 'merged_verification_failed' : 'merged_pending_verification'
+    }
     records.push(record)
     byStart.set(first,record)
   }
@@ -116,10 +122,27 @@ function catalog(store,config) {
   return records.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)||a.missionId.localeCompare(b.missionId))
 }
 
-function artifacts(store,mission) {
+function artifacts(store,mission,revision) {
   const files=handoffs(mission)
   const receipt=completion(store,mission)
   if (receipt) files.push(receipt.file)
+  const state = mergeState(store,mission,revision)
+  if (state?.merge) {
+    files.push(state.receipt)
+    const attempts = receipt ? [receipt.file] : []
+    for (const name of readdirSync(store.root)) {
+      if (!name.startsWith('private-merge-'+mission.startedRevision+'-failed-') || !name.endsWith('.json')) continue
+      const {file} = JSON.parse(readFileSync(join(store.root,name),'utf8'))
+      attempts.push(file)
+    }
+    for (const file of attempts) {
+      const attempt = JSON.parse(readFileSync(store.artifact(file),'utf8'))
+      if (attempt.mergeReceipt !== state.receipt) continue
+      files.push(file)
+      if (attempt.execution) files.push(attempt.execution)
+      if (attempt.regression) files.push(attempt.regression)
+    }
+  }
   return [...new Set(files)]
 }
 
@@ -195,7 +218,7 @@ export function clientCall(config,operator,name,args,refresh=()=>config) {
     if (rev<record.saved.mission.startedRevision || rev>record.revision) throw missing()
     const m=store.readMetadata(rev).mission
     if (m.projectId!==config.projectId || m.repository!==config.repository ||
-        m.startedRevision!==record.saved.mission.startedRevision || !artifacts(store,m).includes(args.artifactId)) throw missing()
+        m.startedRevision!==record.saved.mission.startedRevision || !artifacts(store,m,rev).includes(args.artifactId)) throw missing()
     if (!allowed(refresh(),name,operator)) throw denied()
     const bytes=readFileSync(store.artifact(args.artifactId))
     const hash=digest(bytes)
@@ -236,10 +259,10 @@ function recordStatus(store,config,original,record) {
   const status=serviceCall(config,original,{repository:record.repository,issue:record.issue},undefined,undefined,record)
   const candidate=record.saved.mission.candidates.at(-1)
   const updatedAt=status.mergeApproval?.approvedAt > record.updatedAt ? status.mergeApproval.approvedAt : record.updatedAt
-  return {...status,...summary(record),updatedAt,branch:candidate?.branch ?? null,heartbeat:null,
+  return {...status,...summary(record),stage:status.stage,updatedAt,branch:candidate?.branch ?? null,heartbeat:null,
     roleVerdict:candidate?.reviews.at(-1)?.verdict ?? null,
     observedActivity:status.worker.startedAt && !status.worker.finishedAt ? {stage:status.worker.stage,startedAt:status.worker.startedAt} : null,
-    artifacts:artifacts(store,record.saved.mission)}
+    artifacts:artifacts(store,record.saved.mission,record.revision)}
 }
 
 export function pollStatuses(config,operator) {

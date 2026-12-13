@@ -1,3 +1,4 @@
+import {mergeState} from './private-completion.mjs'
 import {isDirectPi,privateDeliveryStage,privatePi} from './pi-runtime.mjs'
 import {privateStage} from './private-stage.mjs'
 import {initializationGaps} from './initialization-runtime.mjs'
@@ -18,6 +19,7 @@ import { InputError, openStore } from './store.mjs'
 import { startMission, registeredTracker, registeredGh, startRecords, admissions } from './start-issue.mjs'
 import { completion } from './lifecycle.mjs'
 import { mergeSummary, savedMergeApproval, approveMerge, deliveryConfiguration } from './merge-decision.mjs'
+import { effectiveApproval } from './approval-settings.mjs'
 import { currentRegression } from './regression.mjs'
 import { field, needsReviewEvidence, needsRepairDiagnosis, repairPause } from './transitions.mjs'
 import { statusFor, tools } from './tools.mjs'
@@ -196,7 +198,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
       throw invalid(error.message)
     }
   }
-  if (isDirectPi(config) && !(privatePi(config) && ['approve_plan','continue_repair'].includes(tool.name) ||
+  if (isDirectPi(config) && !(privatePi(config) && ['approve_plan','continue_repair','approve_merge'].includes(tool.name) ||
       tool.name === 'mission_status' || tool.name === 'retry_mission' ||
       tool.name === 'submit_mission' && args.issue !== undefined)) throw invalid('Planning supports existing issues, status and retry only.')
   if (direct(config) && !(tool.name === 'mission_status' || tool.name === 'submit_mission' && args.issue !== undefined)) throw invalid('Fixture supports existing issues and status only.')
@@ -234,14 +236,19 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
       ci: status.ci, deliveryCurrent: currentDelivery,
       regressionCurrent: currentRegression(found.mission),
     }
-    const handedOff = privatePi(config) && ['regression','delivered'].includes(status.stage)
-    const prerequisite = (!handedOff || privateRefresh) && record.current &&
+    const merged = privatePi(config) && mergeState(store,found.mission)
+    const handedOff = privatePi(config) && status.stage === 'regression'
+    const prerequisite = record.current &&
       !completion(store,found.mission) && deliveryPrerequisite(found.mission)
-    if (!handedOff && record.current && !prerequisite && !completion(store,found.mission)) {
+    if (!merged && !refreshBlocked && !handedOff && record.current && !prerequisite && !completion(store,found.mission)) {
       const summary = mergeSummary(found.mission, found.revision, true)
       if (summary) {
         status.mergeApproval = savedMergeApproval(store,found.mission,summary)
-        if (status.mergeApproval) {
+        if (privateRefresh && !status.mergeApproval && found.mission.failedRepairs < 2 &&
+            effectiveApproval(store,found.mission,'merge').allowed) {
+          status.automaticMerge = true
+          status.nextAction = 'Revalidate the project grant and live evidence before merging.'
+        } else if (status.mergeApproval) {
           status.nextAction = 'Merge approved. Awaiting builder revalidation for ' + summary.pr + ' at ' + summary.head + '.'
         } else {
           status.pendingDecision = summary
@@ -273,7 +280,25 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
         ? 'Collect the missing evidence on the reviewed candidate and resubmit it for independent review.'
         : field(readFileSync(store.artifact(review.file), 'utf8'), 'Verdict')
     }
-    if (handedOff && currentDelivery) status.nextAction = 'Trusted delivery passed for '+candidate.sha+'. Await formal regression.'
+    if (handedOff && currentDelivery) status.nextAction = 'Run formal regression for '+candidate.sha+'.'
+    if (merged) {
+      status.pendingDecision = null
+      status.nextAction = 'Reconcile the prior merge request without reissuing it.'
+      if (merged.merge) {
+        status.mergeReceipt = merged.receipt
+        status.verification.failure = diagnostic.verificationFailure ?? null
+        status.mergeCommit = merged.merge.mergeCommit
+        status.verification.postMerge = status.completion ? 'verified' :
+          diagnostic.revision === found.revision && diagnostic.verificationFailed ?
+            'merged_verification_failed' : 'merged_pending_verification'
+        if (!status.completion) {
+          status.stage = status.verification.postMerge
+          status.nextAction = 'Verify the complete regression recipe on '+status.mergeCommit+'.'
+        } else status.nextAction = 'Verified merge '+status.mergeCommit+'.'
+      }
+    }
+    if (status.stage === 'regression-blocked' && regression?.blocker)
+      status.nextAction = regression.blocker+'. Inspect '+regression.file+'.'
     const job = {}
     for (const field of ['revision','stage','failures','roleBlocked','failureId','startedAt','finishedAt','nextAttempt','approvedPlan','receipt']) {
       if (Object.hasOwn(diagnostic,field)) job[field]=diagnostic[field]
@@ -291,8 +316,8 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
       ['investigation-waiting','planning-waiting','regression-blocked'].includes(status.stage)
     const blocker = !record.current || status.completion ? null : paused ? job.error : operationalBlocker ? status.nextAction : null
     const pending = !record.current ? null : blocker ??
-      ((automatic.has(status.stage) && !advisory || needsReviewEvidence(found.mission) || needsRepairDiagnosis(found.mission) || plan?.allowed || status.mergeApproval) ? null : status.nextAction)
-    return {...status,jobId:jobId(found.mission),activeRole:!handedOff && !(privatePi(config) && status.stage==='repair-paused') && record.current && runnable(store,found.mission,plan) && !paused && !preparationBlocker ? status.stage : null,
+      ((automatic.has(status.stage) && !advisory || needsReviewEvidence(found.mission) || needsRepairDiagnosis(found.mission) || plan?.allowed || status.mergeApproval || status.automaticMerge || merged && !paused) ? null : status.nextAction)
+    return {...status,jobId:jobId(found.mission),activeRole: status.pendingDecision?.kind !== 'merge' && !(privatePi(config) && status.stage==='repair-paused') && record.current && runnable(store,found.mission,plan) && !paused && !preparationBlocker ? status.stage : null,
       pendingNotification:pending, blocker, worker:job}
   }
   const previous = args.expectedRevision === undefined ? 0 : args.expectedRevision
@@ -311,6 +336,12 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     if (!mission || mission.number !== key.number || completion(store, mission)) throw invalid('Specify the active unmerged ticket.')
     const prerequisite = deliveryPrerequisite(mission)
     if (prerequisite) throw invalid(prerequisite)
+    if (privatePi(config)) {
+      const {data} = checkpoint(config,mission)
+      if (mergeState(store,mission) || !mission.delivery.at(-1)?.receipt || data.revision === previous && (data.roleBlocked || data.deliveryRefreshBlocked))
+        throw stale('Refresh live delivery before approving a merge.')
+      if (previous !== store.revisions()[0]) throw stale('Refresh the current merge revision.')
+    }
     approveMerge(store, mission, store.revisions()[0], args, true)
     return {revision:previous,jobId:jobId(mission)}
   }
@@ -342,7 +373,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
 
 // Invoked only inside the project's server-owned runner under an OS flock.
 // The controller can restart independently while an active invocation keeps the lock.
-export function tick(config, execute=execFileSync, tracker=registeredTracker(config)) {
+export function tick(config, execute=execFileSync, tracker=registeredTracker(config), dispatchPrivate=privateStage) {
   const {store,mission,revision}=current(config)
   const reservations=admissions(store,config)
   const waiting=reservations.find(entry=>entry.previous===(revision ?? 0) &&
@@ -408,6 +439,10 @@ export function tick(config, execute=execFileSync, tracker=registeredTracker(con
       failureId:randomUUID(),error:existsSync(failure)?readFileSync(failure,'utf8'):String(error.stderr || error.message).trim().slice(-2500),nextAttempt:Date.now()+10000}
     if (isDirectPi(config)) {
       if (privatePi(config) && postPlan) {
+        if (mergeState(store,mission)?.merge) {
+          failureRecord.verificationFailed = true
+          failureRecord.verificationFailure = error.verificationFailure
+        }
         failureRecord.error = error.privateAction ?? 'Check the private handoff and current mission revision.'
         failureRecord.privateAction = failureRecord.error
       }
@@ -419,7 +454,7 @@ export function tick(config, execute=execFileSync, tracker=registeredTracker(con
   if (isDirectPi(config)) {
     const owns = () => store.revisions()[0] === revision && checkpoint(config,mission).data.owner === run.owner
     const operation = postPlan
-      ? privateStage(config,mission,store,revision,run.owner,owns)
+      ? dispatchPrivate(config,mission,store,revision,run.owner,owns)
       : planStage(config,mission,store)
     return operation.then(payload => {
       if (postPlan && !owns()) return

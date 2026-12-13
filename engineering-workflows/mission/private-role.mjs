@@ -1,3 +1,4 @@
+import {parseRegressionEvidence} from './regression.mjs'
 import {execFileSync} from 'node:child_process'
 import {existsSync,mkdirSync,readFileSync,realpathSync} from 'node:fs'
 import {join} from 'node:path'
@@ -70,6 +71,22 @@ async function provider(ctx,space,role,prompt,receipt) {
   } finally { removeProvider(reader,receipt) }
 }
 
+function regressionRepair(ctx) {
+  const candidate = ctx.mission.candidates.at(-1)
+  const run = candidate?.regression?.at(-1)
+  if (ctx.mission.stage !== 'repair' || run?.outcome !== 'Product failure' || repairEvidence(candidate)!==run.file) return []
+  const {recipe,revision} = ctx.settings.recipe
+  requireInput(ctx.settings.deliveryConfirmed && run.head === candidate.sha && run.recipe === revision,
+    'Restore the confirmed recipe for the failed check.')
+  const evidence = parseRegressionEvidence(ctx.read(run.file))
+  return evidence.results.filter(item=>item.status==='Failed').map(item=>{
+    const check = recipe.requirements[item.requirement-1]
+    requireInput(check && digest(check.command)===item.commandDigest && digest(check.expected)===item.expectedDigest,
+      'Restore the exact failing requirement.')
+    return 'Reproduced regression on '+run.head+' (exit '+item.exit+'): '+JSON.stringify(check)
+  })
+}
+
 export function promptFor(ctx,role,branch,head) {
   const {config,mission,store,read,ready,base}=ctx
   const pinned=path=>execFileSync('git',['-C',sourceRoot,'show',config.packRevision+':engineering-workflows/.agents/skills/'+path],
@@ -83,6 +100,7 @@ export function promptFor(ctx,role,branch,head) {
       '. The Pending proposal is historical. Compare it to the approved text and use the approved revision.',
   ]
   if (role==='implement') {
+    contract.push(...regressionRepair(ctx))
     contract.push('Commit and test the approved changes here. The supervisor creates the Markdown handoff from your result. Return only raw JSON {"sha":"full HEAD","tests":["shell command"]} with all verification commands to replay on the clean commit. Do not wrap the JSON in Markdown.')
   } else if (role==='review') {
     const path=join(mission.ready.checkout,'.agents/skills/thermo-nuclear-code-quality-review/SKILL.md')
@@ -253,11 +271,11 @@ export function provisionDeliveryReceipt(execute, reader, bytes) {
   return verified
 }
 
-export async function summarizePrivateDelivery(ctx, receipt, result) {
+export async function summarizePrivateDelivery(ctx, receipt, result, role='pr') {
   const {config,owner,settings,store} = ctx
   const reader = 'ew-private-provider-'+owner
-  const requested = settings.models?.pr
-  requireInput(requested?.provider === 'openai-codex','Confirm the authenticated PR role model.')
+  const requested = settings.models?.[role]
+  requireInput(requested?.provider === 'openai-codex','Confirm the authenticated delivery role model.')
   const bytes = readFileSync(store.artifact(receipt))
   docker(['run','-d',...providerOptions(config),'--entrypoint','sleep','--name',reader,config.piImage,'infinity'])
   try {
@@ -265,17 +283,48 @@ export async function summarizePrivateDelivery(ctx, receipt, result) {
     const verified = provisionDeliveryReceipt(docker,reader,bytes)
     ctx.guard()
     const instructions = execFileSync('git',['-C',sourceRoot,'show',
-      config.packRevision+':engineering-workflows/.agents/skills/workflow-pr/SKILL.md'],
+      config.packRevision+':engineering-workflows/.agents/skills/workflow-'+role+'/SKILL.md'],
       {encoding:'utf8',stdio:['ignore','pipe','pipe']})
     const prompt = [instructions,'Summarize the trusted delivery observation. Return Markdown with the PR and Head fields exactly as shown.',
       'Use the trusted verdict as recorded. Session completion cannot change the verdict.',
       '**PR:** '+result.pr, '**Head:** '+result.head, 'Verified receipt '+receipt,
       verified.toString('utf8'), result.document].join('\n\n')
-    const {result:document, modelEvidence} = await roleSession(reader,staging,prompt,null,owner,'pr',requested)
+    const {result:document, modelEvidence} = await roleSession(reader,staging,prompt,null,owner,role,requested)
     requireInput(field(document,'PR') === result.pr && field(document,'Head') === result.head,
       'PR role handoff differs from the trusted observation.')
-    return store.saveArtifact('pr',JSON.stringify({receipt,session:owner,modelEvidence,document}))
+    return store.saveArtifact(role,JSON.stringify({receipt,session:owner,modelEvidence,document}))
   } finally {
     removeProvider(reader,{})
   }
+}
+
+export async function regressionSession(ctx,space,execution,merged) {
+  const {config,settings,owner} = ctx
+  const reader = 'ew-private-provider-'+owner
+  const requested = settings.models.regression
+  requireInput(requested?.provider === 'openai-codex','Confirm the authenticated regression model.')
+  const prompt = regressionPrompt(ctx,execution,merged)
+  docker(['run','-d',...providerOptions(config),'--entrypoint','sleep','--name',reader,config.piImage,'infinity'])
+  try {
+    const staging = stageProvider(docker,reader)
+    ctx.guard()
+    return await roleSession(reader,staging,prompt,space.name,owner,'regression',requested,
+      observation=>execution.commands.push(observation))
+  } finally { removeProvider(reader,execution) }
+}
+
+export function regressionPrompt(ctx,execution,merged) {
+  const {config,settings,mission,owner,store} = ctx
+  const resource = path => execFileSync('git',['-C',sourceRoot,'show',
+    config.packRevision+':engineering-workflows/.agents/skills/workflow-regression/'+path],
+  {encoding:'utf8',stdio:['ignore','pipe','pipe']})
+  return [resource('SKILL.md'),resource('references/regression-handoff.md'),
+    roleInputs({...mission,stage:'regression'},store),issueUrl(mission),
+    merged ? 'Post-merge verification. Test the actual merge commit below, not the PR head.' : 'Formal PR regression.',
+    'Run the entire recipe locally, including setup, smoke and cleanup. Execute each requirement verbatim. Use scratch outside the read-only checkout. Report literal output excerpts. Report Blocked for gaps.',
+    'For Blocked include blockedPhase in Evidence using runtime, environment, dependencies, build, readiness, fixtures, cleanup or coverage.',
+    'Use the measured source SHA for both Head and artifact. packDigest identifies transport only.',
+    'Run applicable setup, build, readiness and fixture commands verbatim before checks, then the configured cleanup command. Keep outputs in scratch. A literal expected value must match a complete output line after trimming. Never interpret descriptive prose as a command. Use exit 0 for exit-only checks. Block when a phase cannot be verified.',
+    JSON.stringify(settings.recipe),'PR: '+mission.delivery.at(-1).pr,'Session: '+owner,
+    'Measured identity: '+JSON.stringify(execution)].join('\n\n')
 }

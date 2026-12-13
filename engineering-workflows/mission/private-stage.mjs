@@ -2,7 +2,7 @@ import {readFileSync} from 'node:fs'
 import {implementationApproval} from './implementation-approval.mjs'
 import {inspectProject} from './project-inspection.mjs'
 import {initializationGaps,runtimeSnapshot} from './initialization-runtime.mjs'
-import {runPrivateDelivery} from './private-delivery.mjs'
+import {advanceDelivery} from './private-completion.mjs'
 import {field} from './transitions.mjs'
 import {requireInput} from './store.mjs'
 import {privateDeliveryStage,privatePi} from './pi-runtime.mjs'
@@ -31,16 +31,17 @@ export async function privateStage(config,mission,store,revision,owner,owns) {
       const current = check()
       const latest = runtime()
       requireInput(current.digest === approval.digest && current.decisionRevision === approval.decisionRevision &&
+        (!settings.deliveryConfirmed || latest.deliveryConfirmed) &&
         latest.executionId === settings.executionId && latest.deliveryId === settings.deliveryId,action)
     }
     const context = {config,mission,store,revision,owner,approval,base,settings,guard,read,ready}
     const {runPrivateRole, summarizePrivateDelivery} = await import('./private-role.mjs')
     const payload = privateDeliveryStage(mission.stage)
-      ? await runPrivateDelivery(context,(receipt,result) => summarizePrivateDelivery(context,receipt,result))
+      ? await advanceDelivery(context,summarizePrivateDelivery)
       : await runPrivateRole(context)
     guard()
     return payload
   } catch (error) {
-    throw Object.assign(new Error(error.privateAction ?? action),{roleBlocked:true,privateAction:error.privateAction ?? action})
+    throw Object.assign(new Error(error.privateAction ?? action),{roleBlocked:true,verificationFailure:error.verificationFailure,privateAction:error.privateAction ?? action})
   }
 }

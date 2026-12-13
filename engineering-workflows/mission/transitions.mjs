@@ -317,9 +317,16 @@ function regression(mission, text, store) {
     readFileSync(store.artifact(receipt.file), 'utf8').trim() === text.trim(), 'Regression requires the current trusted launch receipt.')
   const evidence = parseRegressionEvidence(text)
   requireInput(receipt.execution?.cleaned === true && receipt.execution.sessionId === session, 'Regression execution must match the dispatched session.')
-  validateRegressionEvidence(recipe, candidate.sha, outcome, evidence, receipt.execution)
+  if (receipt.privateValidated === true) {
+    // The private supervisor validated raw observations before discarding them.
+    // The exact sanitized document is bound to this session by receipt.file above.
+    requireInput(receipt.merged === false && receipt.outcome === outcome && receipt.recipe === revision &&
+      receipt.execution.clean && receipt.execution.head === candidate.sha && evidence.head === candidate.sha &&
+      evidence.packDigest === receipt.execution.packDigest,'Invalid private regression receipt.')
+  } else validateRegressionEvidence(recipe, candidate.sha, outcome, evidence, receipt.execution)
   const file = store.saveArtifact('regression', text)
   ;(candidate.regression ??= []).push({file, outcome, session, validated: true, corroborated: true, executionVersion: 3, recipe: revision, head: candidate.sha, pr: delivery.pr})
+  if (receipt.privateValidated && outcome === 'Blocked') candidate.regression.at(-1).blocker = evidence.reason
   if (outcome === 'Product failure') {
     if (candidate.round) mission.failedRepairs++
     mission.stage = mission.failedRepairs >= 2 ? 'repair-paused' : 'repair'

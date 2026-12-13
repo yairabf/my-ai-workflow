@@ -12,7 +12,8 @@ import {handoffs,openStore} from './store.mjs'
 import {record,repairPause} from './transitions.mjs'
 import {runPrivateDelivery} from './private-delivery.mjs'
 import {saveRecipe} from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
-import {exerciseCompletion} from './fixtures/private-completion.mjs'
+import {saveApprovalSettings} from './approval-settings.mjs'
+import {confirmedRuntime,exerciseCompletion} from './fixtures/private-completion.mjs'
 import {advanceDelivery} from './private-completion.mjs'
 import {provisionDeliveryReceipt} from './private-role.mjs'
 
@@ -83,13 +84,15 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     const worktree = join(store.root,'private-101-25-1')
     mkdirSync(worktree)
     const approval = {digest:'approved',approved:store.saveArtifact('approved-plan','approved')}
-    checkpoint(worktree,sha,basePack(checkout,sha),{base,branch:privateBranch,approval,deliveryId:'policy',
-      revokedAt:new Date().toISOString(),results:[{sha,exit:0}]})
     const recipe = saveRecipe(checkout,{runtime:'Node',dependencies:'none',build:'none',environment:'isolated',
       readiness:'clean source',fixtures:'none',cleanup:'remove workspace',ci:'local only',
       requirements:[{id:'smoke',command:"node -p \"require('fs').readFileSync('candidate','utf8')\"",expected:'present'}]})
+    saveApprovalSettings(store,repository,{plan:false,merge:true},101)
+    const {deliveryId} = confirmedRuntime(store,repository,checkout)
+    checkpoint(worktree,sha,basePack(checkout,sha),{base,branch:privateBranch,approval,deliveryId,
+      revokedAt:new Date().toISOString(),results:[{sha,exit:0}]})
     const ctx = {approval,base,store,revision:4,owner:'fixture-owner',
-      settings:{deliveryConfirmed:true,settings:target,recipe,mergeMethod:'squash',deliveryId:'policy'},
+      settings:{deliveryConfirmed:true,settings:target,recipe,mergeMethod:'squash',deliveryId},
       mission:{projectId:101,repository,number:25,startedRevision:1,stage:'delivery',round:0,notes:[],
         ready:{base:'main',checkout},plans:[approval],delivery:[],candidates:[{sha,branch:privateBranch,worktree,
           evidence:store.saveArtifact('checks','Passed tests'),reviews:[{verdict:'Pass',file:store.saveArtifact('review','Pass')}]}]}}
@@ -398,7 +401,7 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     git('checkout','--detach',sha)
     git('-c','user.name=Demo','-c','user.email=demo@example.test','commit','--allow-empty','-m','Reviewed repair')
     const repaired = git('rev-parse','HEAD')
-    checkpoint(worktree,repaired,basePack(checkout,repaired),{base,branch:privateBranch,approval,deliveryId:'policy',
+    checkpoint(worktree,repaired,basePack(checkout,repaired),{base,branch:privateBranch,approval,deliveryId,
       revokedAt:new Date().toISOString(),results:[{sha:repaired,exit:0}]})
     ctx.mission.candidates.push({...ctx.mission.candidates[0],sha:repaired,round:1,
       reviews:[{file:store.saveArtifact('review','The exact repair passed independent review.'),verdict:'Pass'}]})

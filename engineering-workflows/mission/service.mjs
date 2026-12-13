@@ -297,6 +297,8 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
         } else status.nextAction = 'Verified merge '+status.mergeCommit+'.'
       }
     }
+    if (status.stage === 'regression-blocked' && regression?.blocker)
+      status.nextAction = regression.blocker+'. Inspect '+regression.file+'.'
     const job = {}
     for (const field of ['revision','stage','failures','roleBlocked','failureId','startedAt','finishedAt','nextAttempt','approvedPlan','receipt']) {
       if (Object.hasOwn(diagnostic,field)) job[field]=diagnostic[field]

@@ -5,13 +5,13 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import test from 'node:test'
 import {openStore} from './store.mjs'
-import {regressionPrompt} from './private-role.mjs'
+import {promptFor,regressionPrompt} from './private-role.mjs'
 import {runRegression} from './private-regression.mjs'
 
 const head = 'a'.repeat(40)
 const check = {id:'smoke',command:'node test.js',expected:'ok'}
 const pr = 'https://github.com/example/demo/pull/8'
-for (const merged of [false,true]) for (const mode of ['combined','runtime','missing setup','missing cleanup','wrong output','Pass','Product failure','Blocked','wrong head','missing command','cleanup','recipe','artifact']) {
+for (const merged of [false,true]) for (const mode of ['failed setup','failed cleanup','second malformed','combined','runtime','missing setup','missing cleanup','wrong output','Pass','Product failure','Blocked','wrong head','missing command','cleanup','recipe','artifact']) {
   test((merged?'post-merge':'PR')+' regression: '+mode,async t=>{
     const root = mkdtempSync(join(tmpdir(),'ew-regression-'))
     t.after(()=>rmSync(root,{recursive:true,force:true}))
@@ -35,22 +35,26 @@ for (const merged of [false,true]) for (const mode of ['combined','runtime','mis
         assert.match(prompt,/current delivery/)
         assert.ok(prompt.includes('"artifact":"'+head+'"'))
       }
-      const failed = mode==='Product failure'
+      const failed = ['Product failure','failed setup','failed cleanup','second malformed'].includes(mode)
       const exit = failed?1:0
       const observed = failed?'failed':mode==='wrong output'?'unavailable':'ok'
       const observation = {sessionId:owner,sourceHead:head,finalHead:head,command:check.command,exit,output:observed+'\nprivate-marker'}
       for (const command of ['install','build','ready','seed']) {
-        if(mode!=='missing setup'||command!=='seed') execution.commands.push({...observation,command})
+        if(mode!=='missing setup'||command!=='seed') execution.commands.push({...observation,command,exit:mode==='failed setup'?1:0})
       }
       if(mode!=='missing command') execution.commands.push(observation)
       if(failed) execution.commands.push(observation)
-      if(mode!=='missing cleanup') execution.commands.push({...observation,command:'clean'})
+      if(mode!=='missing cleanup') execution.commands.push({...observation,command:'clean',exit:mode==='failed cleanup'?1:0})
       const identity = {head,artifact:mode==='artifact'?'other':execution.artifact,environment:execution.environment}
-      const evidence = {...identity,cleanCheckout:head,cleanup:{status:'Passed',actions:'none needed'},reason:'private-marker',
+      const evidence = {...identity,cleanCheckout:head,cleanup:{status:'Passed',actions:'none needed'},reason:'private-marker',blockedPhase:'fixtures',
         results:[{...identity,...check,observed,source:'Local',status:failed?'Failed':'Passed',exit,repeatExit:exit,reproduction:'twice'}]}
+      if (mode==='second malformed') {
+        ctx.settings.recipe.recipe.requirements.push({...check,id:'other'})
+        evidence.results.push({...evidence.results[0],id:'other',repeatExit:'private-marker'})
+      }
       return {modelEvidence:{selected:{model:'fixture',provider:'fixture'}},result:[
         'private-marker','https://github.com/example/demo/issues/25','**PR:** '+pr,'**Head:** '+head,'**Session:** '+owner,
-        '**Recipe:** '+(mode==='recipe'?'old':'current'),'**Outcome:** '+(failed || mode==='Blocked'?mode:'Pass'),
+        '**Recipe:** '+(mode==='recipe'?'old':'current'),'**Outcome:** '+(failed?'Product failure':mode==='Blocked'?mode:'Pass'),
         '## Evidence',JSON.stringify(evidence)].join('\n')}
     }
     const result = runRegression(ctx,Buffer.from('pack'),head,merged,create,launch)
@@ -59,6 +63,22 @@ for (const merged of [false,true]) for (const mode of ['combined','runtime','mis
     assert.ok(removed)
     const receipt = JSON.parse(readFileSync(join(root,'session-'+owner+'.json')))
     assert.equal(receipt.execution.cleaned,!['cleanup','combined'].includes(mode))
+    if(mode==='Blocked') {
+      const document = readFileSync(store.artifact(receipt.file),'utf8')
+      assert.match(document,/could not verify fixtures/)
+      assert.match(document,/outputDigest/)
+    }
+    if(mode==='Product failure' && !merged) {
+      const candidate = ctx.mission.candidates[0]
+      candidate.sha = head
+      candidate.regression = [{head,file:receipt.file,outcome:mode,recipe:'current'}]
+      Object.assign(ctx.mission,{stage:'repair',notes:[],ready:{file,base:'main'}})
+      ctx.read = name=>readFileSync(store.artifact(name),'utf8')
+      ctx.ready = '**Issue snapshot:** '+file
+      const prompt = promptFor(ctx,'implement','repair',head)
+      assert.ok(prompt.includes(JSON.stringify(check)))
+      assert.ok(prompt.includes('Reproduced regression on '+head))
+    }
     if(mode==='combined') {
       assert.equal(receipt.execution.failure,'run regression session')
       assert.deepEqual(receipt.execution.cleanupFailures,['revoke workspace','remove workspace'])

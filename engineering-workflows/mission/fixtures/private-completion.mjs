@@ -1,11 +1,13 @@
+import {prepareRuntime,initializationDirectory} from '../initialization-runtime.mjs'
+import {saveRecipe} from '../../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import {clientCall} from '../client-access.mjs'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {join} from 'node:path'
-import {mkdtempSync,rmSync,readFileSync,writeFileSync} from 'node:fs'
+import {mkdirSync,mkdtempSync,rmSync,readFileSync,writeFileSync} from 'node:fs'
 import {digest} from '../store.mjs'
 import {tick} from '../service.mjs'
-import {advanceDelivery,authorityFor} from '../private-completion.mjs'
+import {advanceDelivery} from '../private-completion.mjs'
 import {runRegression} from '../private-regression.mjs'
 import {saveApprovalSettings,captureApprovalSettings} from '../approval-settings.mjs'
 
@@ -36,10 +38,20 @@ function measured(ctx,pack,head,merged,fail) {
   })
 }
 
+export function confirmedRuntime(store,repository,checkout) {
+  const config = {state:store.root,projectRoot:checkout,projectId:101,repository}
+  const report = {registration:{checkout},observedDefaultBranch:'main',delivery:{ready:true}}
+  mkdirSync(initializationDirectory(config),{recursive:true})
+  const {settingsDigest} = prepareRuntime(config,report)
+  return prepareRuntime(config,report,'confirm-delivery',settingsDigest).runtime
+}
+
 export async function exerciseCompletion({ctx,execute,git,upstream,url}) {
   const {store,mission:{repository,ready:{checkout}}} = ctx
   const config = {state:store.root,repository,projectId:101,adapter:'direct-docker-pi-private',image:'offline'}
+  ctx = {...ctx}
   const mission = structuredClone(ctx.mission)
+  mission.approvalGrants = captureApprovalSettings(store,repository,101)
   const file = store.saveArtifact('fixture','offline')
   Object.assign(mission,{file,brief:file,failedRepairs:0})
   mission.ready.file = mission.plans[0].file = mission.candidates[0].file = file
@@ -67,7 +79,7 @@ export async function exerciseCompletion({ctx,execute,git,upstream,url}) {
     return execute(bin,args,options)
   }
   const summarize = (context,receipt,summary,role)=>{
-    assert.equal(role,'complete')
+    if (role) assert.equal(role,'complete')
     return store.saveArtifact(role,JSON.stringify({receipt,session:context.owner}))
   }
   const dispatch = (config,mission,store,revision,owner,owns)=>advanceDelivery({...ctx,config,mission,store,revision,owner,
@@ -80,25 +92,34 @@ export async function exerciseCompletion({ctx,execute,git,upstream,url}) {
   }
   const first = await step()
   assert.equal(first.stage,'delivered',JSON.stringify(first.worker))
-  const summary = first.pendingDecision
-  assert.equal(summary.head,head)
-  const decision = {repository,issue:25,head,expectedRevision:2,evidenceId:summary.evidenceId}
+  assert.equal(first.automaticMerge,true)
+  saveApprovalSettings(store,repository,{plan:false,merge:false},101)
+  const original = ctx.settings
+  ctx.settings = confirmedRuntime(store,repository,checkout)
+  assert.notEqual(ctx.settings.deliveryId,original.deliveryId)
+  const revoked = await step()
+  assert.equal(writes,0)
+  assert.equal(revoked.pendingDecision?.head,head,JSON.stringify(revoked.worker))
+  const before = revoked.pendingDecision
+  saveRecipe(checkout,{...original.recipe.recipe,runtime:process.version})
+  ctx.settings = confirmedRuntime(store,repository,checkout)
+  const changed = await step()
+  assert.equal(changed.stage,'regression',JSON.stringify(changed.worker))
+  assert.equal(changed.pendingDecision,null)
+  const after = await step()
+  const summary = after.pendingDecision
+  assert.equal(after.regression.recipe,ctx.settings.recipe.revision)
+  assert.notEqual(summary.evidenceId,before.evidenceId)
+  const decision = {repository,issue:25,head,expectedRevision:summary.revision,evidenceId:summary.evidenceId}
   const approve = args=>clientCall(config,false,'approve_merge',args)
   assert.throws(()=>clientCall({...config,clientPermissions:['read']},false,'approve_merge',decision),
     error=>error.code==='denied')
   assert.throws(()=>approve({...decision,expectedRevision:1}))
   assert.throws(()=>approve({...decision,head:upstream}))
-  const saved = store.read(2).mission
-  const current = {store,mission:saved,revision:2}
-  assert.equal(authorityFor(current,summary),null)
-  saveApprovalSettings(store,repository,{plan:false,merge:true},101)
-  saved.approvalGrants = captureApprovalSettings(store,repository,101)
-  assert.equal(authorityFor(current,summary).kind,'Advance project grant')
-  saveApprovalSettings(store,repository,{plan:false,merge:false},101)
-  assert.equal(authorityFor(current,summary),null)
+  assert.throws(()=>approve({...decision,evidenceId:before.evidenceId}))
   assert.equal((await step()).pendingDecision.evidenceId,summary.evidenceId)
   approve(decision)
-  const retry = state=>clientCall(config,false,'retry_mission',{repository,issue:25,expectedRevision:2,failureId:state.worker.failureId})
+  const retry = state=>clientCall(config,false,'retry_mission',{repository,issue:25,expectedRevision:summary.revision,failureId:state.worker.failureId})
   conflict = true
   retry(await step())
   conflict = false
@@ -137,5 +158,6 @@ export async function exerciseCompletion({ctx,execute,git,upstream,url}) {
   assert.equal(JSON.parse(artifact.markdown).execution.cleaned,true)
   assert.equal(attempts,2)
   assert.equal(writes,1)
+  saveRecipe(checkout,original.recipe.recipe)
   git('checkout','--detach',upstream)
 }

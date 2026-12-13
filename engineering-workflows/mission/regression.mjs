@@ -54,6 +54,7 @@ export function validateRegressionEvidence(recipe, head, outcome, evidence, rece
       check(!mismatch, label + 'local execution is not independently corroborated: ' + mismatch)
     }
     if (result.status === 'Passed') check(result.exit === 0, label + 'passing result must exit zero')
+    else check(nonempty(result.reproduction) && result.repeatExit === result.exit, label + 'invalid repeated failure')
   }
   if (outcome === 'Pass') check(recipe.requirements.every(r => results.some(a => a.id === r.id && a.status === 'Passed')), 'missing passing coverage')
   else check(results.some(r => r.status === 'Failed' && r.source === 'Local' && nonempty(r.reproduction) && Number.isInteger(r.repeatExit) && r.repeatExit === r.exit), 'reproduced product failure required')

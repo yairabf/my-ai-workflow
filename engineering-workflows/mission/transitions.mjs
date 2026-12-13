@@ -326,6 +326,7 @@ function regression(mission, text, store) {
   } else validateRegressionEvidence(recipe, candidate.sha, outcome, evidence, receipt.execution)
   const file = store.saveArtifact('regression', text)
   ;(candidate.regression ??= []).push({file, outcome, session, validated: true, corroborated: true, executionVersion: 3, recipe: revision, head: candidate.sha, pr: delivery.pr})
+  if (receipt.privateValidated && outcome === 'Blocked') candidate.regression.at(-1).blocker = evidence.reason
   if (outcome === 'Product failure') {
     if (candidate.round) mission.failedRepairs++
     mission.stage = mission.failedRepairs >= 2 ? 'repair-paused' : 'repair'

@@ -30,7 +30,22 @@ export function publicationEnvironment() {
     GIT_NO_REPLACE_OBJECTS:'1', GH_NO_UPDATE_NOTIFIER:'1'}
 }
 
-export function publicationView(ctx) {
+// Settings may be reconfirmed after publication. Only a read-only refresh of
+// the same previously authorized destination may cross a delivery revision.
+function publishedSubject(ctx,saved,candidate) {
+  const {mission,settings,store} = ctx
+  const prior = mission.delivery.at(-1)
+  if (!prior?.receipt || prior.head !== candidate.sha || prior.changed) return false
+  const receipt = JSON.parse(readFileSync(store.artifact(prior.receipt),'utf8'))
+  return receipt.candidate === candidate.sha && receipt.pr === prior.pr &&
+    receipt.privateBranch === candidate.branch && receipt.base === saved.base &&
+    receipt.plan === ctx.approval.digest && receipt.projectId === mission.projectId &&
+    receipt.repository === mission.repository && receipt.start === mission.startedRevision &&
+    receipt.issue === mission.number && receipt.baseBranch === mission.ready.base &&
+    receipt.account === settings.settings.account && receipt.publicationPolicy === saved.deliveryId
+}
+
+export function publicationView(ctx,refresh=false) {
   const {mission,revision,store,base,settings,approval} = ctx
   const candidate = mission.candidates.at(-1)
   const review = candidate?.reviews.at(-1)
@@ -45,13 +60,15 @@ export function publicationView(ctx) {
   const pack = snapshot(root,candidate.sha)
   const saved = JSON.parse(readFileSync(join(root,candidate.sha+'.json'),'utf8'))
   requireInput(saved.revokedAt && saved.base === base && saved.branch === privateBranch &&
-    saved.approval?.digest === approval.digest && saved.deliveryId === settings.deliveryId &&
+    saved.approval?.digest === approval.digest &&
+    (saved.deliveryId === settings.deliveryId || refresh && publishedSubject(ctx,saved,candidate)) &&
     Array.isArray(saved.results) && saved.results.length &&
     saved.results.every(result => result.sha === candidate.sha && result.exit === 0),
     'Restore the matching revoked candidate and passing verification checkpoint.')
   const identity = {projectId:mission.projectId, repository:mission.repository, issue:mission.number,
     start:mission.startedRevision, revision, plan:approval.digest, candidate:candidate.sha, privateBranch,
-    branch, base, baseBranch:mission.ready.base, policy:settings.deliveryId, recipe:settings.recipe.revision}
+    branch, base, baseBranch:mission.ready.base, account:settings.settings.account,
+    publicationPolicy:saved.deliveryId, policy:settings.deliveryId, recipe:settings.recipe.revision}
   const view = {...mission,candidates:mission.candidates.map(item => ({...item,branch}))}
   return {pack,identity,view}
 }
@@ -62,7 +79,7 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync,
   const preflight = 'validate the publication settings and retained private candidate'
   let operation = preflight
   try {
-    const {pack,identity,view} = publicationView(ctx)
+    const {pack,identity,view} = publicationView(ctx,Boolean(onCurrent))
     const env = publicationEnvironment()
     cwd = mkdtempSync(join(tmpdir(),'ew-private-delivery-'))
     const run = (bin,args,input) => execute(bin,args,{cwd,env,input,encoding:'utf8',

@@ -22,7 +22,11 @@ export async function advanceDelivery(ctx,summarize,execute,regress=runRegressio
     }
   }
   const refresh = callback => runPrivateDelivery(ctx,(file,result)=>summarize(ctx,file,result),execute,callback)
-  if (mission.stage === 'delivery') return refresh()
+  if (mission.stage === 'delivery') {
+    const prior = mission.delivery.at(-1)
+    const published = prior?.receipt && prior.head === mission.candidates.at(-1)?.sha && !prior.changed
+    return refresh(published ? ()=>null : undefined)
+  }
   const candidate = mission.candidates.at(-1)
   const delivery = mission.delivery.at(-1)
   requireInput(settings.recipe?.recipe && candidate?.reviews.at(-1)?.verdict === 'Pass' &&

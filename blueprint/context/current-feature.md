@@ -48,6 +48,9 @@ Use feature-level review with checkpoint commits disabled. Keep each step workin
 7. [x] **Repair independent review findings F-43 through F-47.** Enforce measured phases, runtime and expected results on both runs. Recheck delivery confirmation. Align pinned role inputs and artifact identity. Persist safe evidence and separate original and cleanup diagnostics.
    **Done when** focused tests reject incomplete or stale verification, cover the pinned prompt and sanitized receipts, preserve combined failures, and offline AT-09 and Verify pass.
 
+8. [x] **Repair F-46 and F-48 through F-50.** Validate all repeated exits, distinguish setup and teardown failures from reproduced defects, carry safe diagnoses to status and repair, and refresh an existing PR after confirmed settings changes.
+   **Done when** both regression paths reject malformed evidence and invalid defect attribution, repair receives the matching check, status identifies the blocker, and a reconfirmed PR refreshes without republishing or retaining stale merge authority. Run Verify.
+
 ## Files / areas
 
 Paths below are relative to engineering-workflows/ unless noted.

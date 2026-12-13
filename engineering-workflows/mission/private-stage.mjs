@@ -5,7 +5,7 @@ import {initializationGaps,runtimeSnapshot} from './initialization-runtime.mjs'
 import {runPrivateDelivery} from './private-delivery.mjs'
 import {field} from './transitions.mjs'
 import {requireInput} from './store.mjs'
-import {privatePi} from './pi-runtime.mjs'
+import {privateDeliveryStage,privatePi} from './pi-runtime.mjs'
 
 export async function privateStage(config,mission,store,revision,owner,owns) {
   let action = 'Refresh the current mission and verify the human plan approval and owner.'
@@ -35,7 +35,7 @@ export async function privateStage(config,mission,store,revision,owner,owns) {
     }
     const context = {config,mission,store,revision,owner,approval,base,settings,guard,read,ready}
     const {runPrivateRole, summarizePrivateDelivery} = await import('./private-role.mjs')
-    const payload = mission.stage === 'delivery'
+    const payload = privateDeliveryStage(mission.stage)
       ? await runPrivateDelivery(context,(receipt,result) => summarizePrivateDelivery(context,receipt,result))
       : await runPrivateRole(context)
     guard()

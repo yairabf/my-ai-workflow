@@ -8,7 +8,7 @@ import {saveDeliverySettings} from '../.agents/skills/workflow-initiate/scripts/
 import {currentRequiredChecks} from '../builder/check-evidence.mjs'
 import {basePack,checkpoint,docker,workspace} from './private-workspace.mjs'
 import {handoffs,openStore} from './store.mjs'
-import {needsReviewEvidence,record} from './transitions.mjs'
+import {record,repairPause} from './transitions.mjs'
 import {runPrivateDelivery} from './private-delivery.mjs'
 import {provisionDeliveryReceipt} from './private-role.mjs'
 
@@ -240,14 +240,18 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     record(ctx.mission,...classified,store)
     assert.equal(ctx.mission.stage,'regression')
 
-    ctx.mission.stage = 'delivery'
+    assert.equal(await runPrivateDelivery(ctx,()=>assert.fail('unchanged handoff relaunched the PR role'),execute),null)
     reviewRun++
     const rerun = await runPrivateDelivery(ctx,handoff,execute)
     assert.equal(rerun[0],'delivery-review')
     record(ctx.mission,...rerun,store)
     record(ctx.mission,'review',review('Changes requested - Fix an in-scope finding',[]),store)
-    assert.equal(ctx.mission.stage,'review-blocked')
-    assert.equal(needsReviewEvidence(ctx.mission),false)
+    assert.equal(ctx.mission.stage,'repair-paused')
+    const decision = repairPause(ctx.mission)
+    assert.equal(decision.head,sha)
+    assert.equal(decision.cause,'delivery-classification')
+    record(ctx.mission,'continue','https://github.com/example/demo/issues/25\n\n## Resolution\nApply the reviewed correction.',store)
+    assert.equal(ctx.mission.stage,'repair')
 
   })
 }

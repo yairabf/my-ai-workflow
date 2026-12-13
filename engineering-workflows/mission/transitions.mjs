@@ -117,6 +117,11 @@ export function repairEvidence(candidate) {
 export function repairPause(mission) {
   if (mission.stage !== 'repair-paused') return null
   const candidate = mission.candidates.at(-1)
+  const review = candidate.reviews.at(-1)
+  if (trustedClassification(mission) && review?.verdict === 'Changes requested') {
+    return {cause:'delivery-classification',head:candidate.sha,blockerFile:review.file,
+      diagnosis:'The independent review confirmed blocking PR findings.'}
+  }
   const note = mission.notes.at(-1)
   const deliberate = note?.kind === 'repair-blocked' && note.head === candidate.sha && note.repair === repairEvidence(candidate) && note.round === mission.round
   return {
@@ -209,8 +214,10 @@ function review(mission, text, store) {
   candidate.reviews.push({ file, verdict, ...(summaries.length ? {classification: observation.advisoryEvidence} : {}), ...(findings.length ? {findings, observation: mission.delivery.at(-1).file} : {}) })
   if (verdict === 'Pass') {
     mission.stage = 'delivery'
-  } else if (verdict === 'Blocked' || trustedClassification(mission)) {
+  } else if (verdict === 'Blocked') {
     mission.stage = 'review-blocked'
+  } else if (trustedClassification(mission)) {
+    mission.stage = 'repair-paused'
   } else {
     delete candidate.deliveryRepair
     if (candidate.round) mission.failedRepairs++

@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {digest,InputError,publish,requireInput} from './store.mjs'
 import {snapshot} from './private-workspace.mjs'
 import {publishCandidate} from '../builder/delivery.mjs'
-import {checkEvidence} from '../builder/check-evidence.mjs'
+import {checkEvidence,currentRequiredChecks} from '../builder/check-evidence.mjs'
 import {observeDeliveryAdvisory} from '../builder/advisory.mjs'
 import {deliveryEligibility} from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 
@@ -176,10 +176,13 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync)
       const advisory = observeDeliveryAdvisory(gh,identity.repository,observation.pr,observation.head,observation.checks,mode)
       requireInput(advisory?.fingerprint === observation.advisoryEvidence?.fingerprint,
         'Advisory evidence changed during the final evidence refresh.')
+      const host = currentRequiredChecks(gh,identity.repository,observation.pr,identity.branch,identity.baseBranch)
+      requireInput(host.policyDigest === observation.hostPolicyDigest,
+        'The host policy changed during the final evidence refresh.')
       const latest = observePR(observation.pr)
       trusted.verifyPR(latest,identity.branch)
       requireInput(latest.url.toLowerCase() === observation.pr.toLowerCase() &&
-        checkEvidence(observation.head,latest.statusCheckRollup,observation.required,settings.settings,mode !== 'skip') ===
+        checkEvidence(observation.head,latest.statusCheckRollup,host.checks,settings.settings,mode !== 'skip') ===
         checkEvidence(observation.head,observation.checks,observation.required,settings.settings,mode !== 'skip'),
         'The PR checks changed during the final evidence refresh.')
       const [repoOwner,repoName] = identity.repository.split('/')

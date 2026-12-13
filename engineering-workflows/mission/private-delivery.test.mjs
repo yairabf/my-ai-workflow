@@ -97,6 +97,8 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     let hostObservations = 0
     let reviewRun = 1
     let advanceOnAdvisory = 0
+    let changeRulesOnAdvisory = 0
+    let requiredContext
     let rerunOnAuth = 0
     const receipts = []
     const live = () => ({url,state:'OPEN',headRefOid:liveHead,headRefName:publicBranch,baseRefName:liveTarget,
@@ -149,7 +151,8 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
           reviewRun++
           rerunReviewDuringRefresh = false
         }
-        return '[[]]'
+        return JSON.stringify([requiredContext ? [{type:'required_status_checks',
+          parameters:{required_status_checks:[{context:requiredContext}]}}] : []])
       }
       if (args.some(arg=>arg.endsWith('/branches/main'))) return JSON.stringify({name:'main',protected:false,commit:{sha:liveBase}})
       if (args[1] === 'graphql') {
@@ -170,6 +173,7 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
       }
       if (args.some(arg=>arg.includes('/actions/workflows/8/runs'))) {
         if (advanceOnAdvisory && --advanceOnAdvisory === 0) liveBase = 'c'.repeat(40)
+        if (changeRulesOnAdvisory && --changeRulesOnAdvisory === 0) requiredContext = 'New requirement'
         return JSON.stringify([{
           total_count:1,workflow_runs:[{id:21,run_attempt:reviewRun,status:'completed',conclusion:'success',head_sha:sha,pull_requests:[]}],
         }])
@@ -320,6 +324,11 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
       return handoff(receipt)
     },execute),/The base changed during the final evidence refresh/)
     liveBase = upstream
+    await assert.rejects(runPrivateDelivery(ctx,receipt=>{
+      changeRulesOnAdvisory = 3
+      return handoff(receipt)
+    },execute),/The host policy changed during the final evidence refresh/)
+    requiredContext = undefined
     const classified = await runPrivateDelivery(ctx,handoff,execute)
     assert.match(classified[1],/Advisory review:\*\* Resolved/)
     record(ctx.mission,...classified,store)

@@ -31,6 +31,49 @@ export function requiredChecks(gh, repo, pr) {
   return records
 }
 
+// The CLI can report zero check records while the base still requires checks
+// that have not appeared. Resolve the active requirements independently.
+export function currentRequiredChecks(gh, repo, pr, branch, base) {
+  const path = 'repos/' + repo
+  const ref = encodeURIComponent(base)
+  const target = JSON.parse(gh('api', path + '/branches/' + ref))
+  const pages = JSON.parse(gh('api', '--paginate', '--slurp', path + '/rules/branches/' + ref + '?per_page=100'))
+  if (target.name !== base || typeof target.protected !== 'boolean' ||
+      !Array.isArray(pages) || !pages.length || !pages.every(Array.isArray))
+    throw new Error('Cannot verify the active branch rules. Refresh host required checks.')
+  const rules = pages.flat().filter(rule => rule.type === 'required_status_checks')
+  const checks = rules.flatMap(rule => {
+    if (!Array.isArray(rule.parameters?.required_status_checks)) throw new Error('Incomplete required status check rule.')
+    return rule.parameters.required_status_checks.map(check => check.context)
+  })
+  let protection = null
+  if (target.protected) {
+    try {
+      protection = JSON.parse(gh('api', path + '/branches/' + ref + '/protection'))
+      const contexts = protection.required_status_checks?.contexts ?? []
+      if (!Array.isArray(contexts)) throw new Error('Incomplete branch protection.')
+      checks.push(...contexts)
+    } catch (error) {
+      if (error.status !== 1 || !/Branch not protected \(HTTP 404\)/.test(error.stderr ?? ''))
+        throw new Error('Classic branch protection unavailable. Refresh host required checks.')
+    }
+  }
+  if (checks.some(name => typeof name !== 'string' || !name)) throw new Error('Invalid required check context.')
+  const cli = (...args) => {
+    try { return gh(...args) }
+    catch (error) {
+      if (!checks.length && error.status === 1 && !error.stdout?.trim() &&
+          error.stderr?.trim() === `no required checks reported on the '${branch}' branch`) return '[]'
+      throw error
+    }
+  }
+  const observed = requiredChecks(cli, repo, pr)
+  for (const name of new Set(checks)) {
+    if (!observed.some(check => check.name === name)) observed.push({name, state:'PENDING', bucket:'pending'})
+  }
+  return {checks:observed, policyDigest:digest(JSON.stringify(canonical([pages.flat(),protection])))}
+}
+
 export function verificationObservation(checks, required, names, policy) {
   // Legacy projects without named checks have informational CI only;
   // readiness still requires an explicit disposition naming verification jobs.

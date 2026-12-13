@@ -234,3 +234,38 @@ export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspa
       '. '+advice+' '+failure})
   }
 }
+
+export function provisionDeliveryReceipt(execute, reader, bytes) {
+  const path = '/tmp/verified-delivery-receipt'
+  execute(['exec','-i',reader,'sh','-ec','umask 077; cat > "$1"; chmod 444 "$1"','sh',path],bytes)
+  const verified = execute(['exec',reader,'cat',path])
+  requireInput(digest(verified) === digest(bytes),'Cannot verify the read-only PR role receipt.')
+  return verified
+}
+
+export async function summarizePrivateDelivery(ctx, receipt, result) {
+  const {config,owner,settings,store} = ctx
+  const reader = 'ew-private-provider-'+owner
+  const requested = settings.models?.pr
+  requireInput(requested?.provider === 'openai-codex','Confirm the authenticated PR role model.')
+  const bytes = readFileSync(store.artifact(receipt))
+  docker(['run','-d',...providerOptions(config),'--entrypoint','sleep','--name',reader,config.piImage,'infinity'])
+  try {
+    const staging = stageProvider(docker,reader)
+    const verified = provisionDeliveryReceipt(docker,reader,bytes)
+    ctx.guard()
+    const instructions = execFileSync('git',['-C',sourceRoot,'show',
+      config.packRevision+':engineering-workflows/.agents/skills/workflow-pr/SKILL.md'],
+      {encoding:'utf8',stdio:['ignore','pipe','pipe']})
+    const prompt = [instructions,'Summarize the trusted delivery observation. Return Markdown with the PR and Head fields exactly as shown.',
+      'Use the trusted verdict as recorded. Session completion cannot change the verdict.',
+      '**PR:** '+result.pr, '**Head:** '+result.head, 'Verified receipt '+receipt,
+      verified.toString('utf8'), result.document].join('\n\n')
+    const {result:document, modelEvidence} = await roleSession(reader,staging,prompt,null,owner,'pr',requested)
+    requireInput(field(document,'PR') === result.pr && field(document,'Head') === result.head,
+      'PR role handoff differs from the trusted observation.')
+    return store.saveArtifact('pr',JSON.stringify({receipt,session:owner,modelEvidence,document}))
+  } finally {
+    removeProvider(reader,{})
+  }
+}

@@ -219,12 +219,17 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     } : null
     if (plan && !plan.allowed) status.nextAction = plan.reason + ' ' + status.nextAction
     status.ci = currentDelivery ? delivery.ci : null
+    if (delivery?.receipt) {
+      status.deliveryReceipt = delivery.receipt
+      status.deliveryVerdict = currentDelivery && delivery.outcome === 'ready' ? 'Pass' : 'Blocked'
+      if (currentDelivery && delivery.blocker) status.nextAction = delivery.blocker
+    }
     status.verification = {
       head: candidate?.sha ?? null, review: review?.verdict ?? null,
       ci: status.ci, deliveryCurrent: currentDelivery,
       regressionCurrent: currentRegression(found.mission),
     }
-    const handedOff = privatePi(config) && status.stage === 'delivery'
+    const handedOff = privatePi(config) && ['regression','delivered'].includes(status.stage)
     const prerequisite = !handedOff && record.current && !completion(store,found.mission) && deliveryPrerequisite(found.mission)
     if (!handedOff && record.current && !prerequisite && !completion(store,found.mission)) {
       const summary = mergeSummary(found.mission, found.revision, true)
@@ -262,7 +267,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
         ? 'Collect the missing evidence on the reviewed candidate and resubmit it for independent review.'
         : field(readFileSync(store.artifact(review.file), 'utf8'), 'Verdict')
     }
-    if (handedOff) status.nextAction = 'Private review passed for '+candidate.sha+'. Await trusted delivery.'
+    if (handedOff) status.nextAction = 'Trusted delivery passed for '+candidate.sha+'. Await formal regression.'
     const diagnostic = checkpoint(config,found.mission).data
     const job = {}
     for (const field of ['revision','stage','failures','roleBlocked','failureId','startedAt','finishedAt','nextAttempt','approvedPlan','receipt']) {
@@ -275,7 +280,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const paused = !status.completion && job.revision === found.revision && (job.roleBlocked || job.failures >= 3)
     const preparationBlocker = diagnostic.revision === found.revision && diagnostic.preparationBlocker
     if (preparationBlocker) status.nextAction = preparationBlocker
-    const operationalBlocker = preparationBlocker || prerequisite || resolutionBlocker || plan?.operational || advisory ||
+    const operationalBlocker = preparationBlocker || prerequisite || (currentDelivery && delivery?.blocker) || resolutionBlocker || plan?.operational || advisory ||
       (status.stage === 'review-blocked' && !needsReviewEvidence(found.mission)) ||
       (status.stage === 'repair-paused' && (privatePi(config) || !needsRepairDiagnosis(found.mission))) ||
       ['investigation-waiting','planning-waiting','regression-blocked'].includes(status.stage)
@@ -353,7 +358,7 @@ export function tick(config, execute=execFileSync, tracker=registeredTracker(con
   if (!mission) return
   const postPlan = !['preparation','investigation','planning'].includes(mission.stage)
   if (isDirectPi(config) && postPlan && !(privatePi(config) &&
-      ['implementation','repair','review','review-blocked'].includes(mission.stage))) return
+      ['implementation','repair','review','review-blocked','delivery'].includes(mission.stage))) return
   const {path,data}=checkpoint(config,mission)
   const granted = data.failureId && existsSync(path + '.retry-' + data.failureId)
   const paused = data.revision === revision && !granted &&

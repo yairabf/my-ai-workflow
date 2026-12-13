@@ -1,5 +1,5 @@
 import { issueUrl } from '../builder-project.mjs'
-import { checkEvidence, requiredChecks, verificationObservation } from './check-evidence.mjs'
+import { checkEvidence, currentRequiredChecks, requiredChecks, verificationObservation } from './check-evidence.mjs'
 import { resolveVerifiedThreads, requireNoUncertainResolution, uncertainResolutions, reconcileResolution } from './thread-resolution.mjs'
 import { deliveryConfiguration } from '../mission/merge-decision.mjs'
 import { confirmedConnection, deliveryEligibility } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
@@ -67,7 +67,7 @@ function deliveryOutcome({policy, ci, advisory, observed, findings, head, candid
   return {state:ready(policy, ci, resolved ? 'Resolved' : advisory) ? 'ready' : 'wait', resolved}
 }
 
-export function publishCandidate(m, store, bundle, disposition) {
+export function publishCandidate(m, store, bundle, disposition, trusted) {
   const journals = uncertainResolutions(store)
   if (journals.length && (disposition || !m.candidates?.length)) requireNoUncertainResolution(store)
   if (disposition) matchesTicket(m, disposition)
@@ -75,7 +75,9 @@ export function publishCandidate(m, store, bundle, disposition) {
   const review = c.reviews.at(-1)
   if (review.verdict !== 'Pass') throw new Error('Delivery requires a passing review.')
   const policy = deliveryConfiguration(m, m.projectId !== undefined).policy
-  const manual = manualDelivery(m,policy)
+  if (trusted && JSON.stringify(policy) !== JSON.stringify(trusted.policy))
+    throw new Error('Delivery policy changed. Refresh the verified settings.')
+  const manual = trusted ? null : manualDelivery(m,policy)
   if (manual) {
     requireNoUncertainResolution(store)
     return manual
@@ -83,20 +85,24 @@ export function publishCandidate(m, store, bundle, disposition) {
   const cwd = mkdtempSync(join(tmpdir(), 'ew-deliver-'))
   const exec = (bin, args) => {
     try {
-      return execFileSync(bin, args, {
+      return (trusted?.execute ?? execFileSync)(bin, args, {
         cwd,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_HOST: 'github.com', GIT_TERMINAL_PROMPT: '0' },
+        env: { ...(trusted?.env ?? process.env), GH_PROMPT_DISABLED: '1', GH_HOST: 'github.com', GIT_TERMINAL_PROMPT: '0' },
       }).trim()
     } catch (error) {
-      if (bin === 'gh' && args[0] === 'pr' && args[1] === 'checks') throw error
+      if (bin === 'gh' && (trusted || args[0] === 'pr' && args[1] === 'checks')) throw error
       if (error.status == null && error.code !== 'ENOENT') throw error
       throw new Error(bin+' delivery command failed. Check account access and repository state before resuming.')
     }
   }
   const gh = (...args) => exec('gh', args)
   const git = (...args) => exec('git', args)
+  const mutate = (operation, old, command) => {
+    trusted?.beforeWrite(operation, old)
+    return command()
+  }
   const repo = m.repository
   const remote = 'https://github.com/' + repo + '.git'
   const branch = c.branch
@@ -113,7 +119,7 @@ export function publishCandidate(m, store, bundle, disposition) {
     'body,url,headRefOid,headRefName,headRepositoryOwner,headRepository,baseRefName,isDraft,state,statusCheckRollup'
   const previous = m.delivery.at(-1)
   try {
-    const listed = JSON.parse(
+    const listed = trusted ? trusted.listPRs(gh, branch, prFields) : JSON.parse(
       gh('pr', 'list', '-R', repo, '--head', branch, '--base', m.ready.base, '--state', 'all', '--json', prFields),
     )
     const matches = listed.filter(
@@ -141,14 +147,14 @@ export function publishCandidate(m, store, bundle, disposition) {
         git('fetch', '--no-tags', bundle, 'HEAD')
         if (git('rev-parse', 'FETCH_HEAD') !== c.sha) throw new Error('Bundle differs from the reviewed commit.')
         git('merge-base', '--is-ancestor', previous.head, c.sha)
-        git(
+        mutate('push', previous.head, () => git(
           '-c',
           'credential.helper=!gh auth git-credential',
           'push',
           '--force-with-lease=refs/heads/' + branch + ':' + previous.head,
           remote,
           c.sha + ':refs/heads/' + branch,
-        )
+        ))
         pr = JSON.parse(gh('pr', 'view', pr.url, '--json', prFields))
       }
     }
@@ -161,17 +167,17 @@ export function publishCandidate(m, store, bundle, disposition) {
       if (existing && existing.split(/\s/)[0] !== c.sha)
         throw new Error('Remote branch has a different head. Reconcile before publishing.')
       if (!existing)
-        git(
+        mutate('push', null, () => git(
           '-c',
           'credential.helper=!gh auth git-credential',
           'push',
           '--force-with-lease=' + ref + ':',
           remote,
           c.sha + ':' + ref,
-        )
+        ))
       const body = join(cwd, 'body.md')
       writeFileSync(body, summary(c))
-      const url = gh(
+      const url = mutate('create-pr', c.sha, () => gh(
         'pr',
         'create',
         '-R',
@@ -184,10 +190,10 @@ export function publishCandidate(m, store, bundle, disposition) {
         'Implement issue #' + m.number,
         '--body-file',
         body,
-      )
+      ))
       pr = JSON.parse(gh('pr', 'view', url, '--json', prFields))
     }
-    if (previous && pr.headRefOid === c.sha && (previous.head !== c.sha || previous.changed)) {
+    if (!trusted && previous && pr.headRefOid === c.sha && (previous.head !== c.sha || previous.changed)) {
       const latest = summary(c)
       if (!pr.body.includes(latest)) {
         const prior = m.candidates
@@ -201,6 +207,7 @@ export function publishCandidate(m, store, bundle, disposition) {
         gh('pr', 'edit', pr.url, '--body-file', body)
       }
     }
+    trusted?.verifyPR(pr, branch)
     let checks = pr.statusCheckRollup
     let advisory = 'Pending'
     let verificationChecks = policy ? policy.ci.checks : previous?.head === pr.headRefOid ? previous.verificationChecks : undefined
@@ -226,7 +233,7 @@ export function publishCandidate(m, store, bundle, disposition) {
       recovery = reconciled.required
       observed = {...observed, findings:reconciled.findings}
     }
-    if (!recovery && !disposition && policy?.review === 'blocking' && observed &&
+    if (!trusted && !recovery && !disposition && policy?.review === 'blocking' && observed &&
         (previous?.head !== head || previous.advisoryEvidence === observed.fingerprint)) {
       const observeCurrent = () => {
         const live = JSON.parse(gh('pr', 'view', pr.url, '--json', prFields))
@@ -270,14 +277,25 @@ export function publishCandidate(m, store, bundle, disposition) {
     }
     if (policy?.review === 'skip') advisory = 'Skipped'
     else if (policy?.review === 'advisory') advisory = 'Advisory'
-    const required = head === c.sha && policy?.ci.mode !== 'non-blocking' && (policy || verificationChecks)
-      ? requiredChecks(gh, repo, pr.url) : null
+    const observeRequired = () => trusted
+      ? currentRequiredChecks(gh, repo, pr.url, branch, m.ready.base)
+      : {checks:requiredChecks(gh, repo, pr.url)}
+    const hostEvidence = head === c.sha && policy?.ci.mode !== 'non-blocking' && (policy || verificationChecks)
+      ? observeRequired() : null
+    const required = hostEvidence?.checks ?? null
     const {ci, failure:requiredFailure} = head !== c.sha ? {ci:'Pending', failure:false} :
       verificationObservation(checks, required, verificationChecks, policy)
     const findings = observed ? findingDispositions(m, observed.findings, fingerprint) : undefined
     if (recovery) advisory = 'Pending'
-    const outcome = recovery ? {state:'classify'} : deliveryOutcome({policy, ci, advisory, observed, findings, head, candidate:c.sha,
+    const decision = recovery ? {state:'classify'} : deliveryOutcome({policy, ci, advisory, observed, findings, head, candidate:c.sha,
       disposition, requiredFailure})
+    const blockedReason = trusted && decision.state !== 'ready'
+      ? decision.state === 'repair' ? 'Blocking CI or review findings require operator intervention.'
+        : decision.state === 'classify' ? 'Current review evidence requires independent classification.'
+        : decision.resolutionBlocked ? 'Open review threads need a trusted resolution.'
+        : 'Required CI or review evidence is pending.'
+      : null
+    const outcome = trusted && blockedReason ? {state:'wait'} : decision
     if (outcome.resolved) {
       advisory = 'Resolved'
       operatorEvidence = 'Current independent classification: '+review.file+'; no open review threads.'
@@ -285,7 +303,11 @@ export function publishCandidate(m, store, bundle, disposition) {
     let verificationEvidence
     if (required !== null || outcome.state === 'ready') {
       const live = JSON.parse(gh('pr', 'view', pr.url, '--json', prFields))
-      if (live.headRefOid !== head || checkEvidence(head, live.statusCheckRollup, required, policy) !== checkEvidence(head, checks, required, policy))
+      trusted?.verifyPR(live, branch)
+      const latestHost = trusted && hostEvidence ? observeRequired() : hostEvidence
+      const latestRequired = latestHost?.checks ?? null
+      if (live.headRefOid !== head || latestHost?.policyDigest !== hostEvidence?.policyDigest ||
+          checkEvidence(head, live.statusCheckRollup, latestRequired, policy) !== checkEvidence(head, checks, required, policy))
         throw new Error('Verification evidence changed during delivery. Refresh delivery.')
       if (outcome.state === 'ready') verificationEvidence = checkEvidence(head, checks, required, policy)
     }
@@ -299,9 +321,11 @@ export function publishCandidate(m, store, bundle, disposition) {
       '**Advisory review:** ' + advisory,
       ...(policy ? ['**CI policy:** '+policy.ci.mode] : []),
       '**Delivery outcome:** '+outcome.state,
+      ...(hostEvidence?.policyDigest ? ['**Host policy evidence:** '+hostEvidence.policyDigest] : []),
       '**Delivery readiness:** '+(outcome.state === 'ready' ? 'Pass':'Pending'),
+      ...(blockedReason ? ['**Delivery blocker:** '+blockedReason] : []),
       ...(fingerprint ? ['**Advisory evidence:** ' + fingerprint] : []),
-      ...(recovery ? ['**Thread resolution recovery:** Required'] : []),
+      ...(recovery && !trusted ? ['**Thread resolution recovery:** Required'] : []),
       ...(outcome.resolutionBlocked ? ['**Thread resolution blocker:** Registered writer cannot resolve all corroborated open threads. Restore permission and refresh delivery.'] : []),
       ...(outcome.state === 'decision' ? ['**Advisory decision:** Required'] : []),
       ...(findings ? ['**Finding dispositions:** ' + JSON.stringify(findings)] : []),
@@ -325,6 +349,13 @@ export function publishCandidate(m, store, bundle, disposition) {
     return {
       resolutionJournals: !recovery && head === c.sha ? uncertainResolutions(store) : [],
       kind: ({changed:'head-changed', classify:'delivery-review', repair:'delivery-repair'})[outcome.state] ?? 'delivery',
+      ...(trusted && {
+        pr:pr.url, head, required, checks, advisory, reason:blockedReason, outcome:outcome.state,
+        hostPolicyDigest:hostEvidence?.policyDigest,
+        advisoryEvidence:observed && {fingerprint,completed:observed.completedReview,
+          workflows:observed.snapshot.workflows,
+          openThreads:observed.threads.filter(thread => !thread.isResolved).map(thread => thread.id)},
+      }),
       document: document + (operatorEvidence
         ? evidenceHeading + operatorEvidence
         : policy?.review === 'skip' || policy?.review === 'advisory' ? '' : '\n\nReview advisory findings for this head and record their disposition with the current advisory evidence fingerprint before merging.'),

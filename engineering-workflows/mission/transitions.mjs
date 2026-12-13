@@ -276,6 +276,18 @@ function delivery(mission, text, store, kind = 'delivery') {
   if (explicit) requireInput(field(text, 'Delivery readiness') === (outcome === 'ready' ? 'Pass' : 'Pending') &&
     (outcome !== 'ready' || deliveryReady(policy,ci,advisory)), 'Delivery outcome does not match readiness evidence.')
   mission.delivery.push({ file, pr, head, ci, outcome, ciPolicy: policy?.ci.mode, verificationChecks, verificationEvidence, advisory, advisoryEvidence, changed, findings, resolutionRecovery: recovery, resolutionBlocker: /^\*\*Thread resolution blocker:\*\* /m.test(text) ? field(text, 'Thread resolution blocker') : undefined })
+  if (/^\*\*Trusted delivery receipt:\*\* /m.test(text)) {
+    const receipt = field(text,'Trusted delivery receipt')
+    const handoff = field(text,'PR role handoff')
+    const evidence = JSON.parse(readFileSync(store.artifact(receipt),'utf8'))
+    const summary = JSON.parse(readFileSync(store.artifact(handoff),'utf8'))
+    requireInput(evidence.projectId === mission.projectId && evidence.repository === mission.repository &&
+      evidence.issue === mission.number && evidence.start === mission.startedRevision &&
+      evidence.candidate === candidate.sha && evidence.review === candidate.reviews.at(-1)?.file &&
+      evidence.pr === pr && evidence.outcome === outcome && summary.receipt === receipt &&
+      summary.session === evidence.session,'Trusted delivery receipt differs from this observation.')
+    Object.assign(mission.delivery.at(-1),{receipt,handoff,observation:evidence.evidence, blocker:evidence.reason})
+  }
   if (changed) mission.stage = 'delivery-head-changed'
   else if (mission.stage !== 'regression-blocked') mission.stage = outcome === 'ready' ? (currentRegression(mission) ? 'delivered' : 'regression') : 'delivery'
 }

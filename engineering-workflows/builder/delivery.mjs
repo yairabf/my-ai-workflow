@@ -280,7 +280,7 @@ export function publishCandidate(m, store, bundle, disposition, trusted) {
     const observeRequired = () => trusted
       ? currentRequiredChecks(gh, repo, pr.url, branch, m.ready.base)
       : {checks:requiredChecks(gh, repo, pr.url)}
-    const hostEvidence = head === c.sha && policy?.ci.mode !== 'non-blocking' && (policy || verificationChecks)
+    const hostEvidence = head === c.sha && (trusted || policy?.ci.mode !== 'non-blocking' && (policy || verificationChecks))
       ? observeRequired() : null
     const required = hostEvidence?.checks ?? null
     const {ci, failure:requiredFailure} = head !== c.sha ? {ci:'Pending', failure:false} :

@@ -387,8 +387,10 @@ export function tick(config, execute=execFileSync, tracker=registeredTracker(con
   save(path,run)
   function advanced() {
     const latest = current(config)
+    const delay = privatePi(config) && latest.mission.stage === 'delivery' && latest.mission.delivery.at(-1)?.receipt
+      ? 60000 : 10000
     save(path,{finishedAt:new Date().toISOString(),revision:latest.revision,stage:latest.mission.stage,failures:0,
-      approvedPlan:latest.mission.plans.at(-1)?.approved ?? null,nextAttempt:Date.now()+10000})
+      approvedPlan:latest.mission.plans.at(-1)?.approved ?? null,nextAttempt:Date.now()+delay})
   }
   function failed(error) {
     const latest=current(config)
@@ -412,7 +414,7 @@ export function tick(config, execute=execFileSync, tracker=registeredTracker(con
       : planStage(config,mission,store)
     return operation.then(payload => {
       if (postPlan && !owns()) return
-      changeMission(store,'record',payload,revision,true,(...args) => registeredGh(config,...args))
+      if (payload) changeMission(store,'record',payload,revision,true,(...args) => registeredGh(config,...args))
       advanced()
     }).catch(error => {
       if (!postPlan || owns()) failed(error)

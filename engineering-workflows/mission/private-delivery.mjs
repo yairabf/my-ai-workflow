@@ -106,8 +106,17 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync)
           privateBranch:identity.privateBranch,branch:identity.branch,head:identity.candidate,operation:effect,old})
         const receipt = JSON.stringify({...identity,owner,account:settings.settings.account,
           operation:effect,old,recordedAt:new Date().toISOString()})
-        requireInput(publish(store.root,'publication-'+digest(intent)+'.json',receipt),
-          'A publication response is uncertain. Inspect the remote branch and matching PR before another write.')
+        const journal = 'publication-'+digest(intent)
+        const first = publish(store.root,journal+'.json',receipt)
+        if (!first && effect === 'push') {
+          // The publisher already reconciled the ref. The same atomic lease
+          // still prevents replacing any unexpected remote value.
+          requireInput(publish(store.root,journal+'-'+owner+'.json',receipt),
+            'This attempt has already requested publication. Refresh the remote branch.')
+        } else {
+          requireInput(first,
+            'A PR creation response is uncertain. Inspect the remote branch and matching PR before another write.')
+        }
       },
       listPRs(read,branch,fields) {
         const owner = identity.repository.split('/')[0]
@@ -136,6 +145,13 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync)
     verifyRemote()
     requireInput(observeBase() === liveBase,'The base changed during delivery evidence refresh.')
     requireInput(result.pr && result.head === identity.candidate,'No verified delivery subject is available.')
+    const prior = mission.delivery.at(-1)
+    if (prior?.receipt && prior.observation) {
+      const saved = JSON.parse(readFileSync(store.artifact(prior.receipt),'utf8'))
+      if (saved.candidate === identity.candidate && saved.liveBase === liveBase &&
+          saved.plan === identity.plan && saved.policy === identity.policy && saved.recipe === identity.recipe &&
+          readFileSync(store.artifact(prior.observation),'utf8') === result.document) return null
+    }
     const receipt = store.saveArtifact('delivery-receipt',JSON.stringify({...identity,owner,role:'pr',
       session:owner,observedAt:new Date().toISOString(),liveBase,pr:result.pr,checks:result.checks,
       required:result.required,hostPolicyDigest:result.hostPolicyDigest,advisory:result.advisory,

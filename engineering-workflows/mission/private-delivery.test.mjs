@@ -73,6 +73,8 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     let verdict = 'wait'
     let liveTarget = 'main'
     let duplicate = false
+    let interruptBeforePush = true
+    let hostObservations = 0
     const receipts = []
     const live = () => ({url,state:'OPEN',headRefOid:sha,headRefName:publicBranch,baseRefName:liveTarget,
       headRepositoryOwner:{login:'example'},headRepository:{name:'demo'},statusCheckRollup:checks})
@@ -82,6 +84,10 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
       if (binary === 'git' && args.includes('push')) {
         assert.ok(args.includes('--force-with-lease=refs/heads/'+publicBranch+':'))
         pushes++
+        if (interruptBeforePush) {
+          interruptBeforePush = false
+          throw new Error('Lost push before remote effect')
+        }
         ref = sha+'\trefs/heads/'+publicBranch
         throw new Error('Lost push response')
       }
@@ -93,7 +99,10 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
         number:8+index,base:{ref:'main',repo:{id:101}},head:{ref:publicBranch,repo:{id:101}},
       })) : []])
       if (args.some(arg=>arg.includes('/compare/'))) return JSON.stringify({status:'ahead',merge_base_commit:{sha:base}})
-      if (args.some(arg=>arg.includes('/rules/branches/'))) return '[[]]'
+      if (args.some(arg=>arg.includes('/rules/branches/'))) {
+        hostObservations++
+        return '[[]]'
+      }
       if (args.some(arg=>arg.endsWith('/branches/main'))) return JSON.stringify({name:'main',protected:false,commit:{sha:upstream}})
       if (args[1] === 'create') {
         creates++
@@ -133,7 +142,9 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/restore the independently reviewed/)
     ctx.mission.candidates[0].branch = privateBranch
     assert.equal(pushes+creates,0)
-    await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/delivery command failed|Lost push response/)
+    await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/delivery command failed|Lost push before remote effect/)
+    ctx.owner = 'fixture-reconnect'
+    await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/Lost push response/)
     await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/Lost create response/)
     allowed = false
     await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/Authority revoked/)
@@ -143,6 +154,7 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     record(ctx.mission,blockedKind,blocked,store)
     assert.equal(ctx.mission.stage,'delivery')
     assert.equal(ctx.mission.delivery.at(-1).receipt,receipts[0])
+    assert.equal(await runPrivateDelivery(ctx,()=>assert.fail('unchanged observation relaunched the PR role'),execute),null)
     assert.match(blocked,/Blocking CI or review findings require operator intervention/)
     checks[0].conclusion = 'SUCCESS'
     verdict = 'ready'
@@ -166,8 +178,19 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     assert.equal(JSON.parse(readFileSync(store.artifact(receipts[0]),'utf8')).outcome,'wait')
     assert.equal(kind,'delivery')
     assert.match(document,/Trusted delivery receipt/)
-    assert.equal(pushes,1)
+    assert.equal(pushes,2)
     assert.equal(creates,1)
     assert.equal(git('rev-parse','HEAD'),upstream)
+    const observationsBeforeNonBlocking = hostObservations
+    target.ci.mode = 'non-blocking'
+    saveDeliverySettings(checkout,target)
+    ctx.mission.stage = 'delivery'
+    ctx.mission.delivery = []
+    const [nonBlockingKind,nonBlockingDocument] = await runPrivateDelivery(ctx,
+      (receipt)=>store.saveArtifact('pr',JSON.stringify({receipt,session:ctx.owner})),execute)
+    assert.equal(nonBlockingKind,'delivery')
+    assert.match(nonBlockingDocument,/Host policy evidence/)
+    assert.ok(hostObservations > observationsBeforeNonBlocking)
+
   })
 }

@@ -81,18 +81,26 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     let liveTarget = 'main'
     let duplicate = false
     let retargetOnRepairRecheck = false
+    let liveHead = sha
     let interruptBeforePush = true
     let hostObservations = 0
     let reviewRun = 1
     const receipts = []
-    const live = () => ({url,state:'OPEN',headRefOid:sha,headRefName:publicBranch,baseRefName:liveTarget,
+    const live = () => ({url,state:'OPEN',headRefOid:liveHead,headRefName:publicBranch,baseRefName:liveTarget,
       headRepositoryOwner:{login:'example'},headRepository:{name:'demo'},statusCheckRollup:checks})
     const execute = (binary,args,options) => {
       assert.equal(options.env.EW_PRIVATE_SENTINEL,undefined)
       if (binary === 'git' && args.includes('ls-remote')) return ref
       if (binary === 'git' && args.includes('push')) {
-        assert.ok(args.includes('--force-with-lease=refs/heads/'+publicBranch+':'))
+        const nextHead = args.at(-1).split(':')[0]
         pushes++
+        if (nextHead !== sha) {
+          assert.ok(args.includes('--force-with-lease=refs/heads/'+publicBranch+':'+liveHead))
+          liveHead = nextHead
+          ref = liveHead+'\trefs/heads/'+publicBranch
+          return ''
+        }
+        assert.ok(args.includes('--force-with-lease=refs/heads/'+publicBranch+':'))
         if (interruptBeforePush) {
           interruptBeforePush = false
           throw new Error('Lost push before remote effect')
@@ -115,7 +123,7 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
       if (args.some(arg=>arg.endsWith('/branches/main'))) return JSON.stringify({name:'main',protected:false,commit:{sha:upstream}})
       if (args[1] === 'graphql') {
         const pageInfo = {hasNextPage:false}
-        return JSON.stringify({data:{repository:{pullRequest:{headRefOid:sha,
+        return JSON.stringify({data:{repository:{pullRequest:{headRefOid:liveHead,
           comments:{pageInfo,totalCount:2,nodes:[
             {id:'summary',body:'Clean review',url:url+'#issuecomment-1',author:{login:'github-actions'}},
             {id:'marker',body:`<!-- ew-ocr:v1 ${sha} 21 ${reviewRun} -->\nOpenCodeReview summary: ${url}#issuecomment-1`,
@@ -135,7 +143,7 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
         throw new Error('Lost create response')
       }
       if (args[1] === 'checks') return '[]'
-      if (args.at(-1) === '.headRefOid') return sha
+      if (args.at(-1) === '.headRefOid') return liveHead
       if (args[1] === 'view' && pr) return JSON.stringify(retargetOnRepairRecheck && !args.includes('-R')
         ? {...live(),baseRefName:'other'} : live())
       throw new Error('Unexpected fixture command: '+args.join(' '))
@@ -182,6 +190,16 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     assert.equal(ctx.mission.delivery.at(-1).receipt,receipts[0])
     assert.equal(await runPrivateDelivery(ctx,()=>assert.fail('unchanged observation relaunched the PR role'),execute),null)
     assert.match(blocked,/Blocking CI or review findings require operator intervention/)
+    checks[0].startedAt = '2026-12-13T19:00:00Z'
+    await assert.rejects(runPrivateDelivery(ctx,async(receipt,result)=>{
+      const handoff = await summarize(receipt,result)
+      checks[0].startedAt = '2026-12-13T19:05:00Z'
+      return handoff
+    },execute),/PR evidence changed during the role handoff/)
+    const refreshed = await runPrivateDelivery(ctx,summarize,execute)
+    record(ctx.mission,...refreshed,store)
+    assert.notEqual(ctx.mission.delivery.at(-1).receipt,receipts[0])
+    assert.equal(ctx.mission.stage,'delivery')
     checks[0].conclusion = 'SUCCESS'
     verdict = 'ready'
     liveTarget = 'other'
@@ -266,6 +284,13 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     await assert.rejects(runPrivateDelivery(ctx,handoff,execute),/PR identity, target or reviewed head changed/)
     assert.equal(pushes,2)
     assert.equal(creates,1)
-
+    retargetOnRepairRecheck = false
+    const repairDelivery = await runPrivateDelivery(ctx,handoff,execute)
+    record(ctx.mission,...repairDelivery,store)
+    assert.equal(ctx.mission.delivery.at(-1).head,repaired)
+    assert.equal(ctx.mission.delivery.at(-1).pr,url)
+    assert.equal(ctx.mission.stage,'delivery')
+    assert.equal(pushes,3)
+    assert.equal(creates,1)
   })
 }

@@ -310,7 +310,7 @@ export function publishCandidate(m, store, bundle, disposition, trusted) {
       if (live.headRefOid !== head || latestHost?.policyDigest !== hostEvidence?.policyDigest ||
           checkEvidence(head, live.statusCheckRollup, latestRequired, policy) !== checkEvidence(head, checks, required, policy))
         throw new Error('Verification evidence changed during delivery. Refresh delivery.')
-      if (outcome.state === 'ready') verificationEvidence = checkEvidence(head, checks, required, policy)
+      if (trusted || outcome.state === 'ready') verificationEvidence = checkEvidence(head, checks, required, policy)
     }
     const document = [
       issueUrl(m),

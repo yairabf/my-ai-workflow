@@ -243,7 +243,7 @@ printf '%s\\n' '{"id":101,"full_name":"example/project"}'
   tick({...config},()=>assert.fail('worker ran before approval'))
   if (mode === 'manual') {
     // Exercise a prepared admission whose registered checkout is currently unavailable.
-    const registered = {...config,projectRoot:dir}
+    const registered = {...config,projectRoot:mkdtempSync(join(dir,'projects-'))}
     const admission = join(store.root,'admission-0-99.json')
     writeFileSync(admission,JSON.stringify({previous:0,request:{...request,projectId:101,requiresPreparation:true}}))
     const path = join(store.root,'job-'+first.jobId+'.json')
@@ -318,7 +318,7 @@ for (const stage of ['implementation','repair']) test(stage+' checks preparation
   mission.plans = [{file,approved:file}]
   if (stage === 'repair') mission.candidates = [{file,evidence:file,sha:base,round:0,reviews:[{file}]}]
   store.save(2,digest('paused '+stage),mission)
-  config.projectRoot = dir
+  config.projectRoot = mkdtempSync(join(dir,'projects-'))
   writeFileSync(join(store.root,'admission-0-99.json'),JSON.stringify({
     previous:0,request:{...request,projectId:101,requiresPreparation:true}
   }))

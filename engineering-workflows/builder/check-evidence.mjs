@@ -62,7 +62,7 @@ export function currentRequiredChecks(gh, repo, pr, branch, base) {
   const cli = (...args) => {
     try { return gh(...args) }
     catch (error) {
-      if (!checks.length && error.status === 1 && !error.stdout?.trim() &&
+      if (error.status === 1 && !error.stdout?.trim() &&
           error.stderr?.trim() === `no required checks reported on the '${branch}' branch`) return '[]'
       throw error
     }

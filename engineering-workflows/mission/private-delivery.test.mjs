@@ -8,7 +8,7 @@ import {saveDeliverySettings} from '../.agents/skills/workflow-initiate/scripts/
 import {currentRequiredChecks} from '../builder/check-evidence.mjs'
 import {basePack,checkpoint,docker,workspace} from './private-workspace.mjs'
 import {handoffs,openStore} from './store.mjs'
-import {record} from './transitions.mjs'
+import {needsReviewEvidence,record} from './transitions.mjs'
 import {runPrivateDelivery} from './private-delivery.mjs'
 import {provisionDeliveryReceipt} from './private-role.mjs'
 
@@ -28,6 +28,13 @@ test('required policy reconciliation retains configured and unreported host requ
     {name:'Verify',state:'SUCCESS',bucket:'pass'},
     {name:'Version',state:'PENDING',bucket:'pending'},
   ])
+  const empty = (cmd,...args) => {
+    if (cmd === 'pr') throw Object.assign(new Error('No observed checks'),{status:1,
+      stderr:"no required checks reported on the 'workflow/issue-25' branch"})
+    return gh(cmd,...args)
+  }
+  assert.deepEqual(currentRequiredChecks(empty,'example/demo','pr','workflow/issue-25','main').checks,
+    [{name:'Version',state:'PENDING',bucket:'pending'}])
   assert.throws(()=>currentRequiredChecks((cmd,...args)=>args.includes('--paginate')?'[null]':gh(cmd,...args),
     'example/demo','pr','workflow/issue-25','main'),/active branch rules/)
 })
@@ -62,12 +69,12 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
       revokedAt:new Date().toISOString(),results:[{sha,exit:0}]})
     const ctx = {approval,base,store,revision:4,owner:'fixture-owner',
       settings:{deliveryConfirmed:true,settings:target,recipe:{revision:'recipe'},deliveryId:'policy'},
-      mission:{projectId:101,repository,number:25,startedRevision:1,stage:'delivery',
+      mission:{projectId:101,repository,number:25,startedRevision:1,stage:'delivery',round:0,notes:[],
         ready:{base:'main',checkout},plans:[approval],delivery:[],candidates:[{sha,branch:privateBranch,worktree,
           evidence:store.saveArtifact('checks','Passed tests'),reviews:[{verdict:'Pass',file:store.saveArtifact('review','Pass')}]}]}}
     let allowed = true
     ctx.guard = () => assert.ok(allowed,'Authority revoked')
-    const url = 'https://github.com/example/demo/pull/8'
+    const url = 'https://github.com/Example/Demo/pull/8'
     const checks = [{name:'Verify',conclusion:'SUCCESS',detailsUrl:url+'/checks/42'}]
     let ref = '', pr = false, pushes = 0, creates = 0
     let verdict = 'wait'
@@ -75,6 +82,7 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     let duplicate = false
     let interruptBeforePush = true
     let hostObservations = 0
+    let reviewRun = 1
     const receipts = []
     const live = () => ({url,state:'OPEN',headRefOid:sha,headRefName:publicBranch,baseRefName:liveTarget,
       headRepositoryOwner:{login:'example'},headRepository:{name:'demo'},statusCheckRollup:checks})
@@ -104,6 +112,22 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
         return '[[]]'
       }
       if (args.some(arg=>arg.endsWith('/branches/main'))) return JSON.stringify({name:'main',protected:false,commit:{sha:upstream}})
+      if (args[1] === 'graphql') {
+        const pageInfo = {hasNextPage:false}
+        return JSON.stringify({data:{repository:{pullRequest:{headRefOid:sha,
+          comments:{pageInfo,totalCount:2,nodes:[
+            {id:'summary',body:'Clean review',url:url+'#issuecomment-1',author:{login:'github-actions'}},
+            {id:'marker',body:`<!-- ew-ocr:v1 ${sha} 21 ${reviewRun} -->\nOpenCodeReview summary: ${url}#issuecomment-1`,
+              url:url+'#issuecomment-2',author:{login:'github-actions'}},
+          ]},reviews:{pageInfo,nodes:[]},reviewThreads:{pageInfo,nodes:[]},
+        }}}})
+      }
+      if (args.some(arg=>arg.includes('/actions/workflows/8/runs'))) return JSON.stringify([{
+        total_count:1,workflow_runs:[{id:21,run_attempt:reviewRun,status:'completed',conclusion:'success',head_sha:sha,pull_requests:[]}],
+      }])
+      if (args.some(arg=>arg.includes('/actions/workflows?'))) return JSON.stringify([{
+        total_count:1,workflows:[{id:8,name:'OpenCodeReview',path:'.github/workflows/open-code-review.yml'}],
+      }])
       if (args[1] === 'create') {
         creates++
         pr = true
@@ -191,6 +215,39 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     assert.equal(nonBlockingKind,'delivery')
     assert.match(nonBlockingDocument,/Host policy evidence/)
     assert.ok(hostObservations > observationsBeforeNonBlocking)
+
+    const handoff = receipt => store.saveArtifact('pr',JSON.stringify({receipt,session:ctx.owner}))
+    target.review = 'blocking'
+    saveDeliverySettings(checkout,target)
+    const classification = await runPrivateDelivery(ctx,handoff,execute)
+    assert.equal(classification[0],'delivery-review')
+    record(ctx.mission,...classification,store)
+    assert.equal(ctx.mission.stage,'review')
+    const review = (verdict,ids)=>[
+      'https://github.com/example/demo/issues/25',
+      '**Candidate:** '+sha,'**Mission and approved plan:** '+approval.approved,
+      '**Target and base:** '+repository,'**Base branch:** main','**Base commit:** '+base,
+      '**Verdict:** '+verdict,
+      '**Corroborated findings:** '+JSON.stringify(ids),
+      '## Acceptance criteria','Checked the approved scope.',
+      '## Thermo review and required changes','Verified the summary against the exact diff.',
+    ].join('\n')
+    assert.throws(()=>record(ctx.mission,'review',review('Pass - Clean',[]),store),/requires corroboration/)
+    const observation = ctx.mission.delivery.at(-1)
+    record(ctx.mission,'review',review('Pass - Clean',observation.findings.map(finding=>finding.evidence)),store)
+    const classified = await runPrivateDelivery(ctx,handoff,execute)
+    assert.match(classified[1],/Advisory review:\*\* Resolved/)
+    record(ctx.mission,...classified,store)
+    assert.equal(ctx.mission.stage,'regression')
+
+    ctx.mission.stage = 'delivery'
+    reviewRun++
+    const rerun = await runPrivateDelivery(ctx,handoff,execute)
+    assert.equal(rerun[0],'delivery-review')
+    record(ctx.mission,...rerun,store)
+    record(ctx.mission,'review',review('Changes requested - Fix an in-scope finding',[]),store)
+    assert.equal(ctx.mission.stage,'review-blocked')
+    assert.equal(needsReviewEvidence(ctx.mission),false)
 
   })
 }

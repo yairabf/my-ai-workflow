@@ -209,7 +209,7 @@ function review(mission, text, store) {
   candidate.reviews.push({ file, verdict, ...(summaries.length ? {classification: observation.advisoryEvidence} : {}), ...(findings.length ? {findings, observation: mission.delivery.at(-1).file} : {}) })
   if (verdict === 'Pass') {
     mission.stage = 'delivery'
-  } else if (verdict === 'Blocked') {
+  } else if (verdict === 'Blocked' || trustedClassification(mission)) {
     mission.stage = 'review-blocked'
   } else {
     delete candidate.deliveryRepair
@@ -326,8 +326,14 @@ function regression(mission, text, store) {
 }
 
 // Keep automatic evidence collection bounded per candidate, including across service restarts.
+export function trustedClassification(mission) {
+  const observation = mission.delivery.at(-1)
+  return observation?.receipt && observation.classificationRequired && observation.head === mission.candidates.at(-1)?.sha
+    ? observation : null
+}
+
 export function needsReviewEvidence(mission) {
-  return mission.stage === 'review-blocked' && !mission.notes.some(note =>
+  return mission.stage === 'review-blocked' && !trustedClassification(mission) && !mission.notes.some(note =>
     note.kind === 'worker-evidence' && note.candidateIndex === mission.candidates.length - 1)
 }
 

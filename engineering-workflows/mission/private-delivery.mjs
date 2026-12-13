@@ -132,10 +132,13 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync)
         })
       },
       verifyPR(pr,branch) {
+        const url = new URL(pr.url)
+        const [,repository,number] = /^\/([\w.-]+\/[\w.-]+)\/pull\/([1-9][0-9]*)$/.exec(url.pathname) ?? []
         requireInput(pr.state === 'OPEN' && pr.headRefOid === identity.candidate &&
           pr.headRefName === branch && pr.baseRefName === identity.baseBranch &&
           (pr.headRepositoryOwner?.login+'/'+pr.headRepository?.name).toLowerCase() === identity.repository &&
-          new RegExp('^https://github[.]com/'+identity.repository.replaceAll('.','[.]')+'/pull/[1-9][0-9]*$').test(pr.url),
+          url.origin === 'https://github.com' && !url.username && !url.password && !url.search && !url.hash &&
+          repository?.toLowerCase() === identity.repository && number,
           'PR identity, target or reviewed head changed. Inspect publication before resuming.')
       },
     }

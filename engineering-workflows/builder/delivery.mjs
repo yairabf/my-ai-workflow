@@ -295,7 +295,7 @@ export function publishCandidate(m, store, bundle, disposition, trusted) {
         : decision.resolutionBlocked ? 'Open review threads need a trusted resolution.'
         : 'Required CI or review evidence is pending.'
       : null
-    const outcome = trusted && blockedReason ? {state:'wait'} : decision
+    const outcome = trusted && decision.state === 'repair' ? {state:'wait'} : decision
     if (outcome.resolved) {
       advisory = 'Resolved'
       operatorEvidence = 'Current independent classification: '+review.file+'; no open review threads.'
@@ -325,7 +325,7 @@ export function publishCandidate(m, store, bundle, disposition, trusted) {
       '**Delivery readiness:** '+(outcome.state === 'ready' ? 'Pass':'Pending'),
       ...(blockedReason ? ['**Delivery blocker:** '+blockedReason] : []),
       ...(fingerprint ? ['**Advisory evidence:** ' + fingerprint] : []),
-      ...(recovery && !trusted ? ['**Thread resolution recovery:** Required'] : []),
+      ...(recovery ? ['**Thread resolution recovery:** Required'] : []),
       ...(outcome.resolutionBlocked ? ['**Thread resolution blocker:** Registered writer cannot resolve all corroborated open threads. Restore permission and refresh delivery.'] : []),
       ...(outcome.state === 'decision' ? ['**Advisory decision:** Required'] : []),
       ...(findings ? ['**Finding dispositions:** ' + JSON.stringify(findings)] : []),

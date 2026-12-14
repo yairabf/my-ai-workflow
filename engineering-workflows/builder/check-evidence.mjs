@@ -1,5 +1,5 @@
 import { ExternalRecovery } from '../mission/recovery-state.mjs'
-import { evaluateCI, requiredCheckFailed } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
+import { checkName, checkResult, evaluateCI, requiredCheckFailed } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 import { verificationPassed } from './verification.mjs'
 import { digest } from '../mission/store.mjs'
 import { isAdvisory } from './advisory.mjs'
@@ -16,11 +16,30 @@ export function checkEvidence(head, checks, required, policy, includeAdvisory = 
     Array.isArray(required) ? sorted(required) : null, canonical(policy)]))
 }
 
+export function deliveryFailureEvidence({head,checks,required,policy,requiredFailure,hostPolicyDigest,blockingEvidence}) {
+  const requiredNames = [...(policy?.ci.checks ?? []), ...(required ?? []).map(item=>item.name)]
+  const failedRollup = requiredFailure ? (checks ?? []).filter(check=>requiredCheckFailed([check],requiredNames)) : []
+  const failedRequired = requiredFailure ? (required ?? []).filter(check=>['fail','cancel'].includes(check.bucket)) : []
+  const failedChecks = [...new Set([...failedRollup.map(checkName),...failedRequired.map(check=>check.name)])].sort()
+  const failed = failedChecks.map(name=>({
+    name, results:[...new Set([
+      ...failedRollup.filter(check=>checkName(check) === name).map(checkResult),
+      ...failedRequired.filter(check=>check.name === name).map(check=>check.state),
+    ])].sort(),
+  }))
+  if (!failed.length && !blockingEvidence) return null
+  // The logical failure uses check names and the blocking findings. The
+  // separate run digest limits a verdict to the concrete failed CI runs.
+  return {id:digest(JSON.stringify([head,failed,blockingEvidence,failed.length ? hostPolicyDigest : null])),
+    checks:failed, blockingEvidence,
+    ...(failed.length && {runEvidence:checkEvidence(head,failedRollup,failedRequired,policy?.ci)})}
+}
+
 // gh pr checks uses exit 1 for failures and 8 for pending checks, even
 // when it has returned a complete JSON observation.
 export function requiredChecks(gh, repo, pr) {
   let output
-  try { output = gh('pr', 'checks', pr, '--repo', repo, '--required', '--json', 'name,state,bucket') }
+  try { output = gh('pr', 'checks', pr, '--repo', repo, '--required', '--json', 'name,state,bucket,link,startedAt,completedAt') }
   catch (error) {
     if (error instanceof ExternalRecovery) throw error
     if (![1, 8].includes(error.status) || !error.stdout?.trim()) throw new Error('Host required-check observation unavailable. Check repository access and CI configuration.')

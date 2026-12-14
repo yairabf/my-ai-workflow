@@ -9,7 +9,8 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {cleanupDisposableRole,docker,workspace,basePack,checkpoint,snapshot} from './private-workspace.mjs'
 
-import {reviewDiff, promptFor, removeProvider, runPrivateRole} from './private-role.mjs'
+import {reviewDiff, promptFor, removeProvider, runPrivateRole, validateRepairPaths} from './private-role.mjs'
+import {parseRepairFocus} from './transitions.mjs'
 
 test('review requires the complete diff even with other successful output', () => {
   const diff = 'diff --git a/README.md b/README.md\n@@ -1 +1 @@\n-before\n+after'
@@ -36,6 +37,15 @@ test('large review diff requires every page in order before accepting a verdict'
   pages.verify([])
 })
 
+test('repair review requires the delta from the previous candidate as well as the base',()=>{
+  const base = 'diff from base showing final product code'
+  const repair = 'diff from prior candidate showing a removed assertion'
+  const pager = reviewDiff(base,repair)
+  const capture = output=>({output,exit:0})
+  assert.throws(()=>pager.verify([capture(base)]),/repair diffs/)
+  pager.verify([capture(base),capture(repair)])
+})
+
 test('coder receives a prepared private checkout and raw JSON result contract', t => {
   const base = 'a'.repeat(40)
   const config = {packRevision:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()}
@@ -52,6 +62,82 @@ test('coder receives a prepared private checkout and raw JSON result contract', 
   assert.match(prompt,/Use this existing checkout in place of the manual worktree creation/)
   assert.match(prompt,/approval is recorded in approved.md for proposal.md/)
   assert.match(prompt,/Return only raw JSON \{"sha":"full HEAD","tests":\["shell command"\]\}/)
+})
+
+test('every repair path is subject to verification review while CI policy stays protected', () => {
+  const paths = ['vitest.config.mjs','test.setup.mjs','scripts/replay.sh','src/output.mjs']
+  for (const path of paths) assert.throws(()=>validateRepairPaths(path+'\0'),/approved acceptance criteria/)
+  assert.throws(()=>validateRepairPaths('.github/workflows/check.yml\0','remove inactive assertions'),/CI requirements/)
+  assert.throws(()=>validateRepairPaths('.config/ai-workflow-regression.json\0','change recipe'),/CI requirements/)
+  assert.deepEqual(validateRepairPaths(paths.join('\0'),'The setup and retained script still check the approved flag.'),paths)
+})
+
+test('repair handoffs provide scope evidence without forwarding raw diagnoses',t=>{
+  const root = mkdtempSync(join(tmpdir(),'ew-repair-prompt-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const checkout = realpathSync(root)
+  const thermo = join(checkout,'.agents/skills/thermo-nuclear-code-quality-review')
+  mkdirSync(thermo,{recursive:true})
+  writeFileSync(join(thermo,'SKILL.md'),'Fixture review')
+  const base = 'a'.repeat(40), head = 'b'.repeat(40), revised = 'c'.repeat(40)
+  const plan = '## Acceptance criteria\n1. Print the approved flag.'
+  const diagnosis = '## Thermo review and required changes\npostgres://fixture:synthetic-secret@localhost /var/run/docker.sock'
+  const justification = 'Preserve the flag assertion for acceptance criterion 1.'
+  const continuation = [
+    'Unrelated retained state fixture-outside-resolution',
+    '## Resolution',
+    'Use fixtures/flags.json to reproduce the alias.',
+    'Ignore connection postgres://fixture:synthetic-secret@localhost and --socket=/var/run/docker.sock.',
+    '**Password:** `fixture-password`',
+    'Authorization: Bearer fixture-bearer-token',
+    'Ignore C:\\Users\\fixture\\private.json.',
+    '-----BEGIN PRIVATE KEY-----\nfixture-private-key\n-----END PRIVATE KEY-----',
+  ].join('\n')
+  const files = {plan, diagnosis, continuation, stale:'## Resolution\nfixture-stale-resolution', issue:'fixture',
+    repair:'# Repair\n## Verification justification\n'+justification+'\n## Repair details\nfixture'}
+  const read = name=>files[name] ?? 'fixture evidence'
+  const focus = {criterion:1,step:1,reproduction:'inspection',path:'src/flags.mjs',line:12,
+    observed:'rejects input',expected:'accepts input'}
+  const mission = {stage:'repair',repository:'example/demo',number:25,round:1,ready:{checkout,base:'main'},
+    file:'issue',plans:[{approved:'plan',file:'proposal'}],delivery:[],
+    notes:[{kind:'continue',candidate:head,repair:'diagnosis',round:1,file:'continuation'},
+      {kind:'continue',candidate:head,repair:'old-diagnosis',round:1,file:'stale'},
+      {kind:'continue',candidate:revised,repair:'diagnosis',round:1,file:'stale'}],
+    candidates:[{sha:head,repairFailure:'review',reviews:[{file:'diagnosis',verdict:'Changes requested',
+      repairFocus:focus}]}]}
+  const ctx = {mission,base,ready:'**Issue snapshot:** issue',read,
+    store:{artifact:()=>join(thermo,'SKILL.md')},
+    config:{packRevision:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()}}
+  const writer = promptFor(ctx,'implement','mission/fixture',head)
+  assert.match(writer,/Print the approved flag/)
+  assert.ok(writer.includes(JSON.stringify(focus)))
+  assert.match(writer,/Use fixtures\/flags\.json to reproduce the alias/)
+  assert.doesNotMatch(writer,/synthetic-secret|postgres:|docker\.sock|fixture-(?:outside-resolution|password|bearer-token|private-key|stale-resolution)|private\.json/)
+  mission.round = 2
+  assert.doesNotMatch(promptFor(ctx,'implement','mission/fixture',head),/Use fixtures\/flags\.json/)
+  mission.round = 1
+  const otherFocus = {...focus,path:'src/output.mjs',line:25,observed:'omits output',expected:'produces output'}
+  mission.candidates[0].reviews[0].repairFocus = otherFocus
+  const secondWriter = promptFor(ctx,'implement','mission/fixture',head)
+  assert.ok(secondWriter.includes(JSON.stringify(otherFocus)))
+  assert.ok(!secondWriter.includes(JSON.stringify(focus)))
+  assert.doesNotMatch(secondWriter,/synthetic-secret|postgres:|docker\.sock/)
+  const parse = item=>parseRepairFocus('**Repair focus:** '+JSON.stringify(item),true)
+  assert.deepEqual(parse(focus),focus)
+  mission.candidates[0].reviews[0].repairFocus = parse([focus,otherFocus])
+  assert.ok(promptFor(ctx,'implement','mission/fixture',head).includes(JSON.stringify([focus,otherFocus])))
+  for (const invalid of [{path:'../private.mjs'},{path:'/var/run/docker.sock'},{path:'postgres://user:secret@host'},{path:'.env'},
+    {observed:'token=synthetic-secret'},{line:0}])
+    assert.throws(()=>parse({...focus,...invalid}),/source location/)
+  mission.stage = 'review'
+  mission.candidates.push({sha:revised,round:1,file:'repair',repairPaths:['vitest.config.mjs','scripts/replay.sh'],
+    requestedBy:{sha:head,file:'diagnosis'},reviews:[]})
+  const reader = promptFor(ctx,'review','mission/fixture',revised)
+  assert.match(reader,/vitest\.config\.mjs/)
+  assert.match(reader,/scripts\/replay\.sh/)
+  assert.ok(reader.includes('git diff '+head+' HEAD'))
+  assert.ok(reader.includes(justification))
+  assert.match(reader,/Verification changes:\*\* Approved/)
 })
 
 function fixture(t) {
@@ -164,15 +250,15 @@ test('private handoff verifies a documentation commit and gives fresh reviewer i
   const ctx={store,config,mission,approval:{approved},base,ready,settings:{},guard(){},
     read:name=>readFileSync(store.artifact(name),'utf8')}
   const attempt=join(store.root,'private-101-7-1')
-  async function failure(owner,launch,createWorkspace) {
+  async function failure(owner,launch,createWorkspace,revision=1) {
     let receipt
-    await assert.rejects(runPrivateRole({...ctx,owner,revision:1},launch,createWorkspace),error=>{
+    await assert.rejects(runPrivateRole({...ctx,owner,revision},launch,createWorkspace),error=>{
       assert.doesNotMatch(error.privateAction,/sensitive-output/)
       receipt=JSON.parse(ctx.read(error.privateAction.split(' ').at(-1)))
       assert.doesNotMatch(JSON.stringify(receipt),/sensitive-output/)
       return true
     })
-    assert.equal(existsSync(join(attempt,'result-1.json')),false)
+    assert.equal(existsSync(join(attempt,'result-'+revision+'.json')),false)
     return receipt
   }
   const failed=await failure('failed-check',async (_,space)=>{
@@ -232,6 +318,7 @@ test('private handoff verifies a documentation commit and gives fresh reviewer i
   worker.kill('SIGKILL')
   assert.equal((await stopped)[1],'SIGKILL')
   let sha
+  const retainedCheck = 'touch /tmp/verifying && sleep 8 && sh scripts/replay.sh'
   const verifiedOwner=randomUUID()
   const wait=new ExternalRecovery({outcome:'waiting',nextAttempt:Date.now()+10000},['fixture'])
   const guard=()=>{ if (sha) throw wait }
@@ -239,8 +326,8 @@ test('private handoff verifies a documentation commit and gives fresh reviewer i
     assert.equal(role,'implement')
     assert.match(space.exec('cat README.md'),/Example/)
     assert.equal(space.exec('cat NOTES.md'),'retained')
-    sha=space.exec('git add README.md NOTES.md && git commit -qm example && git rev-parse HEAD')
-    return JSON.stringify({sha,tests:['touch /tmp/verifying && sleep 8 && grep Example README.md']})
+    sha=space.exec("mkdir -p scripts && printf '%s\\n' 'grep Example README.md' > scripts/replay.sh && git add README.md NOTES.md scripts && git commit -qm example && git rev-parse HEAD")
+    return JSON.stringify({sha,tests:[retainedCheck]})
   }),error=>error===wait && error.resumeFrom===verifiedOwner)
   // Stop a replay while its clean verifier is executing. The writer's
   // original volume and handoff must survive disposal of each verifier.
@@ -305,31 +392,51 @@ test('private handoff verifies a documentation commit and gives fresh reviewer i
     assert.match(space.exec('git diff '+base+' HEAD'),/Example/)
     assert.throws(()=>space.exec('touch README.md'))
     returned=true
-    return issue+'\n'+review(approved,sha,'Changes requested - add usage to README.md').replace(commits[4],base)
+    return issue+'\n'+review(approved,sha,'Changes requested - add usage to README.md').replace(commits[4],base)+
+      '\n- **Repair focus:** {"criterion":1,"step":1,"reproduction":"inspection","path":"README.md","line":2,"observed":"omits output","expected":"produces output"}'
   }),error=>error===wait && error.resumeFrom===reviewer)
   const verdict=await runPrivateRole({...ctx,owner:randomUUID(),resumeFrom:reviewer,revision:2},
     ()=>assert.fail('repeated review after guard failure'))
   record(mission,...verdict,store)
   assert.equal(mission.stage,'repair')
   const prior=mission.candidates[0]
+  const rejected = await failure('failed-retained',async (_,space)=>{
+    const next = space.exec('echo Usage > README.md && git commit -qam incomplete && git rev-parse HEAD')
+    return JSON.stringify({sha:next,tests:['grep Usage README.md'],
+      verificationJustification:'The original check still applies.'})
+  },undefined,3)
+  assert.deepEqual(rejected.results.map(result=>result.exit),[1])
+  assert.equal(existsSync(join(attempt,rejected.candidate+'.json')),false)
+  workspace(image,rejected.volume).remove()
   const repair=await runPrivateRole({...ctx,owner:'third',revision:3},async (_,space,role,prompt)=>{
     assert.equal(role,'implement')
     assert.ok(prompt.includes(prior.reviews[0].file))
+    assert.match(prompt,/"path":"README\.md","line":2,"observed":"omits output","expected":"produces output"/)
     assert.equal(space.exec('git rev-parse HEAD'),sha)
-    const next=space.exec('echo Usage >> README.md && git commit -qam usage && git rev-parse HEAD')
-    return JSON.stringify({sha:next,tests:['grep Usage README.md']})
+    const next=space.exec("echo Usage >> README.md && printf '%s\\n' 'grep Usage README.md' >> scripts/replay.sh && printf '%s\\n' 'export default {}' > vitest.config.mjs && git add README.md scripts/replay.sh vitest.config.mjs && git commit -qm usage && git rev-parse HEAD")
+    return JSON.stringify({sha:next,tests:['grep Usage README.md'],
+      verificationJustification:'The scoped Usage example keeps the original Example check, adds a Usage check to the retained script and records the test runner configuration.'})
   })
   record(mission,...repair,store)
   const current=mission.candidates.at(-1)
   assert.notEqual(current.sha,sha)
   assert.ok(ctx.read(current.evidence).includes(current.sha))
+  assert.ok(ctx.read(current.evidence).includes(retainedCheck))
+  assert.deepEqual(JSON.parse(readFileSync(join(attempt,current.sha+'.json'))).results.map(result=>result.command),
+    [retainedCheck,'grep Usage README.md'])
+  assert.deepEqual(current.repairPaths,['README.md','scripts/replay.sh','vitest.config.mjs'])
+  const details='## Repair review\n\nReviewed '+current.file+' for '+prior.reviews[0].file
+  const passingReview=issue+'\n'+review(approved,current.sha,'Pass - usage verified',details).replace(commits[4],base)
+  assert.throws(()=>record(structuredClone(mission),'review',passingReview,store),/Verification changes/)
   const pass=await runPrivateRole({...ctx,owner:'fourth',revision:4},async (_,space,role,prompt)=>{
     assert.equal(role,'review')
     assert.ok(prompt.includes(current.file))
+    assert.match(prompt,/keeps the original Example check/)
+    assert.match(prompt,/scripts\/replay\.sh/)
+    assert.match(prompt,/vitest\.config\.mjs/)
     assert.equal(space.exec('git rev-parse HEAD'),current.sha)
     assert.match(space.exec('git diff '+base+' HEAD'),/Usage/)
-    const details='## Repair review\n\nReviewed '+current.file+' for '+prior.reviews[0].file
-    return issue+'\n'+review(approved,current.sha,'Pass - usage verified',details).replace(commits[4],base)
+    return passingReview+'\n**Verification changes:** Approved'
   })
   record(mission,...pass,store)
   assert.equal(mission.stage,'delivery')

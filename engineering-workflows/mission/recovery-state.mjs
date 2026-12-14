@@ -33,6 +33,7 @@ export function canGrantRetry(event) {
 
 export function externalIntervention(event) {
   if (event?.outcome!=='blocked') return null
+  if (event.reason==='ci_infrastructure') return 'Restore the required CI service or rerun the affected checks, then retry this failure.'
   if (event.reason==='access_denied')
     return 'Ask the trusted GitHub credential owner to restore access, then retry this failure to revalidate it.'
   return event.retryable ? 'Check GitHub availability, then retry this failure.' :
@@ -259,7 +260,7 @@ function githubFailure(error, now) {
   return {reason:status === 403 || status === 401 ? 'access_denied' : 'read_failed'}
 }
 
-export function runExternalRead(store, scope, settings, read, clock = Date.now, operation) {
+export function runExternalRead(store, scope, settings, read, clock = Date.now, operation, classify = githubFailure) {
   let history = readCursor(store,scope)
   let last = history.last
   const record = event => {
@@ -285,7 +286,7 @@ export function runExternalRead(store, scope, settings, read, clock = Date.now, 
   try {
     result = read()
   } catch (error) {
-    concludeFailure(githubFailure(error,clock()))
+    concludeFailure(classify(error,clock()))
     if (!last.retryable && last.outcome === 'blocked' && error instanceof Error && error.code === 'issue_rejected')
       throw error
     throw new ExternalRecovery(last,scope)
@@ -401,7 +402,7 @@ export function interruptedWait(store,mission,revision) {
 export function operationName(events) {
   const name=events.findLast(event=>event.outcome==='started')?.operation
   return ['fetch_commit','read_branch','pr_view','pr_list','pr_checks','github_graphql','read_pull_request',
-    'read_issue','read_account','read_repository','reconcile_push','reconcile_pr'].includes(name) ? name : 'github_read'
+    'read_issue','read_account','read_repository','reconcile_push','reconcile_pr','ci_infrastructure'].includes(name) ? name : 'github_read'
 }
 
 export function missionExternalHistory(store,mission) {

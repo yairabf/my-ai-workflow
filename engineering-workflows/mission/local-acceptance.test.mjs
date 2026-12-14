@@ -8,13 +8,15 @@ import test from 'node:test'
 import {serviceCall, serviceTools, tick} from './service.mjs'
 import {saveDeliverySettings} from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import {publishCandidate} from '../builder/delivery.mjs'
+import {repairEvidence} from './transitions.mjs'
 import {mergeReviewedPR} from '../builder/merge.mjs'
 import {deliveryRole} from '../builder/delivery-role.mjs'
 import {saveRecipe} from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import {openStore as fixtureStore} from './store.mjs'
 import {issue, commits, fixture, implementation, review} from './fixtures/mission-fixture.mjs'
 
-test('local issue-to-merge run waits only for the plan and exact-head merge decisions', t => {
+for (const exhaust of [false,true]) test(exhaust ? 'AT-12 stops after two failed repairs across CI and regression' :
+  'local issue-to-merge run waits only for the plan and exact-head merge decisions', t => {
   const f = fixture(t)
   // Isolate the disposable repositories from user signing, hooks and inherited worktree settings.
   const emptyConfig = join(f.dir, 'gitconfig')
@@ -124,7 +126,7 @@ esac
       case 'planning':
         return f.record('plan','# Implementation plan\n\n## Mission and evidence\n'+mission.brief+'\n## Planned changes\nAdd the CLI version flag.\n## Acceptance criteria\nHelp lists --version, --version prints 1.0.0 and unknown flags still print unknown.\n## Verification\nRun both CLI commands.\n## Human approval\n**Decision:** Pending','approval')
       case 'implementation':
-        candidate=commit('console.log("1.0.0")','Implement version output')
+        candidate=commit('console.log("--version")','Implement help output')
         return f.record('candidate',implementation(f,approved,candidate).replace('feature/help',branch).replace('node cli.mjs --help returned the option.', 'node cli.mjs --version returned '+inspect(candidate,'--version').output),'review')
       case 'review': {
         const observed=inspect(candidate,'--help').output
@@ -136,21 +138,15 @@ esac
         const verdict=accepts ? 'Pass — verified CLI behavior' : classify ? 'Changes requested — restore unknown flag handling' : 'Changes requested — help omits --version'
         const hashes=classify && accepts ? delivery.findings.map(finding=>finding.evidence) : []
         const reviewBody=review(approved,candidate,verdict,details).replace(commits[4],base)+'\n**Corroborated findings:** '+JSON.stringify(hashes)
-        return f.record('review',reviewBody,accepts?'delivery': classify?'repair-paused':'repair')
-      }
-      case 'repair-paused': {
-        const unknown=inspect(candidate,'--unknown').output
-        assert.notEqual(unknown,'unknown')
-        const report=['**Candidate:** '+candidate,'**Blocker:** '+current.reviews.at(-1).file,'**Outcome:** Repair',
-          '## Evidence','An isolated checkout printed '+unknown+' for --unknown. The approved plan preserves unknown flag behavior.',
-          '## Next correction','Limit version handling to --version and restore the default output for unrecognized flags.'].join('\n\n')
-        return f.record('repair-diagnosis',report,'repair')
+        return f.record('review',reviewBody,accepts?'delivery':'repair')
       }
       case 'repair': {
-        const finding=current.deliveryRepair ?? current.reviews.at(-1).file
+        const finding=repairEvidence(current)
         const before=candidate
         const ocr=mission.delivery.at(-1)?.classificationRequired
-        const changes=ocr ? 'console.log(({"--help":"--version","--version":"1.0.0"})[process.argv[2]] ?? "unknown")'
+        const changes=exhaust
+          ? 'console.log(({"--help":"--version incomplete '+mission.round+'","--version":"1.0.0"})[process.argv[2]] ?? "unknown")'
+          : ocr ? 'console.log(({"--help":"--version","--version":"1.0.0"})[process.argv[2]] ?? "unknown")'
           : current.deliveryRepair ? 'console.log(process.argv[2] === "--help" ? "--version" : "1.0.0")' : 'console.log("--version")'
         candidate=commit(changes,'Address '+(current.deliveryRepair?'CI version check':'help review'))
         return f.record('repair',implementation(f,approved,candidate,'## Repair details\n'+finding+' '+before).replace('feature/help',branch),'review')
@@ -177,24 +173,27 @@ esac
         const identity={head:candidate,artifact:candidate,environment:'local checkout'}
         const report={...identity,cleanCheckout:candidate,cleanup:{status:'Passed',actions:'Disposable workspace cleaned'},results:[]}
         const commands=[]
-        const blocked=!existsSync(dependency)
+        const blocked=!exhaust && !existsSync(dependency)
         if (blocked) {
           report.reason='Transient fixture dependency is unavailable'
           // The fixture host recovers between sessions. No operator decision is sent.
           writeFileSync(dependency,'ready')
         } else {
           const observed=inspect(candidate,'--help')
-          assert.equal(observed.output,requirement.expected)
-          commands.push({...observed,sessionId,command:requirement.command})
-          report.results.push({...requirement,...identity,source:'Local',status:'Passed',exit:observed.exit,observed:observed.output})
+          if (!exhaust) assert.equal(observed.output,requirement.expected)
+          const command = {...observed,sessionId,command:requirement.command}
+          commands.push(command)
+          if (exhaust) commands.push({...inspect(candidate,'--help'),sessionId,command:requirement.command})
+          report.results.push({...requirement,...identity,source:'Local',status:exhaust?'Failed':'Passed',
+            exit:observed.exit,observed:observed.output,...(exhaust && {repeatExit:0,reproduction:'Repeated the exact command'})})
         }
         const document=['**Head:** '+candidate,'**PR:** '+live.url,'**Recipe:** '+recipe.revision,'**Session:** '+sessionId,
-          '**Outcome:** '+(blocked?'Blocked':'Pass'),'## Evidence',JSON.stringify(report)].join('\n\n')
+          '**Outcome:** '+(blocked?'Blocked':exhaust?'Product failure':'Pass'),'## Evidence',JSON.stringify(report)].join('\n\n')
         const file=store.saveArtifact('stage-output',issue+'\n\n'+document+'\n')
         writeFileSync(join(f.state,'session-'+sessionId+'.json'),JSON.stringify({sessionId,repository:config.repository,number:7,
           revision:f.revision,stage:'regression',file,modelEvidence:{selected:{model:'scripted-regression',provider:'local-fixture'}},
           execution:{...identity,sessionId,clean:true,cleaned:true,commands}}))
-        return f.record('regression',document,blocked?'regression':'delivered')
+        return f.record('regression',document,blocked?'regression':exhaust ? mission.round===2?'repair-paused':'repair' : 'delivered')
       }
       case 'delivered': {
         deliveryRole(store,saved(),'complete')
@@ -209,7 +208,10 @@ esac
   t.mock.timers.enable({apis:['Date'],now:Date.now()})
   function poll() {
     t.mock.timers.tick(11000)
-    tick(config,work)
+    tick(config,()=>{
+      try { return work() }
+      catch (error) { t.diagnostic(error.message); throw error }
+    })
     const status=call('mission_status')
     assert.equal(status.worker.failures,0,status.worker.error)
     return status
@@ -224,16 +226,30 @@ esac
   f.syncRevision(call('approve_plan',{repository:config.repository,issue:7,expectedRevision:plan.revision,plan:plan.plan}).revision)
   decisions.push(plan.kind)
   approved=saved().mission.plans.at(-1).approved
-  for(let attempts=0;attempts<26 && !gate();attempts++) poll()
+  for(let attempts=0;attempts<26 && !gate() && saved().mission.stage!=='repair-paused';attempts++) poll()
+  if (exhaust) {
+    const {mission} = saved()
+    assert.equal(mission.stage,'repair-paused')
+    assert.equal(mission.failedRepairs,2)
+    assert.deepEqual(mission.candidates.map(item=>item.repairFailure),['delivery','regression','regression'])
+    const reopened = fixtureStore(f.state,process.cwd(),false)
+    assert.equal(reopened.read(f.revision).mission.round,2)
+    assert.equal(call('mission_status').repair.remainingAutomaticAttempts,0)
+    assert.equal(call('mission_status').repair.candidates.length,3)
+    f.reject('repair-diagnosis',['**Candidate:** '+candidate,'**Blocker:** '+mission.candidates.at(-1).regression.at(-1).file,
+      '**Outcome:** Repair','## Evidence','Repeated defect','## Next correction','Try again'].join('\n\n'),/budget exhausted/)
+    assert.equal(git(bare,'rev-parse','refs/heads/'+branch),candidate)
+    return
+  }
   const merge=gate()
   assert.equal(merge.kind,'merge')
   const uniqueHeads=[...new Set(reviewedHeads)]
-  assert.deepEqual([...new Set(publishedHeads)],uniqueHeads.slice(1))
-  assert.equal(uniqueHeads.length,4)
+  assert.deepEqual([...new Set(publishedHeads)],uniqueHeads)
+  assert.equal(uniqueHeads.length,3)
   const results=saved().mission.candidates
-  assert.equal(results[2].reviews.at(-1).verdict,'Changes requested')
-  assert.match(readFileSync(store.artifact(results[2].reviews.at(-1).file),'utf8'),/restore unknown flag handling/)
-  assert.ok(results[3].reviews.at(-1).findings.length)
+  assert.equal(results[1].reviews.at(-1).verdict,'Changes requested')
+  assert.match(readFileSync(store.artifact(results[1].reviews.at(-1).file),'utf8'),/restore unknown flag handling/)
+  assert.ok(results[2].reviews.at(-1).findings.length)
   assert.equal(saved().mission.delivery.at(-1).advisory,'Resolved')
   const regressions=results.at(-1).regression
   assert.deepEqual(regressions.map(attempt=>attempt.outcome),['Blocked','Pass'])
@@ -255,5 +271,5 @@ esac
   assert.equal(complete.authority,'Human exact-head decision')
   assert.equal(git(bare,'rev-parse','refs/heads/main'),complete.mergeCommit)
   assert.equal(JSON.parse(readFileSync(prState,'utf8')).mergeCount,1)
-  t.diagnostic('Reviewed '+uniqueHeads.join(' → ')+'. CI rejected the second head and OpenCodeReview identified a regression on the third. Regression recovered in a fresh session. Local squash merge '+complete.mergeCommit+'.')
+  t.diagnostic('Reviewed '+uniqueHeads.join(' → ')+'. CI rejected the first head and OpenCodeReview identified a regression on the second. Regression recovered in a fresh session. Local squash merge '+complete.mergeCommit+'.')
 })

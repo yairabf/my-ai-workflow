@@ -1,5 +1,5 @@
 import { issueUrl } from '../builder-project.mjs'
-import { checkEvidence, currentRequiredChecks, requiredChecks, verificationObservation } from './check-evidence.mjs'
+import { checkEvidence, currentRequiredChecks, deliveryFailureEvidence, requiredChecks, verificationObservation } from './check-evidence.mjs'
 import { resolveVerifiedThreads, requireNoUncertainResolution, uncertainResolutions, reconcileResolution, resolutionJournal } from './thread-resolution.mjs'
 import { deliveryConfiguration } from '../mission/merge-decision.mjs'
 import { confirmedConnection, deliveryEligibility } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
@@ -7,10 +7,10 @@ import { ready, requiredCheckEvidence } from '../.agents/skills/workflow-pr/scri
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { field, matchesTicket } from '../mission/transitions.mjs'
+import { deliveryDiagnosisAllowed, field, matchesDeliveryDiagnosis, matchesTicket, observedBlockingFindings } from '../mission/transitions.mjs'
 import { digest } from '../mission/store.mjs'
 import { join } from 'node:path'
-import { advisoryEvidence, observeDeliveryAdvisory } from './advisory.mjs'
+import { advisoryEvidence, blockingReviewEvidence, observeDeliveryAdvisory } from './advisory.mjs'
 import { parseVerificationChecks } from './verification.mjs'
 
 export function manualDelivery(m, policy = deliveryConfiguration(m, m.projectId !== undefined).policy) {
@@ -32,19 +32,24 @@ export function manualDelivery(m, policy = deliveryConfiguration(m, m.projectId 
 }
 
 // Historical resolution is not proof that the correction survives a new head.
-export function findingDispositions(m, findings, fingerprint) {
+export function findingDispositions(m, findings, fingerprint, blockingEvidence) {
   const previous = m.delivery.at(-1)
   const candidate = m.candidates.at(-1)
   const review = candidate.reviews.at(-1)
+  const diagnosis = review?.deliveryFailure && m.delivery.findLast(entry=>entry.file === review.observation && entry.head === candidate.sha)
+  const diagnosisValid = !review?.deliveryFailure || matchesDeliveryDiagnosis(review,diagnosis?.failure) &&
+    deliveryDiagnosisAllowed(review.failureClassification,diagnosis.failure,observedBlockingFindings(diagnosis),review.findings)
   return findings.map(f => {
     const evidence = digest(JSON.stringify(f))
     const prior = previous?.findings?.find(item => item.evidence === evidence)
     const summary = f.kind === 'OpenCodeReview summary'
-    const classified = !summary || review?.classification === fingerprint && Boolean(fingerprint)
+    const classified = !summary || (review?.blockingClassification
+      ? review.blockingClassification === blockingEvidence
+      : review?.classification === fingerprint && Boolean(fingerprint))
     const fresh = prior && review?.observation === previous.file && review?.findings?.includes(evidence)
     const carried = prior && previous.head === candidate.sha &&
       prior.verifiedReview === review?.file && prior.verifiedHead === candidate.sha
-    const corroborated = classified && review?.verdict === 'Pass' && (fresh || carried)
+    const corroborated = diagnosisValid && classified && review?.verdict === 'Pass' && (fresh || carried)
     const addressed = m.candidates.some(c => c.sha === prior?.addressed && c.reviews.at(-1)?.verdict === 'Pass') ? prior.addressed : null
     return {evidence, ...(summary ? {kind:f.kind} : {}), addressed: addressed ?? (corroborated ? candidate.sha : null),
       verifiedHead: corroborated ? candidate.sha : null, verifiedReview: corroborated ? review.file : null}
@@ -282,17 +287,28 @@ export function publishCandidate(m, store, bundle, disposition, trusted) {
     const required = hostEvidence?.checks ?? null
     const {ci, failure:requiredFailure} = head !== c.sha ? {ci:'Pending', failure:false} :
       verificationObservation(checks, required, verificationChecks, policy)
-    const findings = observed ? findingDispositions(m, observed.findings, fingerprint) : undefined
+    const blockingEvidence = trusted ? blockingReviewEvidence(observed,policy?.review) : null
+    const findings = observed ? findingDispositions(m, observed.findings, fingerprint, blockingEvidence) : undefined
     if (recovery) advisory = 'Pending'
     const decision = recovery ? {state:'classify'} : deliveryOutcome({policy, ci, advisory, observed, findings, head, candidate:c.sha,
       disposition, requiredFailure})
-    const blockedReason = trusted && decision.state !== 'ready'
-      ? decision.state === 'repair' ? 'Blocking CI or review findings require operator intervention.'
-        : decision.state === 'classify' ? 'Current review evidence requires independent classification.'
-        : decision.resolutionBlocked ? 'Open review threads need a trusted resolution.'
-        : 'Required CI or review evidence is pending.'
-      : null
-    const outcome = trusted && decision.state === 'repair' ? {state:'wait'} : decision
+    const failure = trusted && ['repair','classify'].includes(decision.state) && !recovery
+      ? deliveryFailureEvidence({head,checks,required,policy,requiredFailure,hostPolicyDigest:hostEvidence?.policyDigest,blockingEvidence}) : null
+    const classified = matchesDeliveryDiagnosis(review,failure) &&
+      deliveryDiagnosisAllowed(review.failureClassification,failure,
+        policy?.review === 'blocking' ? findings : [],review.findings)
+    const diagnose = failure && !classified
+    let blockedReason = null
+    if (trusted && decision.state !== 'ready') {
+      if (diagnose) blockedReason = 'Current blocking evidence requires independent diagnosis.'
+      else if (decision.state === 'repair') blockedReason = 'Required checks or review findings remain blocked.'
+      else if (decision.state === 'classify') blockedReason = 'Current review evidence requires independent classification.'
+      else if (decision.resolutionBlocked) blockedReason = 'Open review threads need a trusted resolution.'
+      else blockedReason = 'Required CI or review evidence is pending.'
+    }
+    let outcome = decision
+    if (diagnose) outcome = {state:'classify'}
+    else if (trusted && decision.state === 'repair') outcome = {state:'wait'}
     if (outcome.resolved) {
       advisory = 'Resolved'
       operatorEvidence = 'Current independent classification: '+review.file+'; no open review threads.'
@@ -351,6 +367,8 @@ export function publishCandidate(m, store, bundle, disposition, trusted) {
       kind: ({changed:'head-changed', classify:'delivery-review', repair:'delivery-repair'})[outcome.state] ?? 'delivery',
       ...(trusted && {
         pr:pr.url, head, required, checks, advisory, reason:blockedReason, outcome:outcome.state,
+        failure: diagnose ? failure : undefined,
+        infrastructure: classified && review.failureClassification === 'Infrastructure',
         hostPolicyDigest:hostEvidence?.policyDigest,
         advisoryEvidence:observed && {fingerprint,completed:observed.completedReview,
           workflows:observed.snapshot.workflows,

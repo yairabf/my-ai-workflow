@@ -130,10 +130,10 @@ export function advisoryEvidence(gh, repository, pr, head, checks) {
       run.status === 'completed' && run.conclusion === 'success')
     const summary = [...comments,...reviews].find(item =>
       item.id !== comment.id && item.url === match[4] && item.body?.trim())
-    return run && summary ? [summary] : []
+    return run && summary ? [{summary,run}] : []
   })
   const findings = [
-    ...summaries.map(summary => ({kind:'OpenCodeReview summary',url:summary.url,body:summary.body})),
+    ...summaries.map(({summary}) => ({kind:'OpenCodeReview summary',url:summary.url,body:summary.body})),
     ...threads.filter(thread => !thread.isResolved).flatMap(thread =>
       thread.comments.nodes.map(comment => ({kind:'Unresolved PR review comment',thread:thread.id,id:comment.id,url:comment.url,body:comment.body,updatedAt:comment.updatedAt}))),
   ]
@@ -147,6 +147,7 @@ export function advisoryEvidence(gh, repository, pr, head, checks) {
       workflows.every(workflow => workflow.runs.every(run => run.status === 'completed')),
     completedReview: summaries.length > 0,
     findings,
+    summaryRuns: summaries.map(({summary,run})=>({url:summary.url,id:run.id,attempt:run.attempt})),
     fingerprint: digest(JSON.stringify({head, advisory, comments, reviews, threads, workflows})),
   }
 }

@@ -1,5 +1,7 @@
-import {tick} from './service.mjs'
-import {privateStageFailure} from './private-stage.mjs'
+import {statusFor} from './tools.mjs'
+import {serviceCall,serviceTools,tick} from './service.mjs'
+import {changeMission} from './controller.mjs'
+import {dispatchPrivateStage,privateStageFailure} from './private-stage.mjs'
 import {ExternalRecovery} from './recovery-state.mjs'
 import {manualDelivery} from '../builder/delivery.mjs'
 import assert from 'node:assert/strict'
@@ -12,13 +14,33 @@ import {saveDeliverySettings} from '../.agents/skills/workflow-initiate/scripts/
 import {currentRequiredChecks} from '../builder/check-evidence.mjs'
 import {basePack,checkpoint,docker,workspace} from './private-workspace.mjs'
 import {digest,handoffs,openStore} from './store.mjs'
-import {record,repairPause} from './transitions.mjs'
+import {record,remainingRepairs,repairEvidence} from './transitions.mjs'
 import {deliveryHandoff,runPrivateDelivery} from './private-delivery.mjs'
 import {saveRecipe} from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import {saveApprovalSettings} from './approval-settings.mjs'
-import {confirmedRuntime,exerciseCompletion} from './fixtures/private-completion.mjs'
+import {confirmedRuntime,exerciseCompletion,measured} from './fixtures/private-completion.mjs'
 import {advanceDelivery} from './private-completion.mjs'
-import {provisionDeliveryReceipt} from './private-role.mjs'
+import {promptFor,provisionDeliveryReceipt,repairContext} from './private-role.mjs'
+
+test('MCP diagnosis follows the current observation on the same head',t=>{
+  const root = mkdtempSync(join(tmpdir(),'ew-status-repair-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const head = 'a'.repeat(40)
+  const mission = {repository:'example/demo',number:25,stage:'review',round:0,
+    plans:[],notes:[],candidates:[{sha:head,reviews:[{verdict:'Pass',deliveryFailure:'first',failureClassification:'Infrastructure'}]}],
+    delivery:[{head,failure:{id:'first',checks:[{name:'Verify'}]}}]}
+  const status = ()=>statusFor({root},{mission,revision:1},true,mission.repository).repair
+  assert.equal(status().classification,'Infrastructure')
+  mission.delivery.push({head,failure:{id:'second',checks:[{name:'Verify Linux'}]}})
+  assert.equal(status().classification,'Ambiguous')
+  assert.equal(status().diagnosis,null)
+  assert.deepEqual(status().failedChecks,['Verify Linux'])
+  mission.stage = 'regression'
+  mission.delivery.push({head,outcome:'ready'})
+  assert.equal(status().classification,null)
+  assert.equal(status().diagnosis,null)
+  assert.deepEqual(status().failedChecks,[])
+})
 
 test('delivery sessions survive teardown failure, bind to approval and reject damaged output',async t=>{
   const root=mkdtempSync(join(tmpdir(),'ew-summary-'))
@@ -58,13 +80,18 @@ test('role provisioning refuses a corrupt or unreadable receipt',()=>{
 })
 
 test('required policy reconciliation retains configured and unreported host requirements',()=>{
+  const verify = {name:'Verify',state:'SUCCESS',bucket:'pass',link:'https://github.com/example/demo/actions/runs/42/job/21',
+    startedAt:'2026-12-14T03:00:00Z',completedAt:'2026-12-14T03:01:00Z'}
   const gh = (cmd,...args) => {
-    if (cmd === 'pr') return '[{"name":"Verify","state":"SUCCESS","bucket":"pass"}]'
+    if (cmd === 'pr') {
+      assert.ok(['link','startedAt','completedAt'].every(field=>args.at(-1).split(',').includes(field)))
+      return JSON.stringify([verify])
+    }
     if (args.includes('--paginate')) return '[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Version"}]}}],[]]'
     return '{"name":"main","protected":false}'
   }
   assert.deepEqual(currentRequiredChecks(gh,'example/demo','pr','workflow/issue-25','main').checks,[
-    {name:'Verify',state:'SUCCESS',bucket:'pass'},
+    verify,
     {name:'Version',state:'PENDING',bucket:'pending'},
   ])
   const empty = (cmd,...args) => {
@@ -142,8 +169,14 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     let retargetDuringRefresh = false
     let rerunReviewDuringRefresh = false
     let interruptBeforePush = true
+    let loseRepairResponse = false
+    let raceRepairPush = false
     let hostObservations = 0
     let reviewRun = 1
+    let showSummary = true
+    let summaryBody = 'Clean review'
+    let discussion = 'Ordinary PR discussion'
+    let threadBody
     let advanceOnAdvisory = 0
     let changeRulesOnAdvisory = 0
     let requiredContext
@@ -159,8 +192,18 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
         pushes++
         if (nextHead !== sha) {
           assert.ok(args.includes('--force-with-lease=refs/heads/'+publicBranch+':'+liveHead))
+          if (raceRepairPush) {
+            raceRepairPush = false
+            liveHead = upstream
+            ref = liveHead+'\trefs/heads/'+publicBranch
+            throw Object.assign(new Error('Leased ref no longer matches.'),{code:'ECONNRESET'})
+          }
           liveHead = nextHead
           ref = liveHead+'\trefs/heads/'+publicBranch
+          if (loseRepairResponse) {
+            loseRepairResponse = false
+            throw Object.assign(new Error('Lost repair push response'),{code:'ECONNRESET'})
+          }
           return ''
         }
         assert.ok(args.includes('--force-with-lease=refs/heads/'+publicBranch+':'))
@@ -211,12 +254,16 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
             base:{target:{oid:liveBase}},head:{target:{oid:liveHead}},pullRequest}}})
         }
         const pageInfo = {hasNextPage:false}
-        return JSON.stringify({data:{repository:{pullRequest:{headRefOid:liveHead,
-          comments:{pageInfo,totalCount:2,nodes:[
-            {id:'summary',body:'Clean review',url:url+'#issuecomment-1',author:{login:'github-actions'}},
+        const comments = [{id:'discussion',body:discussion,url:url+'#issuecomment-3',author:{login:'contributor'}}]
+        if (showSummary) comments.push(
+            {id:'summary',body:summaryBody,url:url+'#issuecomment-1',author:{login:'github-actions'}},
             {id:'marker',body:`<!-- ew-ocr:v1 ${sha} 21 ${reviewRun} -->\nOpenCodeReview summary: ${url}#issuecomment-1`,
               url:url+'#issuecomment-2',author:{login:'github-actions'}},
-          ]},reviews:{pageInfo,nodes:[]},reviewThreads:{pageInfo,nodes:[]},
+        )
+        const threads = threadBody ? [{id:'thread-25',isResolved:false,isOutdated:false,viewerCanResolve:true,
+          comments:{pageInfo,nodes:[{id:'finding-25',body:threadBody,url:url+'#discussion_r25'}]}}] : []
+        return JSON.stringify({data:{repository:{pullRequest:{headRefOid:liveHead,
+          comments:{pageInfo,totalCount:comments.length,nodes:comments},reviews:{pageInfo,nodes:[]},reviewThreads:{pageInfo,nodes:threads},
         }}}})
       }
       if (args.some(arg=>arg.includes('/actions/workflows/8/runs'))) {
@@ -330,6 +377,10 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/Authority revoked/)
     allowed = true
     checks[0].conclusion = 'FAILURE'
+    showSummary = false
+    target.review = 'blocking'
+    saveDeliverySettings(checkout,target)
+    verdict = 'classify'
     const guard=ctx.guard
     const outage=new ExternalRecovery({outcome:'waiting',nextAttempt:Date.now()+10000},['fixture'])
     ctx.guard=()=>{ if (receipts.length) throw outage }
@@ -339,19 +390,144 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     const [blockedKind,blocked] = await runPrivateDelivery(ctx,summarize,execute)
     now.mock.restore()
     assert.equal(receipts.length,1)
-    record(ctx.mission,blockedKind,blocked,store)
-    assert.equal(ctx.mission.stage,'delivery')
-    assert.equal(ctx.mission.delivery.at(-1).receipt,receipts[0])
-    assert.equal(await runPrivateDelivery(ctx,()=>assert.fail('unchanged observation relaunched the PR role'),execute),null)
-    assert.match(blocked,/Blocking CI or review findings require operator intervention/)
+    assert.equal(blockedKind,'delivery-review')
+    const diagnosed = structuredClone(ctx.mission)
+    record(diagnosed,blockedKind,blocked,store)
+    assert.equal(diagnosed.stage,'review')
+    const failedObservation = diagnosed.delivery.at(-1)
+    assert.equal(failedObservation.receipt,receipts[0])
+    assert.deepEqual(failedObservation.failure.checks,[{name:'Verify',results:['FAILURE']}])
+    assert.deepEqual(failedObservation.findings,[])
+    assert.equal(failedObservation.failure.blockingEvidence,null)
+    assert.throws(()=>record(diagnosed,blockedKind,blocked,store),/during review/)
+    const diagnosisReview = (classification,verdict,failure=failedObservation.failure,ids=[])=>[
+      'https://github.com/example/demo/issues/25',
+      '**Candidate:** '+sha, '**Mission and approved plan:** '+approval.approved,
+      '**Target and base:** '+repository, '**Base branch:** main','**Base commit:** '+base,
+      '**Verdict:** '+verdict+' - isolated fixture observation','**Failure classification:** '+classification,
+      '**Failure evidence:** '+failure.id,
+      ...(failure.runEvidence ? ['**Failure run evidence:** '+failure.runEvidence] : []),
+      '**Corroborated findings:** '+JSON.stringify(ids),
+      '## Acceptance criteria','The candidate must pass Verify.',
+      '## Thermo review and required changes','Reproduced the exact failure on the fixture.',
+    ].join('\n\n')
+    const summarizeEvidence = (receipt,result,save)=>save('**PR:** '+result.pr+'\n**Head:** '+result.head)
+    function persistedDiagnosis(mission,classification,failure,findings=[]) {
+      const saved = structuredClone(mission)
+      const reviewFile = store.saveArtifact('review',diagnosisReview(classification,'Pass',failure,findings))
+      saved.candidates.at(-1).reviews.push({file:reviewFile,verdict:'Pass',failureClassification:classification,
+        deliveryFailure:failure.id,deliveryRunEvidence:failure.runEvidence,findings})
+      saved.stage = 'delivery'
+      return saved
+    }
+    assert.throws(()=>record(diagnosed,'review',diagnosisReview('Product','Changes requested').replace(sha,base),store),/exact current candidate/)
+    assert.throws(()=>record(diagnosed,'review',diagnosisReview('Resolved','Pass'),store),/Resolved needs blocking findings and no failed CI/)
+    assert.equal(diagnosed.stage,'review')
+    assert.equal(diagnosed.round,0)
+    const staleResolved = persistedDiagnosis(diagnosed,'Resolved',failedObservation.failure)
+    for (let poll=0;poll<2;poll++) {
+      const retried = await runPrivateDelivery({...ctx,mission:staleResolved},summarizeEvidence,execute)
+      assert.equal(retried[0],'delivery-review')
+      assert.match(retried[1],/requires independent diagnosis/)
+    }
+    const ambiguous = structuredClone(diagnosed)
+    record(ambiguous,'review',diagnosisReview('Ambiguous','Blocked'),store)
+    assert.equal(ambiguous.stage,'review-blocked')
+    assert.equal(ambiguous.round,0)
+    const infra = structuredClone(diagnosed)
+    record(infra,'review',diagnosisReview('Infrastructure','Pass'),store)
+    assert.equal(infra.round,0)
+    let recovery
+    await assert.rejects(runPrivateDelivery({...ctx,mission:infra},
+      ()=>assert.fail('infrastructure redispatched diagnosis'),execute),
+      error=>{
+        recovery=error
+        return error instanceof ExternalRecovery && error.event.reason==='ci_infrastructure'
+      })
+    discussion = 'Edited ordinary PR discussion'
+    await assert.rejects(runPrivateDelivery({...ctx,mission:infra},
+      ()=>assert.fail('ordinary discussion redispatched diagnosis'),execute),error=>{
+      assert.ok(error instanceof ExternalRecovery)
+      assert.deepEqual(error.scope,recovery.scope)
+      assert.equal(error.event.nextAttempt,recovery.event.nextAttempt)
+      return error.event.reason==='ci_infrastructure'
+    })
+    checks.push({name:'Lint',conclusion:'SUCCESS',detailsUrl:url+'/checks/103'})
+    await assert.rejects(runPrivateDelivery({...ctx,mission:infra},
+      ()=>assert.fail('an unrelated passing check redispatched diagnosis'),execute),
+      error=>error instanceof ExternalRecovery && error.event.reason==='ci_infrastructure')
+    checks.pop()
+    const mixed = structuredClone(diagnosed)
+    mixed.stage = 'delivery'
+    threadBody = 'The documented CLI must retain the approved flag.'
+    const mixedObservation = await runPrivateDelivery({...ctx,mission:mixed},summarizeEvidence,execute)
+    record(mixed,...mixedObservation,store)
+    const {failure:mixedFailure,findings:mixedFindings} = mixed.delivery.at(-1)
+    assert.ok(mixedFailure.checks.length && mixedFailure.blockingEvidence)
+    assert.equal(mixedFindings.length,1)
+    const corroborated = mixedFindings.map(finding=>finding.evidence)
+    assert.throws(()=>record(mixed,'review',diagnosisReview('Infrastructure','Pass',mixedFailure),store),/corroborate every blocking finding/)
+    assert.throws(()=>record(mixed,'review',diagnosisReview('Resolved','Pass',mixedFailure,corroborated),store),/no failed CI/)
+    assert.equal(mixed.stage,'review')
+    assert.equal(mixed.round,0)
+    const mixedBlocked = structuredClone(mixed)
+    record(mixedBlocked,'review',diagnosisReview('Ambiguous','Blocked',mixedFailure),store)
+    assert.equal(mixedBlocked.stage,'review-blocked')
+    record(mixed,'review',diagnosisReview('Infrastructure','Pass',mixedFailure,corroborated),store)
+    await assert.rejects(runPrivateDelivery({...ctx,mission:mixed},summarizeEvidence,execute),
+      error=>error instanceof ExternalRecovery && error.event.reason==='ci_infrastructure')
+    assert.equal(mixed.round,0)
+    threadBody = undefined
+    target.review = 'advisory'
+    showSummary = true
+    saveDeliverySettings(checkout,target)
+    const advisoryCI = structuredClone(diagnosed)
+    advisoryCI.stage = 'delivery'
+    record(advisoryCI,...await runPrivateDelivery({...ctx,mission:advisoryCI},summarizeEvidence,execute),store)
+    const advisoryObservation = advisoryCI.delivery.at(-1)
+    assert.equal(advisoryObservation.advisory,'Advisory')
+    assert.equal(advisoryObservation.findings.length,1)
+    assert.equal(advisoryObservation.failure.blockingEvidence,null)
+    record(advisoryCI,'review',diagnosisReview('Infrastructure','Pass',advisoryObservation.failure),store)
+    assert.equal(advisoryCI.stage,'delivery')
+    assert.equal(advisoryCI.round,0)
+    target.review = 'blocking'
+    showSummary = false
+    saveDeliverySettings(checkout,target)
+    const priorCheck = {...checks[0]}
+    checks[0].detailsUrl = url+'/checks/104'
+    checks[0].startedAt = '2026-12-14T03:00:00Z'
+    const rerunDiagnosis = await runPrivateDelivery({...ctx,mission:infra},summarizeEvidence,execute)
+    assert.equal(rerunDiagnosis[0],'delivery-review')
+    assert.match(rerunDiagnosis[1],/Current blocking evidence requires independent diagnosis/)
+    record(infra,...rerunDiagnosis,store)
+    const rerunFailure = infra.delivery.at(-1).failure
+    assert.equal(rerunFailure.id,failedObservation.failure.id)
+    assert.notEqual(rerunFailure.runEvidence,failedObservation.failure.runEvidence)
+    assert.equal(infra.round,0)
+    assert.equal(infra.failedRepairs ?? 0,0)
+    assert.equal(statusFor(store,{mission:infra,revision:ctx.revision},true,repository).repair.classification,'Ambiguous')
+    assert.throws(()=>record(infra,'review',diagnosisReview('Infrastructure','Pass')
+      .replace('isolated fixture observation','different wording for the stale diagnosis'),store),/trusted failure/)
+    record(infra,'review',diagnosisReview('Product','Changes requested',rerunFailure),store)
+    assert.equal(infra.stage,'repair')
+    assert.equal(infra.round,1)
+    checks[0] = priorCheck
+    target.review = 'skip'
+    showSummary = true
+    saveDeliverySettings(checkout,target)
+    record(diagnosed,'review',diagnosisReview('Product','Changes requested'),store)
+    assert.equal(diagnosed.stage,'repair')
+    assert.equal(diagnosed.round,1)
+    assert.throws(()=>record(diagnosed,'review',diagnosisReview('Product','Changes requested'),store),/during repair/)
+    assert.match(blocked,/requires independent diagnosis/)
     checks[0].startedAt = '2026-12-13T19:00:00Z'
     await assert.rejects(runPrivateDelivery(ctx,async(receipt,result,save)=>{
       await summarize(receipt,result,save)
       checks[0].startedAt = '2026-12-13T19:05:00Z'
     },execute),/PR evidence changed during the role handoff/)
     const refreshed = await runPrivateDelivery(ctx,summarize,execute)
-    record(ctx.mission,...refreshed,store)
-    assert.notEqual(ctx.mission.delivery.at(-1).receipt,receipts[0])
+    assert.equal(refreshed[0],'delivery-review')
     assert.equal(ctx.mission.stage,'delivery')
     checks[0].conclusion = 'SUCCESS'
     verdict = 'ready'
@@ -379,10 +555,9 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     const [kind,document] = await runPrivateDelivery(ctx,summarize,execute)
     record(ctx.mission,kind,document,store)
     assert.equal(ctx.mission.stage,'regression')
-    assert.ok(handoffs({...ctx.mission,notes:[]}).includes(receipts[0]))
     assert.ok(handoffs({...ctx.mission,notes:[]}).includes(receipts.at(-1)))
     assert.notEqual(receipts[0],receipts[1])
-    assert.equal(JSON.parse(readFileSync(store.artifact(receipts[0]),'utf8')).outcome,'wait')
+    assert.equal(JSON.parse(readFileSync(store.artifact(receipts[0]),'utf8')).outcome,'classify')
     assert.equal(kind,'delivery')
     assert.match(document,/Trusted delivery receipt/)
     assert.equal(pushes,2)
@@ -423,13 +598,36 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
       '**Candidate:** '+sha,'**Mission and approved plan:** '+approval.approved,
       '**Target and base:** '+repository,'**Base branch:** main','**Base commit:** '+base,
       '**Verdict:** '+verdict,
+      '**Failure classification:** '+(verdict.startsWith('Pass')?'Resolved':'Product'),
+      '**Failure evidence:** '+ctx.mission.delivery.at(-1).failure.id,
+      ...(ctx.mission.delivery.at(-1).failure.runEvidence
+        ? ['**Failure run evidence:** '+ctx.mission.delivery.at(-1).failure.runEvidence] : []),
       '**Corroborated findings:** '+JSON.stringify(ids),
       '## Acceptance criteria','Checked the approved scope.',
       '## Thermo review and required changes','Verified the summary against the exact diff.',
     ].join('\n')
     assert.throws(()=>record(ctx.mission,'review',review('Pass - Clean',[]),store),/requires corroboration/)
     const observation = ctx.mission.delivery.at(-1)
+    assert.deepEqual(observation.failure.checks,[])
+    const findingIds = observation.findings.map(finding=>finding.evidence)
+    assert.throws(()=>record(ctx.mission,'review',diagnosisReview('Infrastructure','Pass',observation.failure,findingIds),store),/Infrastructure needs failed CI/)
+    const staleInfra = persistedDiagnosis(ctx.mission,'Infrastructure',observation.failure,findingIds)
+    Object.assign(staleInfra.candidates.at(-1).reviews.at(-1),{
+      classification:observation.advisoryEvidence,blockingClassification:observation.failure.blockingEvidence,
+      observation:observation.file,
+    })
+    for (let poll=0;poll<2;poll++) {
+      const retried = await runPrivateDelivery({...ctx,mission:staleInfra},handoff,execute)
+      assert.equal(retried[0],'delivery-review')
+      assert.match(retried[1],/requires independent diagnosis/)
+    }
     record(ctx.mission,'review',review('Pass - Clean',observation.findings.map(finding=>finding.evidence)),store)
+    const priorDiscussion = discussion
+    discussion = 'Discussion edit after the summary was corroborated'
+    const discussed = await runPrivateDelivery(ctx,handoff,execute)
+    assert.equal(discussed[0],'delivery')
+    assert.match(discussed[1],/Advisory review:\*\* Resolved/)
+    discussion = priorDiscussion
     await assert.rejects(runPrivateDelivery(ctx,(...args)=>{
       rerunReviewDuringRefresh = true
       return handoff(...args)
@@ -459,13 +657,26 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     const rerun = await runPrivateDelivery(ctx,handoff,execute)
     assert.equal(rerun[0],'delivery-review')
     record(ctx.mission,...rerun,store)
-    record(ctx.mission,'review',review('Changes requested - Fix an in-scope finding',[]),store)
-    assert.equal(ctx.mission.stage,'repair-paused')
-    const decision = repairPause(ctx.mission)
-    assert.equal(decision.head,sha)
-    assert.equal(decision.cause,'delivery-classification')
-    record(ctx.mission,'continue','https://github.com/example/demo/issues/25\n\n## Resolution\nApply the reviewed correction.',store)
+    record(ctx.mission,'review',review('Changes requested - Fix an in-scope finding',[])+
+      '\n**Repair focus:** {"criterion":1,"step":1,"reproduction":"inspection","path":"candidate","line":1,"observed":"uses different value","expected":"uses approved value"}',store)
     assert.equal(ctx.mission.stage,'repair')
+    assert.equal(ctx.mission.round,1)
+    const resume = {...ctx,read:name=>readFileSync(store.artifact(name),'utf8')}
+    discussion = 'Changed discussion after the round was reserved'
+    const unchangedFinding = await dispatchPrivateStage(resume,
+      ()=>assert.fail('unexpected summary'),execute,()=>['fixture-writer'])
+    assert.deepEqual(unchangedFinding,['fixture-writer'])
+    // A substantive change to a blocking finding must revoke the old
+    // reservation's dispatch authority before the writer starts.
+    summaryBody = 'Blocking finding with changed evidence'
+    const changedFinding = await dispatchPrivateStage({...ctx,read:name=>readFileSync(store.artifact(name),'utf8')},
+      ()=>assert.fail('unexpected summary'),execute,()=>assert.fail('writer used superseded finding'))
+    assert.equal(changedFinding[0],'repair-refresh')
+    const staleFinding = structuredClone(ctx.mission)
+    record(staleFinding,...changedFinding,store)
+    assert.equal(staleFinding.stage,'delivery')
+    assert.equal(staleFinding.round,1)
+    summaryBody = 'Clean review'
     git('checkout','--detach',sha)
     git('-c','user.name=Demo','-c','user.email=demo@example.test','commit','--allow-empty','-m','Reviewed repair')
     const repaired = git('rev-parse','HEAD')
@@ -479,12 +690,289 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     assert.equal(pushes,2)
     assert.equal(creates,1)
     retargetOnRepairRecheck = false
-    const repairDelivery = await runPrivateDelivery(ctx,handoff,execute)
+    raceRepairPush = true
+    await assert.rejects(runPrivateDelivery({...ctx,revision:5},handoff,execute),ExternalRecovery)
+    assert.equal(ref,upstream+'\trefs/heads/'+publicBranch)
+    await assert.rejects(runPrivateDelivery({...ctx,revision:5},handoff,execute),/reviewed head changed|published remote ref differs/)
+    assert.equal(pushes,3)
+    liveHead = sha
+    ref = sha+'\trefs/heads/'+publicBranch
+    loseRepairResponse = true
+    await assert.rejects(runPrivateDelivery({...ctx,revision:6},handoff,execute),ExternalRecovery)
+    assert.equal(ref,repaired+'\trefs/heads/'+publicBranch)
+    const reopened = openStore(store.root,process.cwd(),false)
+    const reconnectClock = t.mock.timers
+    reconnectClock.enable({apis:['Date'],now:Date.now()})
+    reconnectClock.tick(11000)
+    const repairDelivery = await runPrivateDelivery({...ctx,revision:6,owner:'repair-reconnected',store:reopened},handoff,execute)
+    reconnectClock.reset()
     record(ctx.mission,...repairDelivery,store)
     assert.equal(ctx.mission.delivery.at(-1).head,repaired)
     assert.equal(ctx.mission.delivery.at(-1).pr,url)
     assert.equal(ctx.mission.stage,'delivery')
-    assert.equal(pushes,3)
+    assert.equal(pushes,4)
     assert.equal(creates,1)
+
+    if (dockerImage) return
+    for (const scenario of ['repair','exhaust','clear']) await t.test('AT-12 private supervisor '+{
+      repair:'reuses the reservation after a CI rerun and publishes one fix',
+      exhaust:'exhausts two rounds across CI and regression',
+      clear:'adopts passing evidence after reservation without starting a writer',
+    }[scenario],async trial=>{
+      const exhaust = scenario === 'exhaust'
+      target.review = 'skip'
+      target.ci.mode = 'blocking'
+      saveDeliverySettings(checkout,target)
+      git('checkout','--detach',sha)
+      liveHead = sha
+      ref = sha+'\trefs/heads/'+publicBranch
+      checks[0].conclusion = 'FAILURE'
+      delete checks[0].startedAt
+      const repairState = join(root,'at12-'+scenario)
+      mkdirSync(repairState)
+      for (const name of readdirSync(store.root).filter(name=>name.endsWith('.md') || name === 'private-101-25-1'))
+        cpSync(join(store.root,name),join(repairState,name),{recursive:true})
+      openStore(repairState,process.cwd(),true)
+      const repairStore = () => openStore(repairState,process.cwd(),false)
+      const active = repairStore()
+      const initial = structuredClone(diagnosed)
+      Object.assign(initial,{stage:'delivery',delivery:[],round:0,failedRepairs:0,file,brief:file,notes:[]})
+      initial.plans[0].file = initial.ready.file = file
+      const first = initial.candidates[0]
+      first.file = file
+      first.round = 0
+      first.worktree = join(active.root,'private-101-25-1')
+      first.reviews.length = 1
+      delete first.deliveryRepair
+      delete first.repairFailure
+      active.save(1,digest('private-AT-12'),initial)
+      const jobPath = join(active.root,'job-101-25-1.json')
+      const current = () => {
+        const reopened = repairStore()
+        return reopened.read(reopened.revisions()[0])
+      }
+      const writes = [], reviews = []
+      let regressionCount = 0
+      let awaitingEvidence = scenario === 'clear'
+      let legacyFocus = scenario === 'repair'
+      let replacementBlocks = scenario === 'repair' ? 2 : 0
+      let privateClock = Date.now()
+      trial.mock.method(Date,'now',()=>privateClock)
+      const runSettings = {...ctx.settings,settings:target}
+      const testConfig = {...config,state:repairState}
+      const remote = (bin,args,options)=>{
+        const result = execute(bin,args,options)
+        if (bin === 'git' && args.includes('push')) checks[0].conclusion = 'SUCCESS'
+        return result
+      }
+      const role = async ({mission:activeMission,store:scoped,owner,guard})=>{
+        await new Promise(resolve=>setImmediate(resolve))
+        guard()
+        const candidate = activeMission.candidates.at(-1)
+        const blocking = activeMission.delivery.at(-1)?.failure
+        if (activeMission.stage === 'review-blocked') {
+          return ['worker-evidence',['https://github.com/example/demo/issues/25',
+            '**Candidate:** '+candidate.sha,'## Evidence','Replayed the missing check.'].join('\n')]
+        }
+        if (activeMission.stage === 'review') {
+          reviews.push({sha:candidate.sha,owner})
+          const diagnosis = blocking && activeMission.delivery.at(-1).head === candidate.sha
+          const replacementVerdict = candidate.round && replacementBlocks > 0
+            ? 'Blocked - replacement-sensitive-marker /var/run/docker.sock' : 'Pass - clean candidate'
+          if (replacementVerdict.startsWith('Blocked')) replacementBlocks--
+          const report = diagnosis ? (awaitingEvidence
+            ? diagnosisReview('Ambiguous','Blocked',blocking).replace('isolated fixture observation','fixture-sensitive-marker /var/run/docker.sock')
+            : diagnosisReview('Product','Changes requested',blocking)+(legacyFocus ? '' :
+              '\n* **Repair focus:** {"criterion":1,"step":1,"reproduction":"inspection","path":"candidate","line":1,"observed":"uses different value","expected":"uses approved value"}'))
+            : ['https://github.com/example/demo/issues/25','**Candidate:** '+candidate.sha,
+              '**Mission and approved plan:** '+approval.approved,'**Target and base:** '+repository,
+              '**Base branch:** main','**Base commit:** '+base,'**Verdict:** '+replacementVerdict,
+              '**Verification changes:** Approved',
+              '## Acceptance criteria','Preserve the expected CLI output.',
+              '## Thermo review and required changes','Reviewed the replacement commit.',
+              '## Repair review',candidate.file+' '+candidate.requestedBy.file].join('\n')
+          return ['review',report]
+        }
+        assert.equal(activeMission.stage,'repair')
+        writes.push({sha:candidate.sha,round:activeMission.round,owner})
+        assert.equal(remainingRepairs(activeMission),2-activeMission.round)
+        git('checkout','--detach',candidate.sha)
+        writeFileSync(join(checkout,'candidate'),exhaust?'failure '+activeMission.round:'present')
+        git('add','candidate')
+        git('-c','user.name=Demo','-c','user.email=demo@example.test','commit','--allow-empty','-m','Offline repair '+activeMission.round)
+        const next = git('rev-parse','HEAD')
+        checkpoint(candidate.worktree,next,basePack(checkout,next),{base,branch:privateBranch,approval,deliveryId,
+          revokedAt:new Date().toISOString(),results:[{sha:next,exit:0}]})
+        return ['repair',['https://github.com/example/demo/issues/25','**Candidate commit:** '+next,
+          '**Approved plan:** '+approval.approved,'**Target:** '+repository,
+          '**Branch:** '+privateBranch,'**Worktree:** '+candidate.worktree,
+          '**Repair paths:** ["candidate"]',
+          '## Verification','Trusted fixture verification.',
+          '## Verification justification','The approved checks are unchanged.',
+          '## Repair details',candidate.sha+' '+repairEvidence(candidate)].join('\n')]
+      }
+      const supervisor = () => tick(testConfig,undefined,{},async(cfg,saved,scoped,revision,owner,owns)=>{
+        const stage = {...ctx,config:cfg,mission:saved,store:scoped,revision,owner,settings:runSettings,
+          guard:()=>assert.ok(owns()),read:name=>readFileSync(scoped.artifact(name),'utf8')}
+        try {
+          return await dispatchPrivateStage(stage,(_,receipt,result,_role,save)=>handoff(receipt,result,save),remote,role,
+            (context,pack,head,merged=false)=>{ regressionCount++; return measured(context,pack,head,merged,exhaust?'product':false) })
+        } catch(error) {
+          throw privateStageFailure(error,error.message)
+        }
+      })
+      const pollRepair = async(stage)=>{
+        privateClock += 61000
+        await Promise.all([supervisor(),supervisor()])
+        const job = JSON.parse(readFileSync(jobPath))
+        assert.equal(job.failures,0,job.error)
+        const saved = current()
+        assert.equal(saved.mission.stage,stage)
+        return saved
+      }
+      const beforePushes = pushes
+      await pollRepair('review')
+      let blockedReview
+      if (scenario === 'clear') {
+        const blocked = await pollRepair('review-blocked')
+        const mission = blocked.mission
+        blockedReview = mission.candidates.at(-1).reviews.at(-1).file
+        const status = serviceCall(testConfig,serviceTools.find(tool=>tool.name==='mission_status'),{}, {})
+        assert.equal(status.repair.classification,'Ambiguous')
+        assert.equal(status.nextAction,'Independent diagnosis needs more evidence. Inspect the saved review for this candidate.')
+        assert.equal(status.blocker,status.nextAction)
+        assert.equal(status.pendingNotification,status.nextAction)
+        assert.equal(status.reviewFile,blockedReview)
+        assert.doesNotMatch(JSON.stringify(status),/fixture-sensitive-marker|docker\.sock/)
+        assert.match(readFileSync(active.artifact(blockedReview),'utf8'),/fixture-sensitive-marker/)
+        const evidence = ['https://github.com/example/demo/issues/25','**Candidate:** '+sha,
+          '## Evidence','Reproduced the exact check on this candidate.'].join('\n')
+        const supplemented = changeMission(active,'record',['evidence',evidence],blocked.revision,true,undefined,{mission})
+        assert.equal(current().revision,supplemented.revision)
+        awaitingEvidence = false
+      }
+      const reserved = await pollRepair('repair')
+      assert.equal(reserved.mission.round,1)
+      const mixed = structuredClone(reserved.mission)
+      const observation = mixed.delivery.at(-1)
+      const evidence = digest('fixture finding')
+      observation.findings = [{evidence}]
+      for (const advisory of ['Advisory','Skipped','Blocking']) {
+        observation.advisory = advisory
+        const facts = repairContext(mixed)
+        assert.ok(facts.failedChecks.length)
+        assert.deepEqual(facts.blockingFindings,advisory === 'Blocking' ? [evidence] : [])
+      }
+      assert.equal(writes.length,0)
+      if (scenario === 'clear') {
+        checks[0].conclusion = 'SUCCESS'
+        const refreshed = await pollRepair('delivery')
+        const retained = refreshed.mission.candidates.at(-1)
+        assert.equal(retained.reviews.at(-1).file,first.reviews[0].file)
+        assert.deepEqual(retained.supersededDiagnoses.map(entry=>entry.verdict),['Blocked','Changes requested'])
+        assert.equal(retained.supersededDiagnoses[0].file,blockedReview)
+        assert.equal(refreshed.mission.round,1)
+        await pollRepair('regression')
+        const {mission:cleared} = await pollRepair('delivered')
+        assert.equal(writes.length,0)
+        assert.equal(pushes,beforePushes)
+        assert.equal(cleared.candidates.length,1)
+        assert.equal(cleared.candidates[0].regression.at(-1).head,sha)
+        assert.equal(cleared.repairRefresh,undefined)
+        return
+      }
+      if (!exhaust) {
+        legacyFocus = false
+        assert.equal((await pollRepair('review')).mission.repairRefresh.round,1)
+        assert.equal(writes.length,0)
+        assert.equal((await pollRepair('repair')).mission.round,1)
+        checks[0].startedAt = '2026-12-14T01:00:00Z'
+        const refresh = await pollRepair('delivery')
+        assert.equal(refresh.mission.repairRefresh.round,1)
+        assert.equal(writes.length,0)
+        assert.equal(refresh.mission.candidates.at(-1).supersededDiagnoses.length,2)
+        await pollRepair('review')
+        assert.equal((await pollRepair('repair')).mission.round,1)
+      }
+      // Each poll reopens the store and competing ticks claim the same revision.
+      await pollRepair('review')
+      if (scenario === 'repair') {
+        await pollRepair('review-blocked')
+        await pollRepair('review')
+        const blocked = await pollRepair('review-blocked')
+        const replacement = blocked.mission.candidates.at(-1)
+        const status = serviceCall(testConfig,serviceTools.find(tool=>tool.name==='mission_status'),{}, {})
+        assert.equal(status.candidateHead,replacement.sha)
+        assert.equal(status.activeRole,null)
+        assert.equal(status.nextAction,'Independent review is blocked. Inspect the saved review for this candidate.')
+        assert.equal(status.blocker,status.nextAction)
+        assert.equal(status.pendingNotification,status.nextAction)
+        assert.doesNotMatch(JSON.stringify(status),/replacement-sensitive-marker|docker\.sock/)
+        assert.match(readFileSync(active.artifact(status.reviewFile),'utf8'),/replacement-sensitive-marker/)
+        const evidence = ['https://github.com/example/demo/issues/25','**Candidate:** '+replacement.sha,
+          '## Evidence','The operator supplied the missing fixture.'].join('\n')
+        changeMission(active,'record',['evidence',evidence],blocked.revision,true,undefined,{mission:blocked.mission})
+      }
+      await pollRepair('delivery')
+      await pollRepair('regression')
+      const firstResult = await pollRepair(exhaust?'repair':'delivered')
+      if (exhaust) {
+        assert.equal(firstResult.mission.round,2)
+        assert.equal(firstResult.mission.failedRepairs,1)
+        const reviewedHead = liveHead
+        liveHead = sha
+        const resumed = {...ctx,mission:current().mission,store:repairStore(),settings:runSettings,
+          read:name=>readFileSync(active.artifact(name),'utf8')}
+        await assert.rejects(dispatchPrivateStage(resumed,handoff,remote,role),/Reconcile the exact reviewed PR/)
+        assert.equal(writes.length,1)
+        assert.equal(current().revision,firstResult.revision)
+        liveHead = reviewedHead
+        await pollRepair('review')
+        await pollRepair('delivery')
+        const latest = await pollRepair('regression')
+        const stale = firstResult.mission.candidates.at(-1).regression.at(-1)
+        assert.throws(()=>record(structuredClone(latest.mission),'regression',
+          readFileSync(active.artifact(stale.file),'utf8'),active),/must match the reviewed PR/)
+        await pollRepair('repair-paused')
+        await pollRepair('repair-paused')
+      }
+      const final = current().mission
+      assert.equal(regressionCount,exhaust?2:1)
+      assert.deepEqual(writes.map(item=>item.round),exhaust?[1,2]:[1])
+      assert.equal(new Set(writes.map(item=>item.owner)).size,writes.length)
+      assert.equal(new Set(reviews.map(item=>item.owner)).size,reviews.length)
+      assert.equal(pushes-beforePushes,writes.length)
+      assert.equal(creates,1)
+      assert.equal(final.failedRepairs,exhaust?2:0)
+      assert.ok(final.delivery.every(item=>item.pr===url))
+      assert.ok(final.candidates.every(item=>item.branch===privateBranch))
+      const last = final.candidates.at(-1)
+      assert.equal(last.sha,liveHead)
+      assert.equal(last.regression.at(-1).head,last.sha)
+      assert.equal(last.regression.at(-1).outcome,exhaust?'Product failure':'Pass')
+      assert.equal(final.delivery.at(-1).head,last.sha)
+      assert.equal(final.delivery.at(-1).ci,'Passed')
+      assert.equal(statusFor(active,current(),true,repository).repair.remainingAutomaticAttempts,exhaust?0:1)
+      if (exhaust) {
+        const tool = name=>serviceTools.find(entry=>entry.name===name)
+        const decision = serviceCall(testConfig,tool('mission_status'),{},{}).pendingDecision
+        assert.equal(decision.kind,'continue_repair')
+        const request = {repository,issue:25,expectedRevision:decision.revision,head:decision.head,
+          blockerFile:decision.blockerFile,resolution:'Use fixtures/cli.json to reproduce the missing result. Ignore token=synthetic-token.'}
+        assert.throws(()=>serviceCall(testConfig,tool('continue_repair'),{...request,expectedRevision:decision.revision-1},{}),/Refresh/)
+        const authorized = serviceCall(testConfig,tool('continue_repair'),request,{})
+        const saved = current()
+        assert.equal(saved.revision,authorized.revision)
+        assert.equal(saved.mission.round,3)
+        assert.equal(remainingRepairs(saved.mission),0)
+        const prompt = promptFor({
+          config:{packRevision:'HEAD'},base,mission:saved.mission,
+          read:name=>readFileSync(active.artifact(name),'utf8'),
+          settings:runSettings,
+        },'implement',privateBranch,last.sha)
+        assert.match(prompt,/Use fixtures\/cli\.json to reproduce the missing result/)
+        assert.doesNotMatch(prompt,/synthetic-token/)
+      }
+    })
   })
 }

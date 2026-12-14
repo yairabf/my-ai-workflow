@@ -1,6 +1,6 @@
 import { issueUrl } from '../builder-project.mjs'
 import { checkEvidence, currentRequiredChecks, requiredChecks, verificationObservation } from './check-evidence.mjs'
-import { resolveVerifiedThreads, requireNoUncertainResolution, uncertainResolutions, reconcileResolution } from './thread-resolution.mjs'
+import { resolveVerifiedThreads, requireNoUncertainResolution, uncertainResolutions, reconcileResolution, resolutionJournal } from './thread-resolution.mjs'
 import { deliveryConfiguration } from '../mission/merge-decision.mjs'
 import { confirmedConnection, deliveryEligibility } from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import { ready, requiredCheckEvidence } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
@@ -241,7 +241,7 @@ export function publishCandidate(m, store, bundle, disposition, trusted) {
       }
       observed = resolveVerifiedThreads(gh, observeCurrent,
         observed, findingDispositions(m, observed.findings, observed.fingerprint), head, review.file,
-        store.root && (thread => join(store.root, 'thread-resolution-'+digest(JSON.stringify([review.file,thread]))+'.json')))
+        store.root && (thread => resolutionJournal(store,review.file,thread)))
       if (!observed.completedReview) observed.ready = false
     }
     const fingerprint = observed?.fingerprint

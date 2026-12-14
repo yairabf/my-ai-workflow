@@ -66,7 +66,7 @@ export async function runPi({binary, args, cwd, env, prompt, role, requested, se
       } else if (event.type !== 'agent_settled') continue
       if (event.aborted) throw new Error('Pi role failed after launch; resume through the existing recovery path.')
       if (final?.stopReason === 'error' && /credential.*expired|token.*expired|authentication required|unauthorized|\b401\b/i.test(final.errorMessage ?? ''))
-        throw new Error('Provider authentication requires owner renewal. Renew the configured Pi login and retry the same mission.')
+        throw Object.assign(new Error('Provider authentication requires owner renewal. Renew the configured Pi login and retry the same mission.'),{code:'pi_expired'})
       if (!final || ['error', 'aborted'].includes(final.stopReason)) throw new Error('Pi role failed after launch; resume through the existing recovery path.')
       const result = final.content?.filter(part => part.type === 'text').map(part => part.text).join('').trim()
       if (!result) throw new Error('Pi returned no successful role handoff.')

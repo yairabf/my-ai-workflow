@@ -369,6 +369,59 @@ test('a subscription survives temporary catalog and artifact failures on the sam
   child.stdin.end()
 })
 
+test('a private project status subscription follows changes to the active mission overview',async t=>{
+  const {spawn}=await import('node:child_process')
+  const {once}=await import('node:events')
+  const {createInterface}=await import('node:readline')
+  const {claimTurn,executionQueue}=await import('./execution-queue.mjs')
+  const {openStore}=await import('./store.mjs')
+  const f=fixture(t,[],true)
+  const file=join(f.root,'registration.json')
+  writeFileSync(file,JSON.stringify({repository:ticket.repository,projectId:42,state:f.state,
+    adapter:'direct-docker-pi-private',projectRoot:f.root,authVolume:'fixture',
+    image:'sha256:'+'a'.repeat(64),piImage:'sha256:'+'b'.repeat(64),packRevision:'a'.repeat(40)}))
+  const child=spawn(process.execPath,[script('mission-mcp.mjs'),'--service',file],{stdio:['pipe','pipe','inherit']})
+  t.after(()=>child.kill())
+  const lines=createInterface({input:child.stdout})
+  const next=async()=>JSON.parse((await once(lines,'line',{signal:AbortSignal.timeout(8000)}))[0])
+  const send=msg=>child.stdin.write(JSON.stringify(msg)+'\n')
+  const reply=async msg=>{const response=next();send(msg);return response}
+  await reply(initialize)
+  send(request('notifications/initialized'))
+  const uri='ew://mission/status'
+  const read=async id=>JSON.parse((await reply(request('resources/read',{uri},id))).result.contents[0].text)
+  const updated={jsonrpc:'2.0',method:'notifications/resources/updated',params:{uri}}
+  const admit=async issue=>{
+    const result=await f.tool('submit_mission',{...submission,issue,requestId:'overview-'+issue})
+    assert.equal(result.isError,undefined)
+    return result.structuredContent.missionId
+  }
+  const first=await admit(7)
+  assert.equal((await read(4)).missionId,first)
+  assert.deepEqual((await reply(request('resources/subscribe',{uri},5))).result,{})
+  assert.deepEqual(await next(),updated)
+
+  const overviewUpdate=next()
+  const second=await admit(8)
+  assert.deepEqual(await overviewUpdate,updated)
+  const overview=await read(6)
+  const positions=status=>status.missions.map(({issue,status:state,queuePosition})=>[issue,state,queuePosition]).sort()
+  assert.deepEqual(overview.missions.map(row=>row.missionId).sort(),[first,second].sort())
+  assert.deepEqual(positions(overview),[[7,'queued',1],[8,'queued',2]])
+
+  const queueUpdate=next()
+  const store=openStore(f.state,process.cwd(),false)
+  const candidates=executionQueue(store).turns.map(({key,revision})=>({key,revision}))
+  const claim=claimTurn(store,2,()=>candidates)
+  assert.equal(claim.key,'intake-'+first.slice(2))
+  assert.deepEqual(await queueUpdate,updated)
+  assert.deepEqual(positions(await read(7)),[[7,'running',null],[8,'queued',1]])
+
+  const individual=await reply(request('resources/read',{uri:'ew://mission/'+second+'/status'},8))
+  assert.equal(JSON.parse(individual.result.contents[0].text).missionId,second)
+  child.stdin.end()
+})
+
 test('supervisor retries preflight on the acknowledged task before creating one issue and job',async t=>{
   const {readFileSync,readdirSync}=await import('node:fs')
   const f=fixture(t,[],true)
@@ -497,4 +550,59 @@ test('merge approval is visible to subscribers, reconnecting clients and update 
   assert.notEqual(changed.pendingDecision.evidenceId,evidenceId)
   assert.equal(changed.mergeApproval,null)
   child.stdin.end()
+})
+
+test('fresh MCP clients identify separate GitHub reads during wait, exhaustion and recovery',async t=>{
+  const {openStore,digest}=await import('./store.mjs')
+  const {githubReadExecutor,runExternalRead}=await import('./recovery-state.mjs')
+  const f=fixture(t,[],true)
+  const file=join(f.root,'registration.json')
+  writeFileSync(file,JSON.stringify({repository:ticket.repository,projectId:42,state:f.state,
+    adapter:'direct-docker-pi-private',projectRoot:f.root,authVolume:'fixture',
+    image:'sha256:'+'a'.repeat(64),piImage:'sha256:'+'b'.repeat(64),packRevision:'a'.repeat(40),
+    externalRetry:{version:1,delaysSeconds:[60]}}))
+  const config=configuration(file)
+  const store=openStore(f.state,process.cwd(),true)
+  const artifact=store.saveArtifact('fixture','approved')
+  store.save(1,digest(artifact),{...ticket,number:7,projectId:42,startedRevision:1,stage:'implementation',
+    file:artifact,ready:{file:artifact,base:'main',checkout:f.root},brief:artifact,notes:[],
+    plans:[{file:artifact,approved:artifact}],candidates:[],delivery:[],round:0,failedRepairs:0})
+  let now=Date.now(),calls=0
+  t.mock.method(Date,'now',()=>now)
+  const run=()=>intakeTick(config,undefined,{},async()=>{
+    const read=githubReadExecutor(()=>{
+      if (++calls<=2 || calls===4) throw Object.assign(new Error('private-marker'),{code:'ETIMEDOUT'})
+      return '{}'
+    },(operation,action,label)=>runExternalRead(store,[42,1,1,'implementation',operation],
+      config.externalRetry,action,Date.now,label))
+    read('gh',['pr','view','private-marker'])
+    read('git',['ls-remote','private-marker'])
+  })
+  const status=async()=>{
+    const result=await f.tool('mission_status',ticket)
+    assert.ok(!result.isError,JSON.stringify(result))
+    assert.doesNotMatch(JSON.stringify(result),/private-marker/)
+    return result.structuredContent
+  }
+  await run()
+  const waiting=await status()
+  assert.equal(waiting.recovery.operation,'pr_view')
+  assert.equal(waiting.recovery.state,'waiting_for_external_service')
+  now+=60000
+  await run()
+  const blocked=await status()
+  assert.equal(blocked.recovery.state,'blocked')
+  assert.equal(blocked.recovery.operationId,waiting.recovery.operationId)
+  assert.ok(blocked.recovery.intervention)
+  const retry=await f.tool('retry_mission',{...ticket,expectedRevision:1,failureId:blocked.worker.failureId})
+  assert.ok(!retry.isError,JSON.stringify(retry))
+  await run()
+  const branch=await status()
+  assert.equal(branch.recovery.operation,'read_branch')
+  assert.notEqual(branch.recovery.operationId,waiting.recovery.operationId)
+  now+=60000
+  await run()
+  const recovered=await status()
+  assert.deepEqual(recovered.recoveryHistory.map(item=>item.operation),['pr_view','read_branch'])
+  assert.ok(recovered.recoveryHistory.every(item=>item.history.at(-1).outcome==='succeeded'))
 })

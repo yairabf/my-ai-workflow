@@ -1,3 +1,4 @@
+import {ExternalRecovery} from './recovery-state.mjs'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 import {mkdtempSync,rmSync,readFileSync,readdirSync} from 'node:fs'
@@ -57,8 +58,25 @@ for (const merged of [false,true]) for (const mode of ['failed setup','failed cl
         '**Recipe:** '+(mode==='recipe'?'old':'current'),'**Outcome:** '+(failed?'Product failure':mode==='Blocked'?mode:'Pass'),
         '## Evidence',JSON.stringify(evidence)].join('\n')}
     }
+    const outage=new ExternalRecovery({outcome:'waiting',nextAttempt:11000},['fixture'])
+    if (mode==='Pass') ctx.guard=()=>{
+      assert.ok(removed)
+      assert.equal(JSON.parse(readFileSync(join(root,'session-'+owner+'.json'))).privateValidated,true)
+      throw outage
+    }
     const result = runRegression(ctx,Buffer.from('pack'),head,merged,create,launch)
-    if(['Pass','Product failure','Blocked'].includes(mode)) assert.equal((await result)[0],'regression')
+    if (mode==='Pass') {
+      await assert.rejects(result,error=>error===outage)
+      const resume=guard=>runRegression({...ctx,store:openStore(root,process.cwd(),true),
+        owner:randomUUID(),cleanupOwners:[owner],guard},Buffer.from('pack'),head,merged,
+        ()=>assert.fail('recreated the workspace'),()=>assert.fail('relaunched regression'))
+      await assert.rejects(resume(()=>{throw outage}),error=>error===outage)
+      let checked=false
+      const [kind,document]=await resume(()=>{checked=true})
+      assert.ok(checked)
+      assert.equal(kind,'regression')
+      assert.ok(document.includes('**Session:** '+owner))
+    } else if(['Product failure','Blocked'].includes(mode)) assert.equal((await result)[0],'regression')
     else await assert.rejects(result)
     assert.ok(removed)
     const receipt = JSON.parse(readFileSync(join(root,'session-'+owner+'.json')))

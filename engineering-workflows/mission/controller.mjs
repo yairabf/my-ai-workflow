@@ -44,55 +44,95 @@ export function planDecision(store, mission, remote = false, gh) {
   return grant
 }
 
-export function changeMission(store, command, payload, previous, remote = false, gh) {
-  if (command === 'advance-plan' || command === 'record' && payload[0] === 'plan') {
-    const revision = store.revisions()[0]
-    requireInput(revision, 'No saved mission. Use submit first.')
-    const mission = store.read(revision).mission
-    return withApprovalLock(store, mission.repository, () => change(store, command, payload, previous, remote, gh), mission.projectId)
-  }
-  return change(store, command, payload, previous, remote, gh)
+// The store shares a revision namespace. Only records from the selected
+// attempt participate in its revision check.
+export function missionRevisions(store, mission, revisions = store.revisions()) {
+  return revisions.filter(revision => {
+    if (revision < mission.startedRevision) return false
+    const saved = store.readMetadata(revision).mission
+    return saved.startedRevision === mission.startedRevision &&
+      saved.projectId === mission.projectId && saved.repository === mission.repository && saved.number === mission.number
+  })
 }
 
-function change(store, command, payload, previous, remote, gh) {
+export function activeMissions(store, project, revisions = store.revisions()) {
+  const seen = new Set()
+  const active = []
+  for (const revision of revisions) {
+    const saved = store.readMetadata(revision)
+    const mission = saved.mission
+    if (mission.projectId !== project.projectId || mission.repository !== project.repository || seen.has(mission.number)) continue
+    seen.add(mission.number)
+    if (!completion(store, mission)) active.push(saved)
+  }
+  return active
+}
+
+export function scopedStore(store, mission) {
+  return {...store, revisions: () => missionRevisions(store, mission),
+    resolutionScope: mission.startedRevision,
+    ownsReview: file => mission.candidates.some(candidate=>candidate.reviews.some(review=>review.file===file))}
+}
+
+export function changeMission(store, command, payload, previous, remote = false, gh, options) {
+  if (command === 'advance-plan' || command === 'record' && payload[0] === 'plan') {
+    const revision = options?.mission ? previous : store.revisions()[0]
+    requireInput(revision, 'No saved mission. Use submit first.')
+    const mission = store.read(revision).mission
+    return withApprovalLock(store, mission.repository, () => change(store, command, payload, previous, remote, gh, options), mission.projectId)
+  }
+  return change(store, command, payload, previous, remote, gh, options)
+}
+
+function change(store, command, payload, previous, remote, gh, options) {
   requireInput(Number.isSafeInteger(previous) && previous >= 0 && previous < Number.MAX_SAFE_INTEGER,
     'Expected a valid revision in --at.', 'invalid_input')
-  const revisions = store.revisions()
-  const latest = revisions[0] ?? 0
-  const request = digest(JSON.stringify([command, ...payload]))
-  if (revisions.includes(previous + 1) && store.read(previous + 1).request === request) {
-    return { revision: previous + 1, replay: true }
-  }
-
-  requireInput(previous === latest, 'State advanced. Run status before trying again.', 'stale_revision')
-  let mission = latest ? store.read(latest).mission : null
-  if (command === 'submit') {
-    requireInput(!mission || completion(store, mission), 'A mission is already active. Run status to resume it.', 'active_mission')
-    mission = submit(store, ...payload, latest + 1)
-    if (remote && mission.projectId !== undefined && !mission.approvalGrants.problem &&
-        !mission.approvalGrants.plan && !mission.approvalGrants.merge)
-      mission.automaticRepairDiagnosis = true
-  } else {
-    requireInput(mission, 'No saved mission. Use submit first.')
-    if (command === 'record') {
-      record(mission, ...payload, store)
-      if (payload[0] === 'plan') {
-        const decision = planDecision(store, mission, remote, gh)
-        if (decision.allowed) approve(mission, mission.plans.at(-1).file, store, 'Advance project grant ' + decision.grant)
-      }
-    } else if (command === 'advance-plan') {
-      requireInput(mission.stage === 'approval' && mission.plans.at(-1).file === payload[0], 'Expected current pending plan.')
-      const decision = planDecision(store, mission, remote, gh)
-      requireInput(decision.allowed, decision.reason)
-      approve(mission, payload[0], store, 'Advance project grant ' + decision.grant)
+  const request = digest(JSON.stringify([command, ...payload, ...(options?.admission ? [options.admission] : options?.mission ? [previous] : [])]))
+  while (true) {
+    const revisions = store.revisions()
+    const latest = revisions[0] ?? 0
+    const selected = options?.mission ? missionRevisions(store, options.mission, revisions) : revisions
+    const replay = selected.find(revision => revision > previous &&
+      (options?.mission || options?.admission || revision === previous + 1) &&
+      store.readMetadata(revision).request === request)
+    if (replay) return {revision:replay,replay:true}
+    if (!options?.admission)
+      requireInput(previous === (selected[0] ?? 0), 'State advanced. Run status before trying again.', 'stale_revision')
+    const revision = latest + 1
+    requireInput(Number.isSafeInteger(revision), 'Revision capacity exceeded.')
+    let mission = selected.length ? store.read(selected[0]).mission : null
+    if (command === 'submit') {
+      requireInput(options?.admission ? !activeMissions(store, payload[0], revisions).some(saved => saved.mission.number === payload[0].number) :
+        !mission || completion(store, mission), 'A mission is already active. Run status to resume it.', 'active_mission')
+      mission = submit(store, ...payload, revision)
+      if (remote && mission.projectId !== undefined && !mission.approvalGrants.problem &&
+          !mission.approvalGrants.plan && !mission.approvalGrants.merge)
+        mission.automaticRepairDiagnosis = true
     } else {
-      approve(mission, payload[0], store)
-      mission.plans.at(-1).humanDecisionRevision = previous
+      requireInput(mission, 'No saved mission. Use submit first.')
+      if (command === 'record') {
+        record(mission, ...payload, options?.mission ? scopedStore(store,mission) : store)
+        if (payload[0] === 'plan') {
+          const decision = planDecision(store, mission, remote, gh)
+          if (decision.allowed) approve(mission, mission.plans.at(-1).file, store, 'Advance project grant ' + decision.grant)
+        }
+      } else if (command === 'advance-plan') {
+        requireInput(mission.stage === 'approval' && mission.plans.at(-1).file === payload[0], 'Expected current pending plan.')
+        const decision = planDecision(store, mission, remote, gh)
+        requireInput(decision.allowed, decision.reason)
+        approve(mission, payload[0], store, 'Advance project grant ' + decision.grant)
+      } else {
+        approve(mission, payload[0], store)
+        mission.plans.at(-1).humanDecisionRevision = previous
+      }
+    }
+    options?.beforeSave?.(revision, request)
+    if (store.save(revision, request, mission)) return {revision, replay:false}
+    if (!options) {
+      if (store.readMetadata(revision).request === request) return {revision,replay:true}
+      throw new InputError('State advanced. Run status before trying again.', 'stale_revision')
     }
   }
-  if (store.save(latest + 1, request, mission)) return { revision: latest + 1, replay: false }
-  if (store.read(latest + 1).request === request) return { revision: latest + 1, replay: true }
-  throw new InputError('State advanced. Run status before trying again.', 'stale_revision')
 }
 
 export function findMission(store, key) {

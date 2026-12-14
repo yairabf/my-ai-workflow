@@ -1,9 +1,9 @@
-import {isDirectPi} from './pi-runtime.mjs'
+import {isDirectPi, privatePi} from './pi-runtime.mjs'
 import { approvalChoices, manualPlanAction, withApprovalLock } from './approval-settings.mjs'
 import { completion } from './lifecycle.mjs'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, existsSync, readdirSync } from 'node:fs'
-import { changeMission, identity } from './controller.mjs'
+import { activeMissions, changeMission, identity } from './controller.mjs'
 import { join } from 'node:path'
 import { digest, InputError, normalizeMarkdown, publish } from './store.mjs'
 
@@ -29,8 +29,13 @@ export function registeredTracker(config) {
   const api = (...args) => JSON.parse(registeredGh(config, 'api', ...args))
   const repository = 'repos/'+config.repository
   const endpoint = repository+'/issues'
+  const issueRead = privatePi(config) ? endpoint => {
+    const output = registeredGh(config,'api',endpoint,'--hostname','github.com','--include')
+    const separator = /^HTTP\/\S+ \d{3}[^\r\n]*\r?\n(?:[^\r\n]+\r?\n)*\r?\n/.exec(output)
+    return JSON.parse(separator ? output.slice(separator[0].length) : output)
+  } : endpoint => api(endpoint,'--hostname','github.com')
   const verify = () => {
-    const project = api(repository,'--hostname','github.com')
+    const project = issueRead(repository)
     if (!Number.isSafeInteger(project?.id) || typeof project.full_name!=='string')
       throw new Error('Tracker repository lookup was incomplete.')
     if (project.id !== config.projectId || project.full_name?.toLowerCase() !== config.repository)
@@ -59,7 +64,7 @@ export function registeredTracker(config) {
       }
       verify()
       let issue
-      try { issue=api(endpoint+'/'+number,'--hostname','github.com') }
+      try { issue=issueRead(endpoint+'/'+number) }
       catch (error) {
         if (/\(HTTP (404|410)\)/.test(String(error.stderr))) throw new InputError('Issue unavailable in the registered repository.','issue_rejected')
         throw error
@@ -221,7 +226,7 @@ function prepare(config, store, args, previous) {
 }
 
 export function admissions(store, config) {
-  return readdirSync(store.root).filter(name=>/^admission-\d+(?:-\d+)?\.json$/.test(name))
+  return readdirSync(store.root).filter(name=>/^(?:concurrent-)?admission-\d+(?:-\d+)?\.json$/.test(name))
     .map(name=>JSON.parse(readFileSync(join(store.root,name),'utf8')))
     .map(record=>{
       if (record.request) return record
@@ -231,6 +236,32 @@ export function admissions(store, config) {
     .filter(record=>record.request?.projectId === config.projectId && record.request.repository === config.repository)
 }
 
+export function intakePending(store, entry) {
+  if (existsSync(join(store.root,'intake-'+entry.id+'.rejected')) ||
+      existsSync(join(store.root,'create-'+entry.id+'.json.rejected'))) return false
+  return !startRecords(store, entry.id).some(attempt =>
+    store.revisions().includes(attempt.previous+1) &&
+    store.readMetadata(attempt.previous+1).request === attempt.submission)
+}
+
+function concurrentAdmission(config, store, request, id) {
+  for (;;) {
+    const records = admissions(store, config)
+    const existing = records.find(entry => entry.id === id)
+    if (existing) return {record:existing,replay:true}
+    if (activeMissions(store, config).some(({mission}) => mission.number === request.issue) ||
+        records.some(entry => entry.request.issue === request.issue && intakePending(store, entry))) {
+      throw new InputError('This ticket already has an active mission. Run status to resume it.', 'active_mission')
+    }
+    const sequence = Math.max(0, ...records.map(entry => entry.sequence ?? 0)) + 1
+    if (!Number.isSafeInteger(sequence)) throw invalid('Admission capacity exceeded.')
+    const previous = store.revisions()[0] ?? 0
+    const record = {id,previous,request,sequence}
+    if (publish(store.root, 'concurrent-admission-'+sequence+'.json', JSON.stringify(record)))
+      return {record,replay:false}
+  }
+}
+
 export function reserveMission(config,store,args,previous) {
   const {id,text,replay} = prepare(config,store,args,previous)
   if (replay) return replay
@@ -238,6 +269,10 @@ export function reserveMission(config,store,args,previous) {
   if (existing) return {record:existing,replay:true}
   const request = {...(config.projectRoot && {requiresPreparation:true}),projectId:config.projectId,repository:config.repository,missionId:'m-'+id,requestId:args.requestId,
     markdown:text,issue:args.issue,conversationId:args.conversationId,acceptedAt:new Date().toISOString()}
+  if (privatePi(config)) {
+    if (args.issue === undefined) throw invalid('Private planning requires an existing issue.')
+    return concurrentAdmission(config,store,request,id)
+  }
   let wasReserved
   try {
     wasReserved = admit(store,id,previous,args.issue === undefined,request)
@@ -258,6 +293,23 @@ export function reserveMission(config,store,args,previous) {
 export function startMission(config, store, args, previous, tracker) {
   const {id,text,replay} = prepare(config,store,args,previous)
   if (replay) return replay
+  if (privatePi(config)) {
+    const arrival = reserveMission(config,store,args,previous)
+    if (!arrival.record) return arrival
+    const key = identity(config.repository,args.issue,config.projectId)
+    const fingerprint = digest(JSON.stringify([key,text,args.conversationId ?? null]))
+    return withApprovalLock(store,config.repository,() => {
+      if (approvalChoices(store,config.repository,config.projectId).plan)
+        throw new InputError(manualPlanAction,'preparation_required')
+      const beforeSave = (revision,submission) => {
+        const attempt = {fingerprint,previous:revision-1,submission,conversationId:args.conversationId ?? null}
+        const name = 'start-'+id+'-'+attempt.previous+'.json'
+        if (!publish(store.root,name,JSON.stringify(attempt)) &&
+            JSON.parse(readFileSync(join(store.root,name),'utf8')).submission !== submission) throw invalid('Conflicting start attempt.')
+      }
+      return changeMission(store,'submit',[key,text],arrival.record.previous,true,undefined,{admission:id,beforeSave})
+    },config.projectId)
+  }
   let admitted
   try { admitted=admit(store,id,previous,args.issue===undefined) }
   catch (error) {

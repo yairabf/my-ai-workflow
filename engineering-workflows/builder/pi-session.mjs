@@ -29,6 +29,6 @@ try {
   })
   console.log(JSON.stringify({...result, sessionId: process.argv[3]}))
 } catch (error) {
-  console.log(JSON.stringify({failure: error.message}))
+  console.log(JSON.stringify({failure: error.message,expired:error.code==='pi_expired'}))
   process.exitCode = 1
 }

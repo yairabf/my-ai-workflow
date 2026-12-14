@@ -6,7 +6,7 @@ import {initializeProject} from './project-initialization.mjs'
 import {saveDeliverySettings} from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import assert from 'node:assert/strict'
 import {execFile, execFileSync} from 'node:child_process'
-import {mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
+import {existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {dirname,join} from 'node:path'
 import {promisify} from 'node:util'
@@ -597,4 +597,81 @@ test('sensitive conflicts stay out of inspection, initialization and stored prep
   const errors = readdirSync(config.state).filter(path => /^intake-.*\.error\.json$/.test(path))
   assert.equal(errors.length,1)
   assertSafe(JSON.parse(readFileSync(join(config.state,errors[0]),'utf8')).message)
+})
+
+test('builder CLI opens an existing ticket with the default executor',t=>{
+  const {root,bin,call}=fixture(t)
+  const {checkout}=call('register_project')
+  writeFileSync(join(bin,'gh'),'#!/bin/sh\ncase "$*" in\n' +
+    '  *issues/7*) echo \'{"number":7,"html_url":"https://github.com/example/demo/issues/7","title":"Pilot","body":"Example"}\' ;;\n'+
+    '  *) echo \'{"id":42,"full_name":"example/demo","default_branch":"main"}\' ;;\nesac\n')
+  const builder=fileURLToPath(new URL('../builder-project.mjs',import.meta.url))
+  const result=JSON.parse(execFileSync(process.execPath,[builder,root,'example/demo','7']))
+  assert.equal(result.checkout,checkout)
+  assert.equal(result.title,'Pilot')
+})
+
+test('registered readiness outage observes retry deadlines and stops after exhaustion',async t=>{
+  const {config,bin,call,root}=fixture(t)
+  call('register_project')
+  config.adapter='direct-docker-pi-private'
+  mkdirSync(dirname(config.state),{recursive:true})
+  config.externalRetry={version:1,delaysSeconds:[1]}
+  const submit=()=>clientCall(config,false,'submit_mission',{repository:config.repository,
+    issue:7,requestId:'readiness',markdown:'Verify readiness.'})
+  const log=join(root,'calls')
+  writeFileSync(join(bin,'gh'),'#!/bin/sh\necho call >> "'+log+'"\necho "gh: unavailable (HTTP 504)" >&2\nexit 1\n')
+  const {missionId}=submit()
+  assert.equal(existsSync(log),false)
+  const start=Date.now()
+  let now=start
+  t.mock.method(Date,'now',()=>now)
+  const run=()=>tick(config,undefined,{verifyIssue(){assert.fail('readiness failed')}})
+  const status=()=>clientCall(config,false,'mission_status',{missionId})
+  await run()
+  assert.equal(status().recovery.operation,'readiness')
+  assert.equal(status().recovery.history.at(-1).operation,'readiness')
+  assert.equal(status().recovery.nextRetryAt,start+1000)
+  assert.equal(submit().missionId,missionId)
+  now+=999
+  await run()
+  assert.equal(readFileSync(log,'utf8'),'call\n')
+  now++
+  await run()
+  assert.equal(status().stage,'blocked')
+  assert.equal(status().recovery.attempts,2)
+  now+=60000
+  assert.equal(submit().missionId,missionId)
+  await run()
+  assert.equal(readFileSync(log,'utf8'),'call\ncall\n')
+  const blocked=status()
+  clientCall(config,false,'retry_mission',{missionId,expectedRevision:blocked.revision,
+    failureId:blocked.recovery.failureId})
+  await run()
+  assert.equal(status().recovery.nextRetryAt,now+1000)
+  assert.equal(readFileSync(log,'utf8'),'call\ncall\ncall\n')
+})
+
+test('private execution inspection skips unbudgeted delivery probes on initialized checkouts',async t=>{
+  const {inspectProject}=await import('./project-inspection.mjs')
+  const {initializationDirectory}=await import('./initialization-runtime.mjs')
+  const {config,call,bin,root}=fixture(t)
+  const {checkout}=call('register_project')
+  config.adapter='direct-docker-pi-private'
+  mkdirSync(initializationDirectory(config),{recursive:true})
+  saveDeliverySettings(checkout,{remote:'origin',host:'github.com',repository:config.repository,
+    account:'operator',connection:'cli',base:'main',ci:{mode:'blocking',checks:['Verify']},review:'advisory'})
+  const log=join(root,'untracked-probes')
+  writeFileSync(join(bin,'gh'),'#!/bin/sh\necho call >> "'+log+'"\necho "gh: throttled (HTTP 429)" >&2\nexit 1\n')
+  writeFileSync(join(bin,'docker'),'#!/bin/sh\nexit 0\n',{mode:0o755})
+  let calls=0
+  const execute=(bin,args,options)=>{
+    if (bin!=='gh') return execFileSync(bin,args,options)
+    calls++
+    return JSON.stringify({id:42,full_name:config.repository,default_branch:'main'})
+  }
+  const report=inspectProject(config,{confirmation:false,missionBase:'upstream',execute})
+  assert.equal(report.observedDefaultBranch,'main')
+  assert.equal(calls,1)
+  assert.equal(existsSync(log),false)
 })

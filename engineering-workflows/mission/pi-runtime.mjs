@@ -2,6 +2,18 @@ export const privatePi = config => config.adapter === 'direct-docker-pi-private'
 export const privateDeliveryStage = stage => stage === 'delivery' || stage === 'regression' || stage === 'delivered'
 export const isDirectPi = config => privatePi(config) || config.adapter === 'direct-docker-pi-planning'
 
+const planningStages = new Set(['preparation','investigation','planning'])
+const privateRoleStages = new Set(['implementation','repair','review','review-blocked'])
+
+export function isPlanningStage(stage) {
+  return planningStages.has(stage)
+}
+
+export function supportsDispatchStage(config,stage) {
+  return !isDirectPi(config) || isPlanningStage(stage) ||
+    privatePi(config) && (privateRoleStages.has(stage) || privateDeliveryStage(stage))
+}
+
 // Mount only the operator-selected provider credential file in the Pi process.
 // The role workspace uses a separate container with networking disabled.
 export function providerOptions(config) {

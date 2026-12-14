@@ -72,7 +72,7 @@ for await (const line of createInterface({input:process.stdin})) {
   assert.deepEqual(unreported.modelEvidence.actual,{status:'unavailable'})
   await assert.rejects(run('premium'), /No eligible model/)
   await assert.rejects(run('failure'), /failed after launch/)
-  await assert.rejects(run('expired'), /owner renewal/)
+  await assert.rejects(run('expired'), {code:'pi_expired',message:/owner renewal/})
   assert.deepEqual(readFileSync(log,'utf8').trim().split('\n'),[
     'get_available_models','set_model','prompt',
     'get_available_models','set_model','prompt',

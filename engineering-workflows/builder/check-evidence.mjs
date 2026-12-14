@@ -1,3 +1,4 @@
+import { ExternalRecovery } from '../mission/recovery-state.mjs'
 import { evaluateCI, requiredCheckFailed } from '../.agents/skills/workflow-pr/scripts/delivery-gates.mjs'
 import { verificationPassed } from './verification.mjs'
 import { digest } from '../mission/store.mjs'
@@ -21,6 +22,7 @@ export function requiredChecks(gh, repo, pr) {
   let output
   try { output = gh('pr', 'checks', pr, '--repo', repo, '--required', '--json', 'name,state,bucket') }
   catch (error) {
+    if (error instanceof ExternalRecovery) throw error
     if (![1, 8].includes(error.status) || !error.stdout?.trim()) throw new Error('Host required-check observation unavailable. Check repository access and CI configuration.')
     output = error.stdout
   }
@@ -62,6 +64,7 @@ export function currentRequiredChecks(gh, repo, pr, branch, base) {
         checks.push(...(contexts ?? []), ...(integrations ?? []).map(check => check?.context))
       }
     } catch (error) {
+      if (error instanceof ExternalRecovery) throw error
       if (error.status !== 1 || !/Branch not protected \(HTTP 404\)/.test(error.stderr ?? ''))
         throw new Error('Classic branch protection unavailable. Refresh host required checks.')
     }

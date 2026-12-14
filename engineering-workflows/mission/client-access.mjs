@@ -1,3 +1,6 @@
+import {canGrantRetry,externalIntervention,activeIntakeScope,intakeReadScope,publicHistory,readRecovery,recordRecovery} from './recovery-state.mjs'
+import {executionQueue,matchesEligibleTurn} from './execution-queue.mjs'
+import {privatePi} from './pi-runtime.mjs'
 import {mergeState} from './private-completion.mjs'
 import {initializeProject} from './project-initialization.mjs'
 import {readFileSync,readdirSync,statSync,existsSync} from 'node:fs'
@@ -6,8 +9,8 @@ import {fileURLToPath} from 'node:url'
 import {mergeDecisionUpdates} from './merge-decision.mjs'
 import {completion} from './lifecycle.mjs'
 import {openStore,handoffs,digest,InputError} from './store.mjs'
-import {admissions,reserveMission} from './start-issue.mjs'
-import {configuration,checkMissionPreparation,jobId,serviceCall,projectServiceTools} from './service.mjs'
+import {admissions,intakePending,startRecords} from './start-issue.mjs'
+import {configuration,checkMissionPreparation,eligibleTurns,jobId,readWorkerCheckpoint,reserveServiceMission,serviceCall,projectServiceTools} from './service.mjs'
 
 const pack = fileURLToPath(new URL('../../',import.meta.url))
 const invalid = () => new InputError('Expected the advertised arguments.','invalid_input')
@@ -60,6 +63,31 @@ export function endpoint(file,initial,operator) {
   return {config,tools:clientTools(config,operator)}
 }
 
+function intakeRecovery(store,config,admission) {
+  if (!admission || !privatePi(config)) return null
+  let last,history
+  try {
+    const scope=activeIntakeScope(store,config,admission)
+    const read=scope=>publicHistory(readRecovery(store,scope).events).map(event=>({...event,operation:scope.at(-1)}))
+    history=read(scope)
+    last=history.at(-1)
+    if (admission.request.requiresPreparation) {
+      const other=scope.at(-1)==='verify_issue' ? 'readiness' : 'verify_issue'
+      const earlier=read(intakeReadScope(config,admission,other))
+      if (earlier.some(event=>event.reason)) history=[...earlier,...history].sort((a,b)=>a.time-b.time)
+    }
+  } catch (error) {
+    if (!(error instanceof InputError)) throw error
+    return {state:'blocked',intervention:'Restore the saved intake recovery history.'}
+  }
+  if (!last) return null
+  const state = last.outcome === 'waiting' || last.outcome === 'retry_granted' && last.nextAttempt>Date.now() ? 'waiting_for_external_service' :
+    last.outcome === 'blocked' ? 'blocked' : last.outcome
+  return {state,stage:'intake',category:'external_api',attempts:history.filter(event=>event.outcome==='started').length,
+    operation:last.operation,reason:last.reason ?? null,history,nextRetryAt:last.nextAttempt ?? null,failureId:last.failureId ?? null,
+    intervention:externalIntervention(last)}
+}
+
 function catalog(store,config) {
   const revisions=store.revisions()
   const requests=admissions(store,config)
@@ -69,10 +97,8 @@ function catalog(store,config) {
   const attemptsByStart=new Map()
   const associated=new Set()
   for (const admission of requests) {
-    const path=join(store.root,'start-'+admission.id+'-'+admission.previous+'.json')
-    if (existsSync(path)) {
-      const attempt=JSON.parse(readFileSync(path,'utf8'))
-      const revision=admission.previous+1
+    for (const attempt of startRecords(store,admission.id)) {
+      const revision=attempt.previous+1
       if (!attemptsByStart.has(revision)) attemptsByStart.set(revision,new Map())
       attemptsByStart.get(revision).set(attempt.submission,admission)
     }
@@ -98,10 +124,10 @@ function catalog(store,config) {
     const updated=Math.max(statSync(join(store.root,'mission-'+revision+'.json')).mtimeMs,checkpoint?.mtimeMs ?? 0,approvalUpdates.get(first) ?? 0)
     const record={missionId,jobId:job,repository:m.repository,issue:m.number,revision,stage:m.stage,
       updatedAt:new Date(updated).toISOString(),
-      requestId:admission?.request.requestId ?? null,saved,current:revision===revisions[0]}
+      requestId:admission?.request.requestId ?? null,...(admission && privatePi(config) && {recovery:intakeRecovery(store,config,admission)}),saved,current:privatePi(config) ? !records.some(record=>record.issue===m.number) : revision===revisions[0]}
     if (m.stage === 'delivered' && config.adapter === 'direct-docker-pi-private' &&
         mergeState(store,m)?.merge && !completion(store,m)) {
-      const worker = checkpoint && JSON.parse(readFileSync(join(store.root,'job-'+job+'.json'),'utf8'))
+      const worker = checkpoint && readWorkerCheckpoint(config,store,job).data
       record.stage = worker?.verificationFailed ? 'merged_verification_failed' : 'merged_pending_verification'
     }
     records.push(record)
@@ -110,14 +136,17 @@ function catalog(store,config) {
   for (const admission of requests) {
     if (associated.has(admission)) continue
     const q=admission.request
+    const recovery=intakeRecovery(store,config,admission)
     const error=join(store.root,'intake-'+admission.id+'.error.json')
     const rejected=join(store.root,'create-'+admission.id+'.json.rejected')
     const failure=existsSync(error)?JSON.parse(readFileSync(error,'utf8')):existsSync(rejected)?
       {message:'Issue creation was rejected. Correct the tracker or request and submit with a new request ID.',
         updatedAt:statSync(rejected).mtime.toISOString()} : null
     records.push({missionId:q.missionId,requestId:q.requestId,repository:q.repository,issue:q.issue ?? null,jobId:null,
-      stage:failure?'blocked':'admitted',revision:admission.previous,updatedAt:failure?.updatedAt ?? q.acceptedAt,
-      blocker:failure?.message ?? null})
+      stage:failure || recovery?.state==='blocked' ? 'blocked' :
+        recovery?.state==='waiting_for_external_service' ? recovery.state : 'admitted',
+      revision:admission.previous,updatedAt:failure?.updatedAt ?? q.acceptedAt,
+      blocker:recovery?.intervention ?? failure?.message ?? null,...(recovery && {recovery})})
   }
   return records.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)||a.missionId.localeCompare(b.missionId))
 }
@@ -186,14 +215,14 @@ export function clientCall(config,operator,name,args,refresh=()=>config) {
       if (active.projectId!==config.projectId || active.repository!==config.repository) throw denied()
     }
     const previous=args.expectedRevision===undefined ? 0 : args.expectedRevision
-    const arrival=reserveMission(config,store,args,previous)
+    const arrival=reserveServiceMission(config,store,args,previous)
     const revision=arrival.revision
     const records=catalog(store,config)
     const record=revision===undefined ? records.find(r=>r.missionId===arrival.record.request.missionId) :
       records.find(r=>r.saved?.mission.startedRevision===revision)
     if (!record) throw missing()
     const result = {...summary(record),revision:revision ?? record.revision,requestId:args.requestId,replay:arrival.replay}
-    if (!record.saved && arrival.record?.request.requiresPreparation) {
+    if (!privatePi(config) && !record.saved && arrival.record?.request.requiresPreparation) {
       try { checkMissionPreparation(config) }
       catch (error) {
         if (!(error instanceof InputError)) throw error
@@ -210,6 +239,7 @@ export function clientCall(config,operator,name,args,refresh=()=>config) {
       (args.updatedSince===undefined||Date.parse(r.updatedAt)>=Date.parse(args.updatedSince))).map(summary)}
   }
   if (capability(name)==='decide' && args.missionId===undefined && args.issue===undefined) throw invalid()
+  if (name==='mission_status') return selectedStatus(store,config,original,records,args)
   const record=select(records,args,config)
   if (name==='get_mission_artifact') {
     if (args.revision!==undefined && (!Number.isSafeInteger(args.revision)||args.revision<1)) throw invalid()
@@ -225,7 +255,19 @@ export function clientCall(config,operator,name,args,refresh=()=>config) {
     if (!args.artifactId.endsWith(hash+'.md')) throw missing()
     return {missionId:record.missionId,artifactId:args.artifactId,revision:rev,digest:hash,markdown:bytes.toString('utf8')}
   }
-  if (name==='mission_status') return recordStatus(store,config,original,record)
+  if (name==='retry_mission' && !record.saved && privatePi(config)) {
+    if (!allowed(refresh(),name,operator)) throw denied()
+    const entry = admissions(store,config).find(item=>item.request.missionId===record.missionId)
+    if (!entry || !intakePending(store,entry) || args.expectedRevision!==record.revision)
+      throw new InputError('Refresh the selected intake before retrying.','stale_revision')
+    const scope = activeIntakeScope(store,config,entry)
+    const history = readRecovery(store,scope)
+    const last = history.events.at(-1)
+    if (!canGrantRetry(last) || last.failureId!==args.failureId)
+      throw new InputError('Refresh the current intake failure before retrying.','stale_revision')
+    recordRecovery(store,scope,history,{outcome:'retry_granted',time:Math.max(Date.now(),last.time),failureId:last.failureId,...(last.nextAttempt && {nextAttempt:last.nextAttempt})})
+    return {missionId:record.missionId,revision:record.revision}
+  }
   if (!record.current || args.expectedRevision!==record.revision) {
     const error=new InputError('Refresh the selected mission before deciding.','stale_revision')
     error.currentRevision=record.revision
@@ -240,7 +282,7 @@ export function clientCall(config,operator,name,args,refresh=()=>config) {
   const currentConfig=refresh()
   if (!allowed(currentConfig,name,operator)) throw denied()
   try {
-    const result=serviceCall(currentConfig,original,{...decision,repository:record.repository,issue:record.issue})
+    const result=serviceCall(currentConfig,original,{...decision,repository:record.repository,issue:record.issue},undefined,undefined,record)
     return {...result,missionId:record.missionId}
   } catch (error) {
     if (error instanceof InputError) {
@@ -252,6 +294,45 @@ export function clientCall(config,operator,name,args,refresh=()=>config) {
   }
 }
 
+function selectedStatus(store,config,tool,records,selector) {
+  if (privatePi(config) && selector.missionId===undefined && selector.issue===undefined &&
+      selector.repository===undefined) {
+    const active=records.filter(record=>record.saved ? record.current && !completion(store,record.saved.mission) :
+      !existsSync(join(store.root,'intake-'+record.missionId.slice(2)+'.rejected')))
+    if (active.length>1) {
+      const queue=executionQueue(store)
+      const eligible=eligibleTurns(config,store)
+      const queued=queue.turns.filter(turn=>!turn.owner && eligible.some(candidate=>matchesEligibleTurn(turn,candidate)))
+      return {missions:active.map(record=>activeSummary(store,config,tool,record,queue,queued))}
+    }
+    if (active.length===1) return recordStatus(store,config,tool,active[0])
+  }
+  return recordStatus(store,config,tool,select(records,selector,config))
+}
+
+function activeSummary(store,config,tool,record,queue,queued) {
+  const observed = recordStatus(store,config,tool,record)
+  const key = record.jobId ?? 'intake-'+record.missionId.slice(2)
+  const matches = entry=>entry.key===key && entry.revision===record.revision
+  const turn = queued.find(matches) ?? queue.turns.find(entry=>entry.owner && matches(entry))
+  const waiting = admissions(store,config).filter(entry=>entry.sequence && !queue.turns.some(turn=>turn.key==='intake-'+entry.id) &&
+    intakePending(store,entry) && !existsSync(join(store.root,'intake-'+entry.id+'.error.json')))
+    .sort((a,b)=>a.sequence-b.sequence)
+  const intakePosition = waiting.findIndex(entry=>'intake-'+entry.id===key)
+  const queuePosition = turn && !turn.owner ? queued.indexOf(turn)+1 :
+    intakePosition>=0 ? queued.length+intakePosition+1 : null
+  const request = admissions(store,config).find(entry=>entry.request.missionId===record.missionId)?.request
+  const ready = record.saved?.mission.ready
+  const preparation = ready && readFileSync(store.artifact(ready.file),'utf8')
+  const issueFile = preparation && /^\*\*Issue snapshot:\*\* (issue-[a-f0-9]{64}\.md)$/m.exec(preparation)?.[1]
+  const issueTitle = issueFile && readFileSync(store.artifact(issueFile),'utf8').split('\n')[2]
+  const title = issueTitle || request?.markdown.trim().split('\n')[0].slice(0,120) || null
+  return {missionId:record.missionId,issue:record.issue,title,stage:observed.stage,
+    status:observed.blocker ? 'blocked' : turn?.owner ? 'running' : queuePosition!==null ? 'queued' : 'waiting',
+    blocker:observed.blocker ?? null,nextAction:observed.nextAction,queuePosition,
+    updatedAt:turn?.updatedAt > observed.updatedAt ? turn.updatedAt : observed.updatedAt}
+}
+
 function recordStatus(store,config,original,record) {
   if (!record.saved) return {...summary(record),pendingDecision:null,activeRole:null,observedActivity:null,roleVerdict:null,branch:null,artifacts:[],
     nextAction:record.blocker ?? 'Await builder intake.',verification:null,heartbeat:null}
@@ -259,7 +340,7 @@ function recordStatus(store,config,original,record) {
   const status=serviceCall(config,original,{repository:record.repository,issue:record.issue},undefined,undefined,record)
   const candidate=record.saved.mission.candidates.at(-1)
   const updatedAt=status.mergeApproval?.approvedAt > record.updatedAt ? status.mergeApproval.approvedAt : record.updatedAt
-  return {...status,...summary(record),stage:status.stage,updatedAt,branch:candidate?.branch ?? null,heartbeat:null,
+  return {...status,...summary(record),recovery:status.recovery ?? record.recovery,stage:status.stage,updatedAt,branch:candidate?.branch ?? null,heartbeat:null,
     roleVerdict:candidate?.reviews.at(-1)?.verdict ?? null,
     observedActivity:status.worker.startedAt && !status.worker.finishedAt ? {stage:status.worker.stage,startedAt:status.worker.startedAt} : null,
     artifacts:artifacts(store,record.saved.mission,record.revision)}
@@ -270,5 +351,5 @@ export function pollStatuses(config,operator) {
   const store=openStore(config.state,pack,true)
   const records=catalog(store,config)
   const tool=projectServiceTools(config,operator).find(t=>t.name==='mission_status')
-  return selector=>recordStatus(store,config,tool,select(records,selector,config))
+  return selector=>selectedStatus(store,config,tool,records,selector)
 }

@@ -1,21 +1,51 @@
+import {tick} from './service.mjs'
+import {privateStageFailure} from './private-stage.mjs'
+import {ExternalRecovery} from './recovery-state.mjs'
 import {manualDelivery} from '../builder/delivery.mjs'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
-import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
+import {cpSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import test from 'node:test'
 import {saveDeliverySettings} from '../.agents/skills/workflow-initiate/scripts/delivery-settings.mjs'
 import {currentRequiredChecks} from '../builder/check-evidence.mjs'
 import {basePack,checkpoint,docker,workspace} from './private-workspace.mjs'
-import {handoffs,openStore} from './store.mjs'
+import {digest,handoffs,openStore} from './store.mjs'
 import {record,repairPause} from './transitions.mjs'
-import {runPrivateDelivery} from './private-delivery.mjs'
+import {deliveryHandoff,runPrivateDelivery} from './private-delivery.mjs'
 import {saveRecipe} from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import {saveApprovalSettings} from './approval-settings.mjs'
 import {confirmedRuntime,exerciseCompletion} from './fixtures/private-completion.mjs'
 import {advanceDelivery} from './private-completion.mjs'
 import {provisionDeliveryReceipt} from './private-role.mjs'
+
+test('delivery sessions survive teardown failure, bind to approval and reject damaged output',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'ew-summary-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const reopen=()=>openStore(root,process.cwd(),true)
+  const ctx={store:reopen(),owner:'first',revision:4,approval:{digest:'original'},settings:{executionId:'runtime'},
+    mission:{projectId:101,repository:'example/demo',number:25,startedRevision:1,stage:'delivery'}}
+  const input={pr:'https://github.com/example/demo/pull/8',candidate:'a'.repeat(40)}
+  const document='**PR:** '+input.pr+'\n**Head:** '+input.candidate
+  const run=launch=>deliveryHandoff(ctx,'pr',input,launch)
+  await assert.rejects(run((_,save)=>{
+    save(document)
+    throw new Error('interrupted during teardown')
+  }),/interrupted during teardown/)
+  ctx.store=reopen()
+  ctx.owner='resumed'
+  const noLaunch=()=>assert.fail('unexpected relaunch')
+  const {handoff}=await run(noLaunch)
+  assert.equal(JSON.parse(readFileSync(ctx.store.artifact(handoff))).session,'first')
+  const file=join(root,readdirSync(root).find(name=>name.startsWith('delivery-session-')))
+  const saved=JSON.parse(readFileSync(file))
+  writeFileSync(file,JSON.stringify({...saved,output:'{}'}))
+  await assert.rejects(run(noLaunch),/Restore the saved delivery session/)
+  ctx.approval.digest='revised'
+  const revised=await run((_,save)=>save(document))
+  assert.notEqual(revised.handoff,handoff)
+})
 
 test('manual handoff is visibly assisted',()=>{
   assert.match(manualDelivery({projectId:101},null).document,/^Manual delivery required. Assisted handoff/)
@@ -136,10 +166,10 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
         assert.ok(args.includes('--force-with-lease=refs/heads/'+publicBranch+':'))
         if (interruptBeforePush) {
           interruptBeforePush = false
-          throw new Error('Lost push before remote effect')
+          throw Object.assign(new Error('Lost push before remote effect'),{code:'ECONNRESET'})
         }
         ref = sha+'\trefs/heads/'+publicBranch
-        throw new Error('Lost push response')
+        throw Object.assign(new Error('Lost push response'),{code:'ECONNRESET'})
       }
       if (binary === 'git') return execFileSync(binary,args,options)
       if (args.includes('user')) {
@@ -202,7 +232,7 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
       if (args[1] === 'create') {
         creates++
         pr = true
-        throw new Error('Lost create response')
+        throw Object.assign(new Error('Lost create response'),{code:'ECONNRESET'})
       }
       if (args[1] === 'checks') return '[]'
       if (args.at(-1) === '.headRefOid') return liveHead
@@ -210,7 +240,7 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
         ? {...live(),baseRefName:'other'} : live())
       throw new Error('Unexpected fixture command: '+args.join(' '))
     }
-    const summarize = async(receipt,result) => {
+    const summarize = async(receipt,result,save) => {
       const contents = JSON.parse(readFileSync(store.artifact(receipt),'utf8'))
       assert.equal(contents.liveBase,upstream)
       assert.equal(contents.outcome,verdict)
@@ -229,7 +259,7 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
           try { space.revoke() } finally { space.remove() }
         }
       }
-      return store.saveArtifact('pr',JSON.stringify({receipt,session:ctx.owner,document:'Verified handoff'}))
+      save('**PR:** '+result.pr+'\n**Head:** '+result.head)
     }
     const preflight = reason => assert.rejects(runPrivateDelivery(ctx,
       ()=>assert.fail('Publication preflight dispatched a role'),
@@ -260,25 +290,64 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/Cannot confirm all matching pull request identities/)
     malformedPRPage = false
     assert.equal(pushes+creates,0)
-    await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/delivery command failed|Lost push before remote effect/)
+    let clock=Date.now()
+    const now=t.mock.method(Date,'now',()=>clock)
+    // Drive the lost responses through disconnected supervisor ticks.
+    const state=join(root,'scheduled')
+    cpSync(store.root,state,{recursive:true})
+    const scheduled=openStore(state,process.cwd(),false)
+    const mission=structuredClone(ctx.mission)
+    const file=scheduled.saveArtifact('fixture','offline')
+    Object.assign(mission,{file,brief:file,failedRepairs:0})
+    mission.ready.file=mission.plans[0].file=mission.candidates[0].file=file
+    Object.assign(mission.candidates[0],{round:0,worktree:join(scheduled.root,'private-101-25-1')})
+    scheduled.save(1,digest('fixture'),mission)
+    const config={adapter:'direct-docker-pi-private',projectId:101,state,repository}
+    let dispatches=0
+    const poll=()=>tick(config,undefined,{},async(config,mission,store,revision,owner,owns)=>{
+      dispatches++
+      try {
+        return await advanceDelivery({...ctx,config,mission,store,revision,owner,guard:()=>assert.ok(owns())},
+          (_,receipt,result,role,save)=>save('**PR:** '+result.pr+'\n**Head:** '+result.head),execute)
+      } catch (error) { throw privateStageFailure(error,error.message) }
+    })
+    for (const delay of [10000,30000,10000]) {
+      await poll()
+      const job=JSON.parse(readFileSync(join(state,'job-101-25-1.json')))
+      assert.equal(job.nextAttempt,clock+delay,job.error)
+      assert.equal(job.failures,0,job.error)
+      const before=dispatches
+      clock+=delay-1
+      await poll()
+      assert.equal(dispatches,before)
+      clock++
+    }
+    await poll()
+    assert.equal(scheduled.revisions()[0],2,readFileSync(join(state,'job-101-25-1.json'),'utf8'))
+    assert.deepEqual([dispatches,pushes,creates],[4,2,1])
     ctx.owner = 'fixture-reconnect'
-    await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/Lost push response/)
-    await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/Lost create response/)
     allowed = false
     await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/Authority revoked/)
     allowed = true
     checks[0].conclusion = 'FAILURE'
+    const guard=ctx.guard
+    const outage=new ExternalRecovery({outcome:'waiting',nextAttempt:Date.now()+10000},['fixture'])
+    ctx.guard=()=>{ if (receipts.length) throw outage }
+    await assert.rejects(runPrivateDelivery(ctx,summarize,execute),error=>error===outage)
+    ctx.guard=guard
+    ctx.owner='fixture-resumed'
     const [blockedKind,blocked] = await runPrivateDelivery(ctx,summarize,execute)
+    now.mock.restore()
+    assert.equal(receipts.length,1)
     record(ctx.mission,blockedKind,blocked,store)
     assert.equal(ctx.mission.stage,'delivery')
     assert.equal(ctx.mission.delivery.at(-1).receipt,receipts[0])
     assert.equal(await runPrivateDelivery(ctx,()=>assert.fail('unchanged observation relaunched the PR role'),execute),null)
     assert.match(blocked,/Blocking CI or review findings require operator intervention/)
     checks[0].startedAt = '2026-12-13T19:00:00Z'
-    await assert.rejects(runPrivateDelivery(ctx,async(receipt,result)=>{
-      const handoff = await summarize(receipt,result)
+    await assert.rejects(runPrivateDelivery(ctx,async(receipt,result,save)=>{
+      await summarize(receipt,result,save)
       checks[0].startedAt = '2026-12-13T19:05:00Z'
-      return handoff
     },execute),/PR evidence changed during the role handoff/)
     const refreshed = await runPrivateDelivery(ctx,summarize,execute)
     record(ctx.mission,...refreshed,store)
@@ -292,21 +361,19 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     duplicate = true
     await assert.rejects(runPrivateDelivery(ctx,summarize,execute),/Reconcile the existing PR/)
     duplicate = false
-    await assert.rejects(runPrivateDelivery(ctx,async(receipt,result)=>{
-      const handoff = await summarize(receipt,result)
+    await assert.rejects(runPrivateDelivery(ctx,async(receipt,result,save)=>{
+      await summarize(receipt,result,save)
       checks[0].detailsUrl = url+'/checks/43'
-      return handoff
     },execute),/PR evidence changed during the role handoff/)
-    await assert.rejects(runPrivateDelivery(ctx,async(receipt,result)=>{
-      const handoff = await summarize(receipt,result)
+    await assert.rejects(runPrivateDelivery(ctx,async(receipt,result,save)=>{
+      await summarize(receipt,result,save)
       advanceDuringRefresh = true
-      return handoff
     },execute),/The base changed during the final evidence refresh/)
     liveBase = upstream
-    await assert.rejects(runPrivateDelivery(ctx,async(receipt,result)=>{
-      const handoff = await summarize(receipt,result)
+    ctx.settings.executionId='retarget-fixture'
+    await assert.rejects(runPrivateDelivery(ctx,async(receipt,result,save)=>{
+      await summarize(receipt,result,save)
       retargetDuringRefresh = true
-      return handoff
     },execute),/PR identity, target or reviewed head changed/)
     liveTarget = 'main'
     const [kind,document] = await runPrivateDelivery(ctx,summarize,execute)
@@ -339,13 +406,12 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     saveDeliverySettings(checkout,target)
     ctx.mission.stage = 'delivery'
     ctx.mission.delivery = []
-    const [nonBlockingKind,nonBlockingDocument] = await runPrivateDelivery(ctx,
-      (receipt)=>store.saveArtifact('pr',JSON.stringify({receipt,session:ctx.owner})),execute)
+    const handoff = (_,result,save)=>save('**PR:** '+result.pr+'\n**Head:** '+result.head)
+    const [nonBlockingKind,nonBlockingDocument] = await runPrivateDelivery(ctx,handoff,execute)
     assert.equal(nonBlockingKind,'delivery')
     assert.match(nonBlockingDocument,/Host policy evidence/)
     assert.ok(hostObservations > observationsBeforeNonBlocking)
 
-    const handoff = receipt => store.saveArtifact('pr',JSON.stringify({receipt,session:ctx.owner}))
     target.review = 'blocking'
     saveDeliverySettings(checkout,target)
     const classification = await runPrivateDelivery(ctx,handoff,execute)
@@ -364,19 +430,21 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     assert.throws(()=>record(ctx.mission,'review',review('Pass - Clean',[]),store),/requires corroboration/)
     const observation = ctx.mission.delivery.at(-1)
     record(ctx.mission,'review',review('Pass - Clean',observation.findings.map(finding=>finding.evidence)),store)
-    await assert.rejects(runPrivateDelivery(ctx,receipt=>{
+    await assert.rejects(runPrivateDelivery(ctx,(...args)=>{
       rerunReviewDuringRefresh = true
-      return handoff(receipt)
+      return handoff(...args)
     },execute),/Advisory evidence changed during delivery/)
     reviewRun--
-    await assert.rejects(runPrivateDelivery(ctx,receipt=>{
+    ctx.settings.executionId='advanceOnAdvisory'
+    await assert.rejects(runPrivateDelivery(ctx,(...args)=>{
       advanceOnAdvisory = 3
-      return handoff(receipt)
+      return handoff(...args)
     },execute),/The base changed during the final evidence refresh/)
     liveBase = upstream
-    await assert.rejects(runPrivateDelivery(ctx,receipt=>{
+    ctx.settings.executionId='changeRulesOnAdvisory'
+    await assert.rejects(runPrivateDelivery(ctx,(...args)=>{
       changeRulesOnAdvisory = 3
-      return handoff(receipt)
+      return handoff(...args)
     },execute),/The host policy changed during the final evidence refresh/)
     requiredContext = undefined
     const classified = await runPrivateDelivery(ctx,handoff,execute)

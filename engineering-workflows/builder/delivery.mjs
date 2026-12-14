@@ -298,15 +298,17 @@ export function publishCandidate(m, store, bundle, disposition, trusted) {
       deliveryDiagnosisAllowed(review.failureClassification,failure,
         policy?.review === 'blocking' ? findings : [],review.findings)
     const diagnose = failure && !classified
-    const blockedReason = trusted && decision.state !== 'ready'
-      ? diagnose ? 'Current blocking evidence requires independent diagnosis.'
-        : decision.state === 'repair' ? 'Required checks or review findings remain blocked.'
-        : decision.state === 'classify' ? 'Current review evidence requires independent classification.'
-        : decision.resolutionBlocked ? 'Open review threads need a trusted resolution.'
-        : 'Required CI or review evidence is pending.'
-      : null
-    const outcome = diagnose ? {state:'classify'} :
-      trusted && decision.state === 'repair' ? {state:'wait'} : decision
+    let blockedReason = null
+    if (trusted && decision.state !== 'ready') {
+      if (diagnose) blockedReason = 'Current blocking evidence requires independent diagnosis.'
+      else if (decision.state === 'repair') blockedReason = 'Required checks or review findings remain blocked.'
+      else if (decision.state === 'classify') blockedReason = 'Current review evidence requires independent classification.'
+      else if (decision.resolutionBlocked) blockedReason = 'Open review threads need a trusted resolution.'
+      else blockedReason = 'Required CI or review evidence is pending.'
+    }
+    let outcome = decision
+    if (diagnose) outcome = {state:'classify'}
+    else if (trusted && decision.state === 'repair') outcome = {state:'wait'}
     if (outcome.resolved) {
       advisory = 'Resolved'
       operatorEvidence = 'Current independent classification: '+review.file+'; no open review threads.'

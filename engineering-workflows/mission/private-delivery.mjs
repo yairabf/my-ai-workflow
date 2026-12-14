@@ -1,8 +1,10 @@
+import {ExternalRecovery,runExternalRead,readRecovery} from './recovery-state.mjs'
 import {execFileSync} from 'node:child_process'
-import {mkdtempSync,readFileSync,rmSync} from 'node:fs'
+import {existsSync,mkdtempSync,readFileSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {digest,InputError,publish,requireInput} from './store.mjs'
+import {field} from './transitions.mjs'
 import {snapshot} from './private-workspace.mjs'
 import {publishCandidate} from '../builder/delivery.mjs'
 import {checkEvidence,currentRequiredChecks} from '../builder/check-evidence.mjs'
@@ -73,6 +75,41 @@ export function publicationView(ctx,refresh=false) {
   return {pack,identity,view}
 }
 
+// A session may finish before the final live refresh. Publish its validated
+// output before provider teardown, then reconstruct the content-addressed
+// handoff even if the controller stopped before advancing the mission.
+export async function deliveryHandoff(ctx,role,input,launch) {
+  const {store,mission,revision,approval,settings,owner}=ctx
+  const subject=digest(JSON.stringify([role,mission.projectId,mission.repository,mission.number,
+    mission.startedRevision,revision,mission.stage,approval,ctx.config?.packRevision,
+    settings.executionId,settings.deliveryId,settings.models?.[role],input]))
+  const name='delivery-session-'+subject+'.json'
+  const path=join(store.root,name)
+  const pr=role==='pr'
+  const target=pr ? input : input.summary
+  const validate=document=>requireInput(typeof document==='string' && field(document,'PR')===target.pr &&
+    field(document,'Head')===(pr ? input.candidate : target.head),'Delivery role handoff differs from the trusted observation.')
+  const receiptFor=(session,observedAt)=>JSON.stringify({...input,session,...(pr && {owner:session,observedAt})})
+  if (!existsSync(path)) {
+    const observedAt=new Date().toISOString()
+    const receipt=store.saveArtifact(pr?'delivery-receipt':'completion-input',receiptFor(owner,observedAt))
+    await launch(receipt,(document,modelEvidence)=>{
+      validate(document)
+      const output=JSON.stringify({receipt,session:owner,modelEvidence,document})
+      requireInput(publish(store.root,name,JSON.stringify({subject,owner,observedAt,output,hash:digest(output)})),
+        'Delivery session already recorded. Refresh the mission.')
+    })
+  }
+  const saved=JSON.parse(readFileSync(path,'utf8'))
+  requireInput(saved.subject===subject && saved.owner && typeof saved.output==='string' &&
+    digest(saved.output)===saved.hash,'Restore the saved delivery session.')
+  const {receipt,session,document}=JSON.parse(saved.output)
+  requireInput(session===saved.owner && readFileSync(store.artifact(receipt),'utf8')===receiptFor(session,saved.observedAt),
+    'Restore the matching delivery session receipt.')
+  validate(document)
+  return {receipt,handoff:store.saveArtifact(role,saved.output)}
+}
+
 export async function runPrivateDelivery(ctx, summarize, execute = execFileSync, onCurrent) {
   const {store,guard,settings,owner,mission} = ctx
   let cwd
@@ -129,8 +166,21 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync,
         'https://github.com/'+identity.repository+'.git',ref)
       requireInput(observed === identity.candidate+'\t'+ref,'The published remote ref differs from the reviewed candidate.')
     }
+    const reconciliation = label=>[identity.projectId,identity.start,identity.revision,mission.stage,
+      digest(JSON.stringify([label,identity.branch,identity.candidate]))]
     const trusted = {
-      env, policy:settings.settings, execute: (bin,args,options) => execute(bin,args,{...options,timeout:120000,maxBuffer:32*1024*1024}),
+      env,policy:settings.settings,
+      execute(bin,args,options) {
+        try { return execute(bin,args,{...options,timeout:120000,maxBuffer:32*1024*1024}) }
+        catch (error) {
+          const label=bin==='git' && args.includes('push') ? 'reconcile_push' :
+            bin==='gh' && args[0]==='pr' && args[1]==='create' ? 'reconcile_pr' : null
+          if (!label || error instanceof ExternalRecovery || error.code==='ENOENT') throw error
+          // The mutation already has an immutable intent. Schedule observation
+          // only. The next tick starts with the PR list and leased ref checks.
+          runExternalRead(store,reconciliation(label),ctx.config?.externalRetry,()=>{ throw error },Date.now,label)
+        }
+      },
       beforeWrite(effect, old) {
         requireInput(!onCurrent,'Publication changed. Reconcile the reviewed PR before continuing.')
         authorize()
@@ -228,6 +278,12 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync,
     verifyRemote()
     requireInput(observeBase() === liveBase,'The base changed during delivery evidence refresh.')
     requireInput(result.pr && result.head === identity.candidate,'No verified delivery subject is available.')
+    for (const label of ['reconcile_push','reconcile_pr']) {
+      const scope=reconciliation(label)
+      const last=readRecovery(store,scope).events.at(-1)
+      if (last && last.outcome!=='succeeded')
+        runExternalRead(store,scope,ctx.config?.externalRetry,()=>true,Date.now,label)
+    }
     const prior = mission.delivery.at(-1)
     if (prior?.receipt && prior.observation) {
       const saved = JSON.parse(readFileSync(store.artifact(prior.receipt),'utf8'))
@@ -243,14 +299,13 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync,
         return null
       }
     }
-    const receipt = store.saveArtifact('delivery-receipt',JSON.stringify({...identity,owner,role:'pr',
-      session:owner,observedAt:new Date().toISOString(),liveBase,pr:result.pr,checks:result.checks,
-      required:result.required,hostPolicyDigest:result.hostPolicyDigest,advisory:result.advisory,
-      advisoryEvidence:result.advisoryEvidence,review:mission.candidates.at(-1).reviews.at(-1).file,
-      outcome:result.outcome,reason:result.reason,
-      evidence:store.saveArtifact('delivery-observation',result.document)}))
     operation = 'verify the isolated PR handoff and refresh the live evidence'
-    const handoff = await summarize(receipt,result)
+    const {receipt,handoff} = await deliveryHandoff(ctx,'pr',{...identity,role:'pr',
+      liveBase,pr:result.pr,checks:result.checks,required:result.required,
+      hostPolicyDigest:result.hostPolicyDigest,advisory:result.advisory,
+      advisoryEvidence:result.advisoryEvidence,review:mission.candidates.at(-1).reviews.at(-1).file,
+      outcome:result.outcome,reason:result.reason,evidence:store.saveArtifact('delivery-observation',result.document)},
+    (file,save)=>summarize(file,result,save))
     authorize()
     verifyRemote()
     requireInput(observeBase() === liveBase,'The base changed during the PR handoff. Refresh delivery.')

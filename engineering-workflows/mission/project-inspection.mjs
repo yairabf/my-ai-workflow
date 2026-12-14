@@ -1,4 +1,5 @@
-import {isDirectPi} from './pi-runtime.mjs'
+import {ExternalRecovery} from './recovery-state.mjs'
+import {isDirectPi,privatePi} from './pi-runtime.mjs'
 import {initializationDirectory,runtimeSnapshot} from './initialization-runtime.mjs'
 import {resolveRepository} from '../builder-project.mjs'
 import {archiveKnowledge,inspectKnowledge} from './project-knowledge.mjs'
@@ -54,12 +55,13 @@ function dimension(run) {
   return {ready:missing.length === 0, evidence, missing}
 }
 
-export function inspectProject(config,{confirmation = true, missionBase} = {}) {
+export function inspectProject(config,{confirmation = true, missionBase, execute} = {}) {
   const registration = registeredCheckout(config)
   const {checkout} = registration
   // Read settings only after re-establishing the checkout trust boundary.
   let observedDefaultBranch
-  try { observedDefaultBranch = validateRegisteredCheckout(config, registration) } catch (error) {
+  try { observedDefaultBranch = validateRegisteredCheckout(config, registration, execute) } catch (error) {
+    if (error instanceof ExternalRecovery) throw error
     const blocked = dimension(record => record(false, 'Git and repository identity', error.message))
     return {registration, knowledge:blocked, execution:blocked, delivery:blocked}
   }
@@ -118,7 +120,10 @@ export function inspectProject(config,{confirmation = true, missionBase} = {}) {
       }
     } catch { record(false, 'model discovery', 'Check Pi availability and the approved role model settings.') }
   })
+  // Private role readiness uses the pinned local settings. The delivery
+  // publisher checks live permissions and branch rules through its journal.
   const delivery = dimension(record => {
+    if (privatePi(config) && missionBase!==undefined) return
     try {
       const settings = readDeliverySettings(checkout)
       if (observedDefaultBranch !== registration.defaultBranch)

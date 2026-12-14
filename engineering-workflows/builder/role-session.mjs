@@ -21,7 +21,12 @@ export async function roleSession(reader, staging, prompt, container, sessionId,
   try {
     for await (const line of createInterface({ input: child.stdout })) {
       const message = JSON.parse(line)
-      if (typeof message.failure === 'string') throw new Error(message.failure)
+      if (typeof message.failure === 'string') {
+        if (message.expired===true) throw Object.assign(new Error('Pi login expired.'),{
+          code:'pi_expired',piRole:role,piChoice:requested,
+        })
+        throw new Error(message.failure)
+      }
       if (typeof message.result === 'string') {
         if (result || message.sessionId !== sessionId) throw new Error('Unexpected Pi session identity.')
         result = message

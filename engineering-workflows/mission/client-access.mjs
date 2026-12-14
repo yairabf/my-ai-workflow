@@ -1,3 +1,4 @@
+import {canGrantRetry,externalIntervention,activeIntakeScope,intakeReadScope,publicHistory,readRecovery,recordRecovery} from './recovery-state.mjs'
 import {executionQueue,matchesEligibleTurn} from './execution-queue.mjs'
 import {privatePi} from './pi-runtime.mjs'
 import {mergeState} from './private-completion.mjs'
@@ -62,6 +63,31 @@ export function endpoint(file,initial,operator) {
   return {config,tools:clientTools(config,operator)}
 }
 
+function intakeRecovery(store,config,admission) {
+  if (!admission || !privatePi(config)) return null
+  let last,history
+  try {
+    const scope=activeIntakeScope(store,config,admission)
+    const read=scope=>publicHistory(readRecovery(store,scope).events).map(event=>({...event,operation:scope.at(-1)}))
+    history=read(scope)
+    last=history.at(-1)
+    if (admission.request.requiresPreparation) {
+      const other=scope.at(-1)==='verify_issue' ? 'readiness' : 'verify_issue'
+      const earlier=read(intakeReadScope(config,admission,other))
+      if (earlier.some(event=>event.reason)) history=[...earlier,...history].sort((a,b)=>a.time-b.time)
+    }
+  } catch (error) {
+    if (!(error instanceof InputError)) throw error
+    return {state:'blocked',intervention:'Restore the saved intake recovery history.'}
+  }
+  if (!last) return null
+  const state = last.outcome === 'waiting' || last.outcome === 'retry_granted' && last.nextAttempt>Date.now() ? 'waiting_for_external_service' :
+    last.outcome === 'blocked' ? 'blocked' : last.outcome
+  return {state,stage:'intake',category:'external_api',attempts:history.filter(event=>event.outcome==='started').length,
+    operation:last.operation,reason:last.reason ?? null,history,nextRetryAt:last.nextAttempt ?? null,failureId:last.failureId ?? null,
+    intervention:externalIntervention(last)}
+}
+
 function catalog(store,config) {
   const revisions=store.revisions()
   const requests=admissions(store,config)
@@ -98,7 +124,7 @@ function catalog(store,config) {
     const updated=Math.max(statSync(join(store.root,'mission-'+revision+'.json')).mtimeMs,checkpoint?.mtimeMs ?? 0,approvalUpdates.get(first) ?? 0)
     const record={missionId,jobId:job,repository:m.repository,issue:m.number,revision,stage:m.stage,
       updatedAt:new Date(updated).toISOString(),
-      requestId:admission?.request.requestId ?? null,saved,current:privatePi(config) ? !records.some(record=>record.issue===m.number) : revision===revisions[0]}
+      requestId:admission?.request.requestId ?? null,...(admission && privatePi(config) && {recovery:intakeRecovery(store,config,admission)}),saved,current:privatePi(config) ? !records.some(record=>record.issue===m.number) : revision===revisions[0]}
     if (m.stage === 'delivered' && config.adapter === 'direct-docker-pi-private' &&
         mergeState(store,m)?.merge && !completion(store,m)) {
       const worker = checkpoint && readWorkerCheckpoint(config,store,job).data
@@ -110,14 +136,17 @@ function catalog(store,config) {
   for (const admission of requests) {
     if (associated.has(admission)) continue
     const q=admission.request
+    const recovery=intakeRecovery(store,config,admission)
     const error=join(store.root,'intake-'+admission.id+'.error.json')
     const rejected=join(store.root,'create-'+admission.id+'.json.rejected')
     const failure=existsSync(error)?JSON.parse(readFileSync(error,'utf8')):existsSync(rejected)?
       {message:'Issue creation was rejected. Correct the tracker or request and submit with a new request ID.',
         updatedAt:statSync(rejected).mtime.toISOString()} : null
     records.push({missionId:q.missionId,requestId:q.requestId,repository:q.repository,issue:q.issue ?? null,jobId:null,
-      stage:failure?'blocked':'admitted',revision:admission.previous,updatedAt:failure?.updatedAt ?? q.acceptedAt,
-      blocker:failure?.message ?? null})
+      stage:failure || recovery?.state==='blocked' ? 'blocked' :
+        recovery?.state==='waiting_for_external_service' ? recovery.state : 'admitted',
+      revision:admission.previous,updatedAt:failure?.updatedAt ?? q.acceptedAt,
+      blocker:recovery?.intervention ?? failure?.message ?? null,...(recovery && {recovery})})
   }
   return records.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)||a.missionId.localeCompare(b.missionId))
 }
@@ -193,7 +222,7 @@ export function clientCall(config,operator,name,args,refresh=()=>config) {
       records.find(r=>r.saved?.mission.startedRevision===revision)
     if (!record) throw missing()
     const result = {...summary(record),revision:revision ?? record.revision,requestId:args.requestId,replay:arrival.replay}
-    if (!record.saved && arrival.record?.request.requiresPreparation) {
+    if (!privatePi(config) && !record.saved && arrival.record?.request.requiresPreparation) {
       try { checkMissionPreparation(config) }
       catch (error) {
         if (!(error instanceof InputError)) throw error
@@ -225,6 +254,19 @@ export function clientCall(config,operator,name,args,refresh=()=>config) {
     const hash=digest(bytes)
     if (!args.artifactId.endsWith(hash+'.md')) throw missing()
     return {missionId:record.missionId,artifactId:args.artifactId,revision:rev,digest:hash,markdown:bytes.toString('utf8')}
+  }
+  if (name==='retry_mission' && !record.saved && privatePi(config)) {
+    if (!allowed(refresh(),name,operator)) throw denied()
+    const entry = admissions(store,config).find(item=>item.request.missionId===record.missionId)
+    if (!entry || !intakePending(store,entry) || args.expectedRevision!==record.revision)
+      throw new InputError('Refresh the selected intake before retrying.','stale_revision')
+    const scope = activeIntakeScope(store,config,entry)
+    const history = readRecovery(store,scope)
+    const last = history.events.at(-1)
+    if (!canGrantRetry(last) || last.failureId!==args.failureId)
+      throw new InputError('Refresh the current intake failure before retrying.','stale_revision')
+    recordRecovery(store,scope,history,{outcome:'retry_granted',time:Math.max(Date.now(),last.time),failureId:last.failureId,...(last.nextAttempt && {nextAttempt:last.nextAttempt})})
+    return {missionId:record.missionId,revision:record.revision}
   }
   if (!record.current || args.expectedRevision!==record.revision) {
     const error=new InputError('Refresh the selected mission before deciding.','stale_revision')
@@ -298,7 +340,7 @@ function recordStatus(store,config,original,record) {
   const status=serviceCall(config,original,{repository:record.repository,issue:record.issue},undefined,undefined,record)
   const candidate=record.saved.mission.candidates.at(-1)
   const updatedAt=status.mergeApproval?.approvedAt > record.updatedAt ? status.mergeApproval.approvedAt : record.updatedAt
-  return {...status,...summary(record),stage:status.stage,updatedAt,branch:candidate?.branch ?? null,heartbeat:null,
+  return {...status,...summary(record),recovery:status.recovery ?? record.recovery,stage:status.stage,updatedAt,branch:candidate?.branch ?? null,heartbeat:null,
     roleVerdict:candidate?.reviews.at(-1)?.verdict ?? null,
     observedActivity:status.worker.startedAt && !status.worker.finishedAt ? {stage:status.worker.stage,startedAt:status.worker.startedAt} : null,
     artifacts:artifacts(store,record.saved.mission,record.revision)}

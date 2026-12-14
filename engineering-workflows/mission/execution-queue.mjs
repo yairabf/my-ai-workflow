@@ -1,8 +1,10 @@
 import {randomUUID} from 'node:crypto'
-import {mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs'
+import {readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {setTimeout} from 'node:timers/promises'
 import {InputError,requireInput} from './store.mjs'
+
+import {acquireProcessLock,exitedSupervisor,supervisorIdentity,validSupervisor} from './process-lock.mjs'
 
 function followsClaim(turn,claim) {
   return turn.revision>claim.revision ||
@@ -21,7 +23,9 @@ export function executionQueue(store) {
       queue.turns.every(turn => typeof turn.key === 'string' && Number.isSafeInteger(turn.revision) &&
         Number.isSafeInteger(turn.sequence) && turn.sequence > 0 && turn.sequence <= queue.sequence &&
         (turn.owner === null || typeof turn.owner === 'string') && Number.isFinite(Date.parse(turn.updatedAt)) &&
-        (!Object.hasOwn(turn,'started') || (Boolean(turn.owner) && typeof turn.started==='boolean'))) &&
+        (!Object.hasOwn(turn,'started') || (Boolean(turn.owner) && typeof turn.started==='boolean')) &&
+        (!Object.hasOwn(turn,'supervisor') || (Boolean(turn.owner) &&
+          validSupervisor(turn.supervisor)))) &&
       new Set(queue.turns.map(turn => turn.sequence)).size === queue.turns.length &&
       queue.turns.every(turn => !Object.hasOwn(turn,'retryId') ||
         (typeof turn.retryId === 'string' && /^[a-zA-Z0-9_-]+$/.test(turn.retryId))) &&
@@ -38,20 +42,18 @@ export function executionQueue(store) {
 }
 
 function update(store,apply) {
-  const lock = join(store.root,'execution-queue.lock')
-  try { mkdirSync(lock) } catch (error) {
-    if (error.code === 'EEXIST') return undefined
-    throw error
-  }
+  const release = acquireProcessLock(join(store.root,'execution-queue.lock'))
+  if (!release) return undefined
+  const temporary = join(store.root,'.execution-queue-'+randomUUID())
   try {
     const queue = executionQueue(store)
     const result = apply(queue)
-    const temporary = join(lock,'queue.json')
     writeFileSync(temporary,JSON.stringify(queue),{flag:'wx',mode:0o600,flush:true})
     renameSync(temporary,join(store.root,'execution-queue.json'))
     return result
   } finally {
-    rmSync(lock,{recursive:true,force:true})
+    try { rmSync(temporary,{force:true}) }
+    finally { release() }
   }
 }
 
@@ -93,15 +95,29 @@ export function updateEligibility(store,eligible,mutate) {
   }).value
 }
 
-export function claimTurn(store,capacity,eligible) {
+export function claimTurn(store,capacity,eligible,canReclaim) {
   return update(store,queue => {
-    reconcileTurns(queue,eligible())
+    const recovered = new Set()
+    queue.turns = queue.turns.filter(turn => {
+      if (!canReclaim || !turn.owner || !exitedSupervisor(turn.supervisor)) return true
+      if (turn.started !== false && !canReclaim(turn)) return true
+      recovered.add(turn.key)
+      // Retain the recovered turn's position unless a newer turn is pending.
+      if (queue.turns.some(other => other.key === turn.key && !other.owner)) return false
+      turn.owner = null
+      delete turn.started
+      delete turn.supervisor
+      return true
+    })
+    reconcileTurns(queue,eligible(recovered))
+
     if (queue.turns.filter(turn=>turn.owner).length >= capacity) return null
     const owned = new Set(queue.turns.filter(turn=>turn.owner).map(turn=>turn.key))
     const turn = queue.turns.find(turn=>!turn.owner && !owned.has(turn.key))
     if (!turn) return null
     turn.owner = randomUUID()
     turn.started = false
+    turn.supervisor = supervisorIdentity()
     turn.updatedAt = new Date().toISOString()
     return turn
   })

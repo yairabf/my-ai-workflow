@@ -1,3 +1,4 @@
+import {ExternalRecovery} from './mission/recovery-state.mjs'
 import { savedRegistration } from './mission/project-registry.mjs'
 import { containsPath } from './mission/store.mjs'
 import { execFileSync } from 'node:child_process'
@@ -5,15 +6,16 @@ import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-function run(binary, args, cwd, failure) {
+function run(binary, args, cwd, failure, execute=execFileSync) {
   try {
-    return execFileSync(binary, args, {
+    return execute(binary, args, {
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' },
     }).trim()
-  } catch {
+  } catch (error) {
+    if (error instanceof ExternalRecovery) throw error
     throw new Error(failure)
   }
 }
@@ -50,10 +52,10 @@ export function projectDirectory(parent, name) {
   return path
 }
 
-export function resolveRepository(root, repository) {
+export function resolveRepository(root, repository, execute) {
   const name = ticketIdentity(repository, 1).repository
   const metadata = run('gh', ['api', '--hostname', 'github.com', 'repos/' + name], root,
-    'GitHub lookup failed. Check the repository and configured access.')
+    'GitHub lookup failed. Check the repository and configured access.', execute)
   let repo
   try { repo = JSON.parse(metadata) }
   catch { throw new Error('GitHub returned invalid repository metadata. Verify the configured connection.') }
@@ -62,7 +64,7 @@ export function resolveRepository(root, repository) {
   return repo
 }
 
-export function resolveTicket(root, input, number) {
+export function resolveTicket(root, input, number, execute) {
   const ticket = ticketIdentity(input, number)
   const api = (endpoint) =>
     JSON.parse(
@@ -71,9 +73,10 @@ export function resolveTicket(root, input, number) {
         ['api', '--hostname', 'github.com', endpoint],
         root,
         'GitHub lookup failed. Check the repository, issue number, and configured access.',
+        execute,
       ),
     )
-  const repo = resolveRepository(root, ticket.repository)
+  const repo = resolveRepository(root, ticket.repository, execute)
   const identity = ticketIdentity(repo.full_name, number)
   const issue = api('repos/' + identity.repository + '/issues/' + identity.number)
   const url = issueUrl(identity)

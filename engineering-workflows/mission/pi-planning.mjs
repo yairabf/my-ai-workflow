@@ -1,6 +1,8 @@
+import {githubReadExecutor,runExternalRead} from './recovery-state.mjs'
 import {execFileSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
-import {readFileSync} from 'node:fs'
+import {existsSync,readFileSync} from 'node:fs'
+import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {checkPlanningEvidence} from './planning-evidence.mjs'
 import {providerOptions} from './pi-runtime.mjs'
@@ -8,7 +10,8 @@ import {inspectProject} from './project-inspection.mjs'
 import {readChoices} from '../.agents/skills/workflow-initiate/scripts/model-settings.mjs'
 import {roleSession} from '../builder/role-session.mjs'
 import {validatedKind} from '../builder/drive.mjs'
-import {digest} from './store.mjs'
+import {cleanupDisposableRole} from './private-workspace.mjs'
+import {digest,publish,requireInput} from './store.mjs'
 import {field} from './transitions.mjs'
 import {resolveTicket} from '../builder-project.mjs'
 import {sourceRoot} from '../install.mjs'
@@ -19,8 +22,8 @@ export function planningRegistration(config) {
     typeof config.authVolume === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(config.authVolume)
 }
 
-export function capturePlanningIssue(config, mission, checkout, store) {
-  const ticket = resolveTicket(checkout,mission.repository,mission.number)
+export function capturePlanningIssue(config, mission, checkout, store, execute) {
+  const ticket = resolveTicket(checkout,mission.repository,mission.number,execute)
   if (ticket.id !== config.projectId) throw new Error('Registered repository identity changed.')
   return store.saveArtifact('issue',ticket.url+'\n\n'+ticket.title+'\n\n'+ticket.body)
 }
@@ -34,11 +37,21 @@ export function planningHandoff(investigating,base,briefName,document,url) {
   return kind
 }
 
-export async function planStage(config, mission, store) {
+export function planningSessionMatches(evidence,cleanupOwners,requested) {
+  return cleanupOwners.includes(evidence?.session) && evidence.roleChoice===digest(JSON.stringify(requested))
+}
+
+export async function planStage(config, mission, store, owner, revision, cleanupOwners = [], owns = () => true) {
   if (!['preparation','investigation','planning'].includes(mission.stage)) throw new Error('Planning stops for human approval.')
   if (mission.approvalGrants?.plan || mission.approvalGrants?.problem) throw new Error('Select manual plan approval in the isolated registration.')
+  for (const prior of cleanupOwners) cleanupDisposableRole(prior)
+  const execute = owner && githubReadExecutor(execFileSync,(operation,read,label)=>{
+    requireInput(owns(),'The registered planning owner changed.')
+    return runExternalRead(store,[mission.projectId,mission.startedRevision,revision,mission.stage,operation],
+      config.externalRetry,read,Date.now,label)
+  })
   const ready = mission.stage === 'preparation' ? null : readFileSync(store.artifact(mission.ready.file),'utf8')
-  const inspection = inspectProject(config,{missionBase:ready === null ? 'upstream' : field(ready,'Starting commit')})
+  const inspection = inspectProject(config,{execute:execute || undefined,missionBase:ready === null ? 'upstream' : field(ready,'Starting commit')})
   const gaps = [...inspection.knowledge.missing,...inspection.execution.missing]
   const choices = readChoices(inspection.registration.checkout)
   for (const role of ['investigate','plan']) {
@@ -49,16 +62,17 @@ export async function planStage(config, mission, store) {
   const url = 'https://github.com/' + mission.repository + '/issues/' + mission.number
   const base = inspection.baseCommit
   if (mission.stage === 'preparation') {
-    const issue = capturePlanningIssue(config,mission,checkout,store)
+    const issue = capturePlanningIssue(config,mission,checkout,store,execute || undefined)
     return ['ready',url+'\n**Issue snapshot:** '+issue+'\n**Checkout:** '+checkout+'\n**Base branch:** '+inspection.observedDefaultBranch+'\n**Starting commit:** '+base+'\n## Readiness\nVerified registered planning inputs.']
   }
-  const issueFile = ready.includes('**Issue snapshot:**') ? field(ready,'Issue snapshot') : capturePlanningIssue(config,mission,checkout,store)
+  const issueFile = ready.includes('**Issue snapshot:**') ? field(ready,'Issue snapshot') : capturePlanningIssue(config,mission,checkout,store,execute || undefined)
   const issue = readFileSync(store.artifact(issueFile),'utf8')
   const investigating = mission.stage === 'investigation'
   const role = investigating ? 'investigate' : 'plan'
   const requested = choices[role]
   if (requested?.provider !== 'openai-codex') throw new Error('Configure the OpenAI Codex model for '+role+'.')
   const pin = config.packRevision
+  const runtimeDigest = digest(JSON.stringify([config.image,config.piImage,config.authVolume]))
   const skill = 'engineering-workflows/.agents/skills/'
   const pinned = relative => execFileSync('git',['-C',sourceRoot,'show',pin+':'+skill+relative],{encoding:'utf8'})
   const brief = investigating ? '' : readFileSync(store.artifact(mission.brief),'utf8')
@@ -74,26 +88,41 @@ export async function planStage(config, mission, store) {
       : 'Under ## Mission and evidence cite the exact brief filename. In ## Human approval include one line exactly "**Decision:** Pending".',
     'For every verified finding, write exactly one Evidence line. After **Evidence:** use exactly file `path` lines 1-3 (substitute real repository-relative path and lines), or observation N, exit X, output "exact excerpt" using an Observation number returned by your tool. Put all explanation in Finding or Planning impact.',
     'Verified GitHub issue snapshot (live at preparation):\n'+issue,readFileSync(store.artifact(mission.file),'utf8'),mission.brief ?? '',brief].join('\n\n')
-  const session = randomUUID()
+  const planned = owner && 'planning-'+mission.startedRevision+'-'+revision+'.json'
+  if (planned && existsSync(join(store.root,planned))) {
+    const saved = JSON.parse(readFileSync(join(store.root,planned),'utf8'))
+    const document = readFileSync(store.artifact(saved.output),'utf8')
+    const evidence = JSON.parse(readFileSync(store.artifact(saved.receipt),'utf8'))
+    requireInput(planningSessionMatches(evidence,cleanupOwners,requested) &&
+      evidence.base===base && evidence.pin===pin && evidence.runtimeDigest===runtimeDigest && evidence.role===role &&
+      evidence.issueFile===issueFile && evidence.guardDigest===digest(guard) &&
+      evidence.inputBrief===(mission.brief ?? null) && evidence.outputDigest===digest(document) &&
+      ['brief','plan'].includes(saved.kind) &&
+      planningHandoff(investigating,base,mission.brief,document,url)===saved.kind,
+      'The saved planning result does not match the current mission.')
+    return [saved.kind,document]
+  }
+  const session = owner ?? randomUUID()
   const prefix = 'ew-pi-'+session
   const reader = prefix+'-provider', workspace = prefix+'-workspace'
   const docker = (args, input) => execFileSync('docker',args,{input,stdio:['pipe','pipe','pipe'],timeout:120000})
   const remove = []
+  const labels = owner ? ['--label','ew.disposable-owner='+owner] : []
   try {
-    const volume = docker(['volume','create',prefix]).toString().trim()
+    const volume = docker(['volume','create',...labels,prefix]).toString().trim()
     remove.push(['volume','rm',volume])
     const archive = execFileSync('git',['-C',checkout,'archive',base],{maxBuffer:256*1024*1024})
-    docker(['run','--rm','-i','--pull=never','--network=none','--user','0:0','--entrypoint','tar','-v',volume+':/snapshot',config.image,'-xf','-','-C','/snapshot'],archive)
-    docker(['run','-d','--pull=never','--read-only','--network=none','--user','65534:65534','--cap-drop=ALL','--security-opt=no-new-privileges','-w','/workspace','-v',volume+':/workspace:ro','--entrypoint','sleep','--name',workspace,config.image,'infinity'])
+    docker(['run','--rm','-i',...labels,'--pull=never','--network=none','--user','0:0','--entrypoint','tar','-v',volume+':/snapshot',config.image,'-xf','-','-C','/snapshot'],archive)
+    docker(['run','-d',...labels,'--pull=never','--read-only','--network=none','--user','65534:65534','--cap-drop=ALL','--security-opt=no-new-privileges','-w','/workspace','-v',volume+':/workspace:ro','--entrypoint','sleep','--name',workspace,config.image,'infinity'])
     remove.push(['rm','-f',workspace])
-    docker(['run','-d',...providerOptions(config),'-e','EW_CREDENTIAL_CANARY='+session,'--entrypoint','sleep','--name',reader,config.piImage,'infinity'])
+    docker(['run','-d',...labels,...providerOptions(config),'-e','EW_CREDENTIAL_CANARY='+session,'--entrypoint','sleep','--name',reader,config.piImage,'infinity'])
     remove.push(['rm','-f',reader])
     const staging = stageProvider(docker,reader)
     docker(['exec',workspace,'sh','-ec','test -r /workspace && test ! -w /workspace && test ! -e /var/run/docker.sock && test ! -e /tmp/agent/auth.json && test -z "$EW_CREDENTIAL_CANARY" && ! touch /workspace/.ew-write-check 2>/dev/null'])
     const started = Date.now()
     const observations = []
     const result = await roleSession(reader,staging,prompt,workspace,session,role,requested,undefined,investigating ? observations : undefined)
-    const evidence = {session,reader,workspace,base,pin,started,finished:Date.now(),role,
+    const evidence = {session,reader,workspace,base,pin,runtimeDigest,roleChoice:digest(JSON.stringify(requested)),started,finished:Date.now(),role,
       issueFile,guardDigest:digest(guard),outputDigest:digest(result.result),model:result.modelEvidence,inputBrief:mission.brief ?? null}
     let kind
     try {
@@ -107,7 +136,11 @@ export async function planStage(config, mission, store) {
       failure.roleBlocked = /^Role blocked:/.test(error.message)
       throw failure
     }
-    store.saveArtifact('receipt',JSON.stringify(evidence))
+    const receipt = store.saveArtifact('receipt',JSON.stringify(evidence))
+    if (planned) {
+      const output = store.saveArtifact('stage-output',result.result)
+      requireInput(publish(store.root,planned,JSON.stringify({receipt,output,kind})),'Planning result already recorded.')
+    }
     return [kind,result.result]
   } finally {
     for (const args of remove.reverse()) docker(args)

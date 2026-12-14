@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto'
 import {execFileSync,spawn} from 'node:child_process'
 import {setTimeout} from 'node:timers/promises'
 import {mkdirSync,rmdirSync} from 'node:fs'
@@ -14,6 +15,7 @@ else if(mode==='serve'){
   // controller tick exits immediately while the previous one owns the lock.
   const script=fileURLToPath(import.meta.url)
   const children = new Set()
+  const supervisor = randomUUID()
   let stopping = false
   if (privatePi(config)) {
     for (const event of ['SIGTERM','SIGINT']) process.on(event,()=>{ stopping = true })
@@ -22,7 +24,9 @@ else if(mode==='serve'){
     try{
       if(privatePi(config)){
         if (children.size < config.maxConcurrentExecutions) {
-          const child = spawn(process.execPath,[script,'tick',resolve(file)],{stdio:'inherit'})
+          const child = spawn(process.execPath,[script,'tick',resolve(file)],{
+            stdio:'inherit',env:{...process.env,EW_RECOVERY_SUPERVISOR:supervisor},
+          })
           children.add(child)
           child.once('error',error=>console.error('Registered mission tick failed:',error.code))
           child.once('close',code=>{

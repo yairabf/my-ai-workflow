@@ -1,14 +1,17 @@
+import {ExternalRecovery} from './recovery-state.mjs'
+import {field} from './transitions.mjs'
 import {currentRegression} from './regression.mjs'
 import {runRegression} from './private-regression.mjs'
-import {publicationEnvironment,runPrivateDelivery} from './private-delivery.mjs'
+import {deliveryHandoff,publicationEnvironment,runPrivateDelivery} from './private-delivery.mjs'
 import {digest,publish,requireInput} from './store.mjs'
 import {mergeSummary,savedMergeApproval} from './merge-decision.mjs'
 import {effectiveApproval,withApprovalLock} from './approval-settings.mjs'
 import {execFileSync} from 'node:child_process'
-import {existsSync,readFileSync,readdirSync,mkdirSync,mkdtempSync,rmdirSync,rmSync} from 'node:fs'
+import {existsSync,readFileSync,readdirSync,mkdtempSync,rmSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {requireNoUncertainResolution} from '../builder/thread-resolution.mjs'
+import {acquireProcessLock} from './process-lock.mjs'
 import {snapshot} from './private-workspace.mjs'
 
 export async function advanceDelivery(ctx,summarize,execute,regress=runRegression) {
@@ -21,7 +24,7 @@ export async function advanceDelivery(ctx,summarize,execute,regress=runRegressio
       throw Object.assign(error,{privateAction:'Unconfirmed merge request. Reconcile the exact remote PR before continuing.'})
     }
   }
-  const refresh = callback => runPrivateDelivery(ctx,(file,result)=>summarize(ctx,file,result),execute,callback)
+  const refresh = callback => runPrivateDelivery(ctx,(file,result,save)=>summarize(ctx,file,result,'pr',save),execute,callback)
   if (mission.stage === 'delivery') {
     const prior = mission.delivery.at(-1)
     const published = prior?.receipt && prior.head === mission.candidates.at(-1)?.sha && !prior.changed
@@ -41,7 +44,7 @@ export async function advanceDelivery(ctx,summarize,execute,regress=runRegressio
   if (summary) {
     const authority = authorityFor(ctx,summary)
     if (!authority) return null
-    const handoff = await prepareComplete(ctx,summarize,summary)
+    const handoff = await prepareComplete(ctx,summarize,summary,authority,subject.liveBase)
     guard()
     return mergeAfterRefresh(ctx,refresh,summary,authority,handoff)
   }
@@ -58,12 +61,10 @@ export function mergeAfterRefresh(ctx,refresh,summary,authority,handoff) {
 
 async function withMergeGuard({store,mission},effect) {
   const lock = join(store.root,'merge-project-'+mission.projectId+'.lock')
-  try { mkdirSync(lock) } catch (error) {
-    if (error.code==='EEXIST') return null
-    throw error
-  }
+  const release = acquireProcessLock(lock)
+  if (!release) return null
   try { return await effect() }
-  finally { rmdirSync(lock) }
+  finally { release() }
 }
 
 export function authorityFor(ctx,summary) {
@@ -78,15 +79,15 @@ export function authorityFor(ctx,summary) {
   return null
 }
 
-async function prepareComplete(ctx,summarize,summary) {
-  const {mission,owner,store,read} = ctx
-  const delivery = mission.delivery.at(-1)
+async function prepareComplete(ctx,summarize,summary,authority,liveBase) {
+  const delivery = ctx.mission.delivery.at(-1)
   const inputs = [ctx.approval.approved,summary.review,summary.delivery,delivery.receipt,summary.regression]
-  const receipt = store.saveArtifact('completion-input',JSON.stringify({summary,session:owner,
-    evidence:inputs.map(file=>({file,contents:read(file)}))}))
-  return summarize(ctx,receipt,{...summary,document:'Review current delivery, independent review and formal regression. The supervisor alone controls the merge.'},'complete')
+  const input = {summary,authority,liveBase,evidence:inputs.map(file=>({file,contents:ctx.read(file)}))}
+  const {handoff}=await deliveryHandoff(ctx,'complete',input,(receipt,save)=>summarize(ctx,receipt,
+    {...summary,document:'Review current delivery, independent review and formal regression. The supervisor alone controls the merge.'},
+    'complete',save))
+  return handoff
 }
-
 
 const journal = mission => 'private-merge-'+mission.startedRevision
 function stored(store,name) {
@@ -214,8 +215,10 @@ async function verifyMerged(ctx,state,regress,execute) {
     const {parent,packBytes} = integratedPack(ctx,merge,execute)
     attempt.parent = parent
     reason = 'Check post-merge regression results and cleanup.'
-    await regress(ctx,packBytes,merge.mergeCommit,true)
-    const session = stored(store,'session-'+owner)
+    const result = await regress(ctx,packBytes,merge.mergeCommit,true)
+    const sessionId = result?.[1] && field(result[1],'Session')
+    if (sessionId && ctx.cleanupOwners?.includes(sessionId)) attempt.session = sessionId
+    const session = stored(store,'session-'+attempt.session)
     requireInput(session?.merged && session.execution.head === merge.mergeCommit && session.execution.cleaned &&
       session.recipe === attempt.recipe && session.outcome === 'Pass','Post-merge verification did not pass.')
     guard()
@@ -229,7 +232,8 @@ async function verifyMerged(ctx,state,regress,execute) {
     requireInput(publish(store.root,name,JSON.stringify(completion)),'Refresh the recorded completion.')
     return null
   } catch (error) {
-    const session = stored(store,'session-'+owner)
+    if (error instanceof ExternalRecovery || error.code==='pi_expired') throw error
+    const session = stored(store,'session-'+attempt.session)
     if (session) {
       attempt.execution = executionArtifact(store,session)
       attempt.regression = session.file

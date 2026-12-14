@@ -637,3 +637,40 @@ contents and start and end timestamps. Observe both workers live at once.
 Pause one for approval and prove its sibling progresses. Drain and restart
 with waiting work and compare queue order before and after restart. Use the
 fixture for merge contention unless the live merge has separate authorization.
+
+### Recover a registered private mission
+
+The trusted registration accepts `"externalRetry": {"version": 1, "delaysSeconds": [10, 30]}`.
+The default gives a GitHub read one initial attempt and two retries. Each entry
+sets the delay before a retry in seconds. An empty list permits one attempt.
+Provider retry and rate-limit deadlines can extend the wait. The service
+persists the deadline and releases the slot so other eligible missions can run.
+
+Use `mission_status` with the durable mission ID to check the recovery state,
+attempt history, next retry time and intervention. GitHub operations have safe
+labels such as `read_branch` and `pr_view`. The operation ID distinguishes
+different requests with the same label without exposing command arguments.
+Intake identifies `readiness` and `verify_issue` separately.
+
+A temporary outage can reach
+an exhausted failure that an authorized operator can retry once per failure ID
+with `retry_mission` and the current revision. When GitHub denies access, the
+trusted credential owner must renew the credential or correct permissions.
+Then authorize one recheck using the original mission ID, current revision and
+failure ID. The supervisor revalidates access before continuing. Repeating the
+same external grant returns `stale_revision` even before the worker starts.
+
+If a Pi role reports an expired login, the mission pauses. Ask the trusted
+credential owner to renew the registered Pi login. Use `retry_mission` for the
+same failure. The service mounts the credentials in a new provider container
+and verifies access for that role before granting the retry. A failed login
+check leaves the blocker in place.
+
+After process termination, the supervisor checks the recorded owner before
+replaying a turn. If a writable workspace survives, recovery checks the exact
+approval, base, branch and volume before reusing it. When ownership or cleanup
+cannot be established, inspect the retained role receipt and volume. Preserve
+the tracked and untracked files while resolving the blocker. Keep the saved
+issue, publication and merge intents for reconciliation, especially when the
+provider confirms a write but its response was lost. A confirmed merge advances
+through verification of the actual merged commit.

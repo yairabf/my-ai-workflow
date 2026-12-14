@@ -1,3 +1,4 @@
+import {ExternalRecovery} from '../recovery-state.mjs'
 import {prepareRuntime,initializationDirectory} from '../initialization-runtime.mjs'
 import {saveRecipe} from '../../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import {clientCall} from '../client-access.mjs'
@@ -83,12 +84,22 @@ export async function exerciseCompletion({ctx,execute,git,upstream,url}) {
       merged:!!mergeCommit,merged_at:'2026-12-13T00:00:00Z',merge_commit_sha:mergeCommit})
     return execute(bin,args,options)
   }
-  const summarize = (context,receipt,summary,role)=>{
-    if (role) assert.equal(role,'complete')
-    return store.saveArtifact(role,JSON.stringify({receipt,session:context.owner}))
+  let completeCalls=0,interrupt=false
+  const summarize = (context,receipt,summary,role,save)=>{
+    save('**PR:** '+summary.pr+'\n**Head:** '+summary.head)
+    if (role==='complete') {
+      completeCalls++
+      interrupt=true
+    }
   }
   const dispatch = (config,mission,store,revision,owner,owns)=>advanceDelivery({...ctx,config,mission,store,revision,owner,
-    guard:()=>assert.ok(owns()),read:name=>readFileSync(store.artifact(name),'utf8')},summarize,remote,
+    guard:()=>{
+      assert.ok(owns())
+      if (interrupt) {
+        interrupt=false
+        throw new ExternalRecovery({outcome:'waiting',nextAttempt:Date.now()+10000},[101,1,revision,'delivered','a'.repeat(64)])
+      }
+    },read:name=>readFileSync(store.artifact(name),'utf8')},summarize,remote,
   (context,pack,sha,merged=false)=>measured(context,pack,sha,merged,merged && ++attempts===1)).catch(error=>{ throw Object.assign(error,{roleBlocked:true}) })
   const step = async()=>{
     if (store.revisions()[0]>1) writeFileSync(path,JSON.stringify({...JSON.parse(readFileSync(path)),nextAttempt:0}))
@@ -124,6 +135,10 @@ export async function exerciseCompletion({ctx,execute,git,upstream,url}) {
   assert.throws(()=>approve({...decision,evidenceId:before.evidenceId}))
   assert.equal((await step()).pendingDecision.evidenceId,summary.evidenceId)
   approve(decision)
+  const interrupted=await step()
+  assert.equal(interrupted.worker.failures,0)
+  assert.equal(completeCalls,1)
+  assert.equal(writes,0)
   const retry = state=>clientCall(config,false,'retry_mission',{repository,issue:25,expectedRevision:summary.revision,failureId:state.worker.failureId})
   conflict = true
   retry(await step())
@@ -150,6 +165,7 @@ export async function exerciseCompletion({ctx,execute,git,upstream,url}) {
     assert.equal(writes,0)
   } finally { rmSync(competingMerge,{recursive:true}) }
   const pending = await step()
+  assert.equal(completeCalls,1)
   assert.equal(pending.stage,'merged_pending_verification',JSON.stringify(pending.worker))
   assert.notEqual(mergeCommit,head)
   assert.equal(pending.mergeCommit,mergeCommit)

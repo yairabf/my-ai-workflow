@@ -1,3 +1,5 @@
+import {existsSync,readFileSync} from 'node:fs'
+import {join} from 'node:path'
 import {sourceIdentityCommand} from '../builder/role-session.mjs'
 import {digest,publish,requireInput} from './store.mjs'
 import {field,issueUrl,matchesTicket} from './transitions.mjs'
@@ -6,7 +8,7 @@ import {workspace} from './private-workspace.mjs'
 import {regressionSession} from './private-role.mjs'
 
 async function measure(ctx,pack,execution,merged,create,launch) {
-  const space = create(ctx.config.image)
+  const space = create(ctx.config.image,undefined,ctx.owner)
   execution.volume = space.volume
   const failures = execution.cleanupFailures = []
   let started = false, result
@@ -119,13 +121,31 @@ function handoff(ctx,receipt,outcome,evidence) {
 
 export async function runRegression(ctx,pack,head,merged=false,create=workspace,launch=regressionSession) {
   const {owner,store,mission,revision,settings} = ctx
+  requireInput(settings.deliveryConfirmed,'Confirm delivery before regression.')
+  for (const previous of ctx.cleanupOwners ?? []) {
+    const path = join(store.root,'session-'+previous+'.json')
+    if (!existsSync(path)) continue
+    const saved = JSON.parse(readFileSync(path,'utf8'))
+    if (!saved.privateValidated || !saved.execution?.cleaned || !saved.file || saved.merged !== merged || merged && saved.outcome !== 'Pass' ||
+        saved.revision !== revision || saved.repository !== mission.repository || saved.number !== mission.number ||
+        saved.recipe !== settings.recipe.revision || saved.execution.head !== head ||
+        saved.execution.packDigest !== digest(pack) ||
+        saved.executionId !== settings.executionId || saved.deliveryId !== settings.deliveryId) continue
+    const document = readFileSync(store.artifact(saved.file),'utf8')
+    requireInput(saved.sessionId===previous && saved.execution.sessionId===previous && saved.stage===mission.stage &&
+      field(document,'Session')===previous && field(document,'Head')===head &&
+      field(document,'PR')===mission.delivery.at(-1).pr && field(document,'Recipe')===saved.recipe &&
+      field(document,'Outcome')===saved.outcome,
+      'The retained regression result differs from its session.')
+    ctx.guard()
+    return ['regression',document]
+  }
   const execution = {head,artifact:head,packDigest:digest(pack),sessionId:owner,commands:[],cleaned:false}
   const receipt = {sessionId:owner,repository:mission.repository,number:mission.number,revision,
-    stage:mission.stage,recipe:settings.recipe.revision,execution,merged,startedAt:new Date().toISOString()}
+    stage:mission.stage,executionId:settings.executionId,deliveryId:settings.deliveryId,recipe:settings.recipe.revision,execution,merged,startedAt:new Date().toISOString()}
+  let document
   try {
-    requireInput(settings.deliveryConfirmed,'Confirm delivery before regression.')
     const {result,modelEvidence} = await measure(ctx,pack,execution,merged,create,launch)
-    ctx.guard()
     matchesTicket(mission,result)
     const outcome = field(result,'Outcome')
     const selected = modelEvidence?.selected
@@ -136,10 +156,9 @@ export async function runRegression(ctx,pack,head,merged=false,create=workspace,
     const evidence = parseRegressionEvidence(result)
     validateRegressionEvidence(settings.recipe.recipe,head,outcome,evidence,execution)
     if (outcome !== 'Blocked') checkCoverage(settings.recipe.recipe,execution,evidence.results)
-    const document = handoff(ctx,receipt,outcome,evidence)
+    document = handoff(ctx,receipt,outcome,evidence)
     receipt.modelEvidence = {selected:{model:selected.model,provider:selected.provider}}
     Object.assign(receipt,{outcome,privateValidated:true,file:store.saveArtifact('regression',document)})
-    return ['regression',document]
   } catch (error) {
     execution.failure ??= execution.cleanupFailures?.length ? 'workspace cleanup' : 'validate regression evidence'
     const details = [execution.failure,...(execution.cleanupFailures ?? [])].join(', ')
@@ -150,4 +169,8 @@ export async function runRegression(ctx,pack,head,merged=false,create=workspace,
     receipt.finishedAt = new Date().toISOString()
     requireInput(publish(store.root,'session-'+owner+'.json',JSON.stringify(receipt)),'Duplicate regression session.')
   }
+  // Live authorization may need backoff. Keep the sanitized session durable
+  // before that read, and gate advancement on a fresh check even on replay.
+  ctx.guard()
+  return ['regression',document]
 }

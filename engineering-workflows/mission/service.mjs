@@ -1,8 +1,9 @@
 import {activeClaim,claimTurn,ownsTurn,releaseTurn,startTurn,updateEligibility} from './execution-queue.mjs'
+import {interruptedWait,operationName,canGrantRetry,externalIntervention,activeIntakeScope,githubReadExecutor,ExternalRecovery,externalRetryDelays,intakeReadScope,missionExternalHistory,publicHistory,readRecovery,recordRecovery,runExternalRead} from './recovery-state.mjs'
 import {mergeState} from './private-completion.mjs'
 import {isDirectPi,isPlanningStage,privateDeliveryStage,privatePi,supportsDispatchStage} from './pi-runtime.mjs'
 import {privateStage} from './private-stage.mjs'
-import {initializationGaps} from './initialization-runtime.mjs'
+import {authenticatedSmoke,initializationGaps} from './initialization-runtime.mjs'
 import {initializeProject,initializationTool} from './project-initialization.mjs'
 import {planStage,planningRegistration} from './pi-planning.mjs'
 import {registerProject} from './project-registration.mjs'
@@ -12,7 +13,7 @@ import { issueUrl } from '../builder-project.mjs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync, readdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { activeMissions, changeMission, findMission, identity, planDecision, scopedStore } from './controller.mjs'
@@ -36,6 +37,7 @@ const direct = config => config.adapter === 'direct-docker-planning-fixture'
 
 export function configuration(path) {
   const config = JSON.parse(readFileSync(path, 'utf8'))
+  externalRetryDelays(config.externalRetry)
   if (!Object.hasOwn(config,'maxConcurrentExecutions')) config.maxConcurrentExecutions = 2
   if (!Number.isSafeInteger(config.maxConcurrentExecutions) || config.maxConcurrentExecutions < 1)
     throw invalid('maxConcurrentExecutions must be a positive safe integer.')
@@ -152,17 +154,63 @@ const checkpointTime = value => typeof value === 'string' && Number.isFinite(Dat
 function validCheckpointFields(data) {
   if (!nonnegativeInteger(data.revision) || !data.revision) return false
   const optional = (field,valid) => !Object.hasOwn(data,field) || valid(data[field])
-  return optional('owner',checkpointOwner) &&
+  return optional('owner',checkpointOwner) && optional('resumeFrom',checkpointOwner) &&
+    optional('cleanupOwners',value=>Array.isArray(value) && value.every(checkpointOwner)) &&
     optional('finishedOwner',value=>checkpointOwner(value) && data.finishedAt && !data.owner &&
       nonnegativeInteger(data.finishedRevision) && data.finishedRevision>0 && data.finishedRevision<=data.revision) &&
     (!Object.hasOwn(data,'finishedRevision') || Boolean(data.finishedOwner)) &&
     optional('failureId',value=>typeof value==='string' && /^[a-zA-Z0-9_-]+$/.test(value)) &&
     optional('failures',nonnegativeInteger) && optional('nextAttempt',nonnegativeInteger) &&
     ['startedAt','finishedAt'].every(field=>optional(field,checkpointTime)) &&
-    ['roleBlocked','deliveryRefreshBlocked','verificationFailed'].every(field=>optional(field,value=>typeof value==='boolean')) &&
+    ['roleBlocked','deliveryRefreshBlocked','verificationFailed','externalBlocked'].every(field=>optional(field,value=>typeof value==='boolean')) &&
+    optional('externalOperation',value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value)) &&
     optional('preparationBlocker',value=>typeof value==='string') &&
     (!data.owner || (data.startedAt && !data.finishedAt && !data.failureId && !data.roleBlocked)) &&
     (!(data.roleBlocked || data.failures>=3) || Boolean(data.failureId))
+}
+
+function externalScope(mission,revision,operation) {
+  return [mission.projectId,mission.startedRevision,revision,mission.stage,operation]
+}
+
+function externalStatus(store,mission,data,path) {
+  if (!data.externalOperation) return null
+  try {
+    const {events} = readRecovery(store,externalScope(mission,data.revision,data.externalOperation))
+    const last = events.at(-1)
+    const granted=last?.outcome==='blocked' && authorizedRetry(path,data,data.revision)===last.failureId
+    const outcome=granted ? 'retry_granted' : last?.outcome
+    return {stage:mission.stage,category:'external_api',operation:operationName(events),operationId:data.externalOperation,
+      state:outcome==='waiting' || outcome==='retry_granted' && last.nextAttempt>Date.now() ?
+        'waiting_for_external_service' : outcome,
+      attempts:events.filter(event=>event.outcome==='started').length,history:publicHistory(events),
+      reason:last?.reason ?? null,nextRetryAt:last?.nextAttempt ?? null,
+      intervention:granted ? null : externalIntervention(last)}
+  } catch (error) {
+    if (!(error instanceof InputError)) throw error
+    return {state:'blocked',intervention:'Restore the saved GitHub recovery history.'}
+  }
+}
+
+function workerRecoveryHistory(store,mission) {
+  const entries = []
+  for (const name of readdirSync(store.root)) {
+    if (!/^(?:failure|recovery)-receipt-[a-f0-9]{64}\.md$/.test(name)) continue
+    let receipt
+    try { receipt = JSON.parse(readFileSync(store.artifact(name),'utf8')) }
+    catch (error) {
+      if (error instanceof InputError || error instanceof SyntaxError) continue
+      throw error
+    }
+    if (receipt?.jobId !== jobId(mission)) continue
+    const failed = name.startsWith('failure-')
+    entries.push({
+      category:'worker',revision:receipt.revision,stage:receipt.stage,receipt:name,
+      history:[{outcome:failed?'failed':receipt.outcome,time:Date.parse(receipt.finishedAt),
+        ...(failed && {reason:'worker_failed'})}],
+    })
+  }
+  return entries
 }
 
 function finishedClaim(data,claim) {
@@ -191,6 +239,11 @@ export function readWorkerCheckpoint(config,store,key,claim=privatePi(config) ? 
     try {
       const {mission} = store.readMetadata(data.revision)
       if (jobId(mission)!==key || mission.repository!==config.repository) return invalid
+      if (data.externalBlocked && data.externalOperation && !data.failureId) {
+        const scope=externalScope(mission,data.revision,data.externalOperation)
+        const last=readRecovery(store,scope).events.at(-1)
+        if (canGrantRetry(last)) data.failureId=last.failureId
+      }
     } catch (error) {
       if (error instanceof InputError || error.code==='ENOENT' || checkpointReadErrors.has(error.code)) return invalid
       throw error
@@ -213,7 +266,7 @@ export function reserveServiceMission(config,store,args,revision) {
 
 function save(path, data) {
   const temp = path+'.'+randomUUID()
-  writeFileSync(temp, JSON.stringify(data), {flag:'wx', mode:0o600})
+  writeFileSync(temp, JSON.stringify(data), {flag:'wx', mode:0o600,flush:true})
   renameSync(temp,path)
 }
 
@@ -244,8 +297,8 @@ function runnable(config, store, mission, decision) {
   return false
 }
 
-export function checkMissionPreparation(config,missionBase = 'upstream') {
-  const report = inspectProject(config,{confirmation:false,missionBase})
+export function checkMissionPreparation(config,missionBase = 'upstream',execute) {
+  const report = inspectProject(config,{confirmation:false,missionBase,execute})
   if (!report.observedDefaultBranch) throw invalid('Restore the registered checkout identity before preparing a mission.')
   const gaps = initializationGaps(config,report,isDirectPi(config))
   if (gaps.length) throw new InputError(gaps.map(({input,action}) => input+': '+action).join('\n'),'preparation_required')
@@ -300,7 +353,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const regression = candidate?.regression?.at(-1)
     const delivery = found.mission.delivery.at(-1)
     const review = candidate?.reviews.at(-1)
-    const {data:diagnostic,problem:checkpointProblem} = checkpoint(config,store,found.mission)
+    const {path:checkpointPath,data:diagnostic,problem:checkpointProblem} = checkpoint(config,store,found.mission)
     const privateRefresh = privatePi(config) && privateDeliveryStage(found.mission.stage)
     const refreshBlocked = privateRefresh && (checkpointProblem || diagnostic.revision === found.revision &&
       (diagnostic.roleBlocked || diagnostic.preparationBlocker || diagnostic.deliveryRefreshBlocked))
@@ -395,7 +448,16 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     if (diagnostic.error) job.error=diagnostic.privateAction ?? failureMessage
     if (diagnostic.privateAction && diagnostic.revision === found.revision) status.nextAction = job.error
     if (status.lastFailure!==null) status.lastFailure=failureMessage
-    const paused = !status.completion && job.revision === found.revision && (job.roleBlocked || job.failures >= 3)
+    const recovery = diagnostic.revision === found.revision && externalStatus(store,found.mission,diagnostic,checkpointPath)
+    const externalWait = recovery?.state === 'waiting_for_external_service'
+    if (externalWait) {
+      status.stage = 'waiting_for_external_service'
+      status.nextAction = 'Wait for the scheduled GitHub retry.'
+    }
+    if (recovery?.state==='retry_granted') status.nextAction = 'Wait for the authorized GitHub retry.'
+    if (recovery?.intervention) status.nextAction = recovery.intervention
+    const paused = !status.completion && job.revision === found.revision &&
+      (job.roleBlocked || diagnostic.externalBlocked || externalWait || job.failures >= 3)
     const preparationBlocker = diagnostic.revision === found.revision && diagnostic.preparationBlocker
     if (preparationBlocker) status.nextAction = preparationBlocker
     if (checkpointProblem && record.current && !status.completion) status.nextAction = checkpointProblem
@@ -404,11 +466,14 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
       (status.stage === 'review-blocked' && !needsReviewEvidence(found.mission)) ||
       (status.stage === 'repair-paused' && (privatePi(config) || !needsRepairDiagnosis(found.mission))) ||
       ['investigation-waiting','planning-waiting','regression-blocked'].includes(status.stage)
-    const blocker = !record.current || status.completion ? null : checkpointProblem ?? (paused ? job.error : operationalBlocker ? status.nextAction : null)
+    const blocker = !record.current || status.completion ? null : checkpointProblem ?? (paused && !externalWait && recovery?.state!=='retry_granted' ? job.error ?? status.nextAction : operationalBlocker ? status.nextAction : null)
     const pending = !record.current ? null : blocker ??
       ((automatic.has(status.stage) && !advisory || needsReviewEvidence(found.mission) || needsRepairDiagnosis(found.mission) || plan?.allowed || status.mergeApproval || status.automaticMerge || merged && !paused) ? null : status.nextAction)
-    return {...status,jobId:jobId(found.mission),activeRole: status.pendingDecision?.kind !== 'merge' && record.current && runnable(config,store,found.mission,plan) && !paused && !preparationBlocker && !checkpointProblem ? status.stage : null,
-      pendingNotification:pending, blocker, worker:job}
+    const recoveryHistory = privatePi(config) ?
+      [...missionExternalHistory(store,found.mission),...workerRecoveryHistory(store,found.mission)]
+        .sort((left,right)=>left.history[0].time-right.history[0].time) : []
+    return {...status,jobId:jobId(found.mission),...(recoveryHistory.length && {recoveryHistory}),activeRole: status.pendingDecision?.kind !== 'merge' && record.current && runnable(config,store,found.mission,plan) && !paused && !preparationBlocker && !checkpointProblem ? status.stage : null,
+      pendingNotification:pending, blocker, worker:job,...(recovery && {recovery})}
   }
   const previous = args.expectedRevision === undefined ? 0 : args.expectedRevision
   if (tool.name === 'submit_mission') {
@@ -447,13 +512,34 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
   }
   if (tool.name === 'retry_mission') {
     if (!mission || key.number !== mission.number || store.revisions()[0] !== previous) throw invalid('Refresh the active mission revision.')
+    // Verify the renewed mount outside the shared queue lock. Recheck
+    // the exact failure under the lock before publishing the one-use grant.
+    const prior=checkpoint(config,store,mission)
+    if (prior.data.piRenewal) {
+      const {role,choice}=prior.data.piRenewal
+      if (prior.data.failureId!==args.failureId || prior.data.revision!==previous ||
+          authorizedRetry(prior.path,prior.data,previous)) throw stale('Refresh the Pi renewal failure.')
+      authenticatedSmoke(config,{[role]:choice})
+    }
     return queueMutation(config,writeStore,()=>{
       const {path,data,problem} = checkpoint(config,store,mission)
       if (problem) throw new InputError(problem,'checkpoint_unreadable')
-      if (data.failureId !== args.failureId || data.revision !== previous || !data.roleBlocked && data.failures < 3) throw stale('Refresh the exhausted failure identifier.')
+      if (!data.failureId || data.failureId !== args.failureId || data.revision !== previous || !data.roleBlocked && !data.externalBlocked && data.failures < 3) throw stale('Refresh the exhausted failure identifier.')
+      if (data.externalBlocked) {
+        const scope=externalScope(mission,previous,data.externalOperation)
+        const last=readRecovery(store,scope).events.at(-1)
+        if (!canGrantRetry(last) || last.failureId!==args.failureId || (last.nextAttempt ?? 0)!==data.nextAttempt)
+          throw stale('Refresh the blocked GitHub operation before retrying.')
+      }
+      if (data.piRenewal && (prior.data.failureId!==data.failureId || !prior.data.piRenewal ||
+          store.revisions()[0]!==previous || authorizedRetry(path,data,previous)))
+        throw stale('Refresh the Pi renewal failure.')
       // The worker consumes each grant once. A replay cannot reset a subsequent failure.
       try { writeFileSync(path + '.retry-' + data.failureId, '', {flag:'wx', mode:0o600}) }
-      catch (error) { if (error.code !== 'EEXIST') throw error }
+      catch (error) {
+        if (error.code !== 'EEXIST') throw error
+        if (data.externalBlocked) throw stale('This external retry was already authorized.')
+      }
       return {revision:previous,jobId:jobId(mission)}
     })
   }
@@ -465,18 +551,45 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
   return {...result,jobId:jobId(mission)}
 }
 
-export function eligibleTurns(config,store) {
+export function eligibleTurns(config,store,recovered=new Set()) {
   const arrivals = admissions(store,config).filter(entry => {
     if (!intakePending(store,entry)) return false
+    let read
+    try { read = readRecovery(store,activeIntakeScope(store,config,entry)).events.at(-1) }
+    catch (error) {
+      if (error instanceof InputError) return false
+      throw error
+    }
+    if (read?.outcome === 'blocked') return false
+    if (read?.outcome === 'waiting') return read.nextAttempt <= Date.now()
+    if (read?.outcome === 'retry_granted') return !(read.nextAttempt>Date.now())
     const path = join(store.root,'intake-'+entry.id+'.error.json')
     return !existsSync(path) || (JSON.parse(readFileSync(path,'utf8')).nextAttempt ?? 0) <= Date.now()
   }).sort((a,b)=>(a.sequence ?? 0)-(b.sequence ?? 0) || a.previous-b.previous)
   const active = activeMissions(store,config).reverse().flatMap(({mission,revision}) => {
-    const {path,data,problem} = checkpoint(config,store,mission)
+    const key = jobId(mission)
+    const {path,data,problem} = recovered.has(key) ? readWorkerCheckpoint(config,store,key,null) : checkpoint(config,store,mission)
     if (problem) return []
+    // Readiness can journal a wait even before startTurn publishes an owner.
+    // Restore both preflight and role outcomes before assigning capacity.
+    if (recovered.has(key)) {
+      let wait
+      try { wait=interruptedWait(store,mission,revision) }
+      catch (error) {
+        if (!(error instanceof InputError) && !checkpointReadErrors.has(error.code)) throw error
+        const action='Restore the saved GitHub recovery history.'
+        save(path,{...data,revision,externalBlocked:true,error:action,privateAction:action})
+        return []
+      }
+      if (wait) {
+        Object.assign(data,{revision,stage:mission.stage,...externalWait(wait)})
+        save(path,data)
+      }
+    }
     const retryId = authorizedRetry(path,data,revision)
+    if (data.revision===revision && data.externalBlocked && data.nextAttempt>Date.now()) return []
     if (data.revision===revision && !retryId &&
-        (data.nextAttempt>Date.now() || data.roleBlocked || data.failures>=3)) return []
+        (data.nextAttempt>Date.now() || data.roleBlocked || data.externalBlocked || data.failures>=3)) return []
     return runnable(config,store,mission) ?
       [{key:jobId(mission),revision,...(retryId && {retryId})}] : []
   })
@@ -484,19 +597,57 @@ export function eligibleTurns(config,store) {
 }
 
 function authorizedRetry(path,data,revision) {
-  if (data.revision===revision && (data.roleBlocked || data.failures>=3) &&
+  if (data.revision===revision && (data.roleBlocked || data.externalBlocked || data.failures>=3) &&
       data.failureId && existsSync(path+'.retry-'+data.failureId)) return data.failureId
+}
+
+function reclaimExitedTurn(config,store,held) {
+  if (held.key.startsWith('intake-')) {
+    const entry = admissions(store,config).find(item=>'intake-'+item.id===held.key)
+    // Private intake verifies an existing issue and replays its local publication.
+    return entry?.request.issue !== undefined
+  }
+  const current = readWorkerCheckpoint(config,store,held.key,held)
+  if (!current.problem && finishedClaim(current.data,held)) return true
+  if (current.problem) {
+    // Role dispatch follows publication of the owned checkpoint. An earlier
+    // unowned checkpoint means the process stopped before entering the role.
+    const previous = readWorkerCheckpoint(config,store,held.key,null)
+    return !previous.problem && !previous.data.owner
+  }
+  const {mission} = store.read(held.revision)
+  const disposable = isPlanningStage(mission.stage) || privateDeliveryStage(mission.stage)
+  if (!disposable && !['implementation','repair','review','review-blocked'].includes(mission.stage)) return false
+  const directory = join(store.root,'private-'+held.key)
+  const result = join(directory,'result-'+held.revision+'.json')
+  const saved = lstatSync(result,{throwIfNoEntry:false})?.isFile()
+  const {owner,startedAt,...checkpoint} = current.data
+  const attempt = lstatSync(join(directory,owner+'.json'),{throwIfNoEntry:false})
+  const resumeFrom = !disposable && !saved && (attempt ? owner : checkpoint.resumeFrom)
+  const cleanupOwners = disposable || ['implementation','repair'].includes(mission.stage) ? [...new Set([...(checkpoint.cleanupOwners ?? []),owner])] : null
+  const receipt = store.saveArtifact('recovery-receipt',JSON.stringify({
+    jobId:held.key,owner,startedAt,finishedAt:new Date().toISOString(),
+    revision:held.revision,stage:mission.stage,
+    outcome:saved ? 'resume_saved_result' : 'resume_interrupted_role',
+  }))
+  save(current.path,{
+    ...checkpoint,...(resumeFrom && {resumeFrom}),...(cleanupOwners && {cleanupOwners}),receipt,finishedOwner:held.owner,
+    finishedRevision:held.revision,finishedAt:new Date().toISOString(),
+  })
+  return true
 }
 
 export function tick(config, execute=execFileSync, tracker=registeredTracker(config), dispatchPrivate=privateStage) {
   if (privatePi(config)) {
     const store = openStore(config.state,pack,true)
-    const claim = claimTurn(store,config.maxConcurrentExecutions ?? 2,()=>eligibleTurns(config,store))
+    const claim = claimTurn(store,config.maxConcurrentExecutions ?? 2,
+      recovered=>eligibleTurns(config,store,recovered),held=>reclaimExitedTurn(config,store,held))
     if (!claim) return
     return Promise.resolve().then(()=>{
       if (claim.key.startsWith('intake-')) {
         const entry = admissions(store,config).find(item=>'intake-'+item.id===claim.key)
-        if (entry && intakePending(store,entry)) intake(config,store,entry,tracker)
+        if (entry && intakePending(store,entry) && startTurn(store,claim,()=>true))
+          intake(config,store,entry,tracker)
         return
       }
       const selected = activeMissions(store,config).find(saved=>jobId(saved.mission)===claim.key && saved.revision===claim.revision)
@@ -516,14 +667,31 @@ export function tick(config, execute=execFileSync, tracker=registeredTracker(con
 
 function intake(config,store,waiting,tracker) {
   try {
-    if (waiting.request.requiresPreparation) checkMissionPreparation(config)
-    if (waiting.request.issue!==undefined) tracker.verifyIssue(waiting.request.issue)
+    if (waiting.request.requiresPreparation) {
+      const execute=privatePi(config) ? githubReadExecutor(execFileSync,(_operation,read)=>
+        runExternalRead(store,intakeReadScope(config,waiting,'readiness'),config.externalRetry,read)) : undefined
+      checkMissionPreparation(config,'upstream',execute)
+    }
+    if (waiting.request.issue!==undefined) {
+      const verify = () => tracker.verifyIssue(waiting.request.issue)
+      if (privatePi(config)) runExternalRead(store,intakeReadScope(config,waiting),config.externalRetry,verify)
+      else verify()
+    }
     startMission(config,store,waiting.request,waiting.previous,tracker)
   }
   catch (error) {
+    if (error instanceof ExternalRecovery) return
     const message=error instanceof InputError ? error.message : 'Builder intake failed. Check the trusted tracker connection.'
     save(join(store.root,'intake-'+waiting.id+'.error.json'),{message,updatedAt:new Date().toISOString(),nextAttempt:Date.now()+10000})
     if (error.code==='issue_rejected') save(join(store.root,'intake-'+waiting.id+'.rejected'),{message})
+  }
+}
+
+function externalWait({event,scope}) {
+  return {
+    finishedAt:new Date().toISOString(),externalOperation:scope.at(-1),
+    externalBlocked:event.outcome==='blocked',nextAttempt:event.nextAttempt ?? 0,
+    ...(canGrantRetry(event) && {failureId:event.failureId}),
   }
 }
 
@@ -538,14 +706,32 @@ function tickMission(config,{store:sharedStore,mission,revision},execute,dispatc
   const granted = claim ? authorizedRetry(path,data,revision) : data.failureId && existsSync(path+'.retry-'+data.failureId)
   if (claim && claim.retryId!==granted) return
   const paused = data.revision === revision && !granted &&
-    (data.nextAttempt > Date.now() || data.roleBlocked || data.failures >= 3)
+    (data.nextAttempt > Date.now() || data.roleBlocked || data.externalBlocked || data.failures >= 3)
   if (paused && !data.preparationBlocker) return
   const decision = mission.stage === 'approval' ? registeredPlanDecision(config,store,mission) : null
+  if (granted && data.externalBlocked && data.externalOperation) {
+    const scope = externalScope(mission,revision,data.externalOperation)
+    const history = readRecovery(store,scope)
+    const last = history.events.at(-1)
+    if (canGrantRetry(last) && last.failureId===granted)
+      recordRecovery(store,scope,history,{outcome:'retry_granted',time:Math.max(Date.now(),last.time),failureId:granted,...(last.nextAttempt && {nextAttempt:last.nextAttempt})})
+  }
+  const failures=data.revision===revision && (!granted || data.externalBlocked) ? data.failures ?? 0 : 0
   const preparedAdmission = requiresPreparation(store,config,mission)
   if (preparedAdmission && ['approval','implementation','repair','delivery'].includes(mission.stage)) {
     const currentBlocker = data.revision === revision && data.preparationBlocker
     if (mission.stage === 'approval' && !decision.allowed && !currentBlocker) return
-    try { checkMissionPreparation(config,field(readFileSync(store.artifact(mission.ready.file),'utf8'),'Starting commit')) } catch (error) {
+    const readiness=claim ? githubReadExecutor(execFileSync,(operation,read,label)=>
+      runExternalRead(store,externalScope(mission,revision,operation),config.externalRetry,read,Date.now,label)) : undefined
+    try {
+      checkMissionPreparation(config,field(readFileSync(store.artifact(mission.ready.file),'utf8'),'Starting commit'),readiness)
+    } catch (error) {
+      if (claim && error instanceof ExternalRecovery) {
+        if (ownsTurn(sharedStore,claim) && store.revisions()[0]===revision)
+          save(path,{revision,stage:mission.stage,failures,...externalWait(error),
+            ...(data.revision===revision && {cleanupOwners:data.cleanupOwners,resumeFrom:data.resumeFrom})})
+        return
+      }
       if (!(error instanceof InputError)) throw error
       if (data.preparationBlocker !== error.message || data.revision !== revision)
         save(path,{...data,revision,preparationBlocker:error.message,nextAttempt:Date.now()+10000})
@@ -560,11 +746,12 @@ function tickMission(config,{store:sharedStore,mission,revision},execute,dispatc
     if (claim && !paused) save(path,{...data,revision,nextAttempt:Date.now()+10000})
     return
   }
-  const failures=data.revision===revision && !granted ? data.failures ?? 0 : 0
   const run={revision,failures,startedAt:new Date().toISOString(),stage:mission.stage,approvedPlan:mission.plans.at(-1)?.approved ?? null}
   if (claim) {
     if (!startTurn(sharedStore,claim,held=>!readWorkerCheckpoint(config,sharedStore,held.key,held).problem)) return
     run.owner = claim.owner
+    if (data.revision===revision && data.resumeFrom) run.resumeFrom = data.resumeFrom
+    if (data.revision===revision && data.cleanupOwners) run.cleanupOwners = data.cleanupOwners
     if (privateDeliveryStage(mission.stage) && data.revision === revision &&
         (data.roleBlocked || data.deliveryRefreshBlocked)) run.deliveryRefreshBlocked = true
   }
@@ -582,6 +769,16 @@ function tickMission(config,{store:sharedStore,mission,revision},execute,dispatc
       approvedPlan:observed.mission.plans.at(-1)?.approved ?? null,nextAttempt:Date.now()+delay})
   }
   function failed(error) {
+    if (claim && error instanceof ExternalRecovery) {
+      if (!ownsCheckpoint()) return
+      save(path,{
+        ...finishedClaimFields,revision,stage:mission.stage,failures,
+        ...externalWait(error),
+        cleanupOwners:[...new Set([...(run.cleanupOwners ?? []),run.owner])],
+        resumeFrom:error.resumeFrom ?? run.resumeFrom,
+      })
+      return
+    }
     const observed=latest()
     const failure=join(config.state,'failure-'+observed.revision+'.md')
     const failureRecord = {...finishedClaimFields,finishedAt:new Date().toISOString(),revision:observed.revision,stage:observed.mission.stage,failures:(observed.revision===revision?failures:0)+1,
@@ -596,15 +793,29 @@ function tickMission(config,{store:sharedStore,mission,revision},execute,dispatc
         failureRecord.privateAction = failureRecord.error
       }
       if (error.roleBlocked) failureRecord.roleBlocked = true
+      if (error.code==='pi_expired') {
+        failureRecord.roleBlocked=true
+        failureRecord.piRenewal={role:error.piRole,choice:error.piChoice}
+        failureRecord.error=failureRecord.privateAction='Ask the trusted Pi credential owner to renew the registered login. Retry this failure to verify the new login before resuming.'
+      }
       failureRecord.receipt = store.saveArtifact('failure-receipt',JSON.stringify({jobId:jobId(mission),...failureRecord}))
+    }
+    if ((run.resumeFrom || error.resumeFrom) && observed.revision===revision) {
+      const roleReceipt = join(store.root,'private-'+jobId(mission),run.owner+'.json')
+      failureRecord.resumeFrom = existsSync(roleReceipt) ? run.owner : run.resumeFrom
+    }
+    if (claim && observed.revision===revision) {
+      // Ordinary teardown exceptions need the same producer identity as a
+      // killed supervisor, including a session published just before cleanup.
+      failureRecord.cleanupOwners=[...new Set([...(run.cleanupOwners ?? []),run.owner])]
     }
     if (ownsCheckpoint()) save(path,failureRecord)
   }
   if (isDirectPi(config)) {
     const owns = () => !claim || store.revisions()[0] === revision && ownsCheckpoint()
     const operation = postPlan
-      ? dispatchPrivate(config,mission,store,revision,run.owner,owns)
-      : planStage(config,mission,store)
+      ? dispatchPrivate(config,mission,store,revision,run.owner,owns,run.resumeFrom,run.cleanupOwners)
+      : planStage(config,mission,store,run.owner,revision,run.cleanupOwners,owns)
     return operation.then(payload => {
       if (!owns()) return
       const result = payload && changeMission(sharedStore,'record',payload,revision,true,

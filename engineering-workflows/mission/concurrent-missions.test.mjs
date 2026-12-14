@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {execFile,execFileSync,spawn} from 'node:child_process'
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import test from 'node:test'
@@ -11,6 +11,7 @@ import {setTimeout} from 'node:timers/promises'
 import {clientCall} from './client-access.mjs'
 import {activeMissions,changeMission,scopedStore} from './controller.mjs'
 import {claimTurn,executionQueue,ownsTurn,releaseTurn,startTurn} from './execution-queue.mjs'
+import {runExternalRead} from './recovery-state.mjs'
 import {implementationApproval} from './implementation-approval.mjs'
 import {configuration,tick} from './service.mjs'
 import {digest,openStore} from './store.mjs'
@@ -61,6 +62,31 @@ test('concurrent intake preserves request identities, latest mission revisions a
   for (const {mission} of active) assert.equal(effectiveApproval(store,mission,'merge').allowed,true)
   saveApprovalSettings(store,config.repository,{plan:false,merge:false},config.projectId)
   for (const {mission} of active) assert.equal(effectiveApproval(store,mission,'merge').allowed,false)
+})
+
+test('an exhausted intake read remains diagnosable and authorizes one retry',async t=>{
+  const {config} = fixture(t)
+  config.externalRetry = {version:1,delaysSeconds:[]}
+  const request = {repository:config.repository,issue:7,requestId:'recovery-7',markdown:'Check issue 7.'}
+  const {missionId} = clientCall(config,false,'submit_mission',request)
+  const lookup = () => clientCall(config,false,'mission_status',{missionId})
+  const tracker = {verifyIssue(){ throw Object.assign(new Error('synthetic secret'),{code:'ETIMEDOUT'}) }}
+  await tick(config,undefined,tracker)
+  const failed = lookup()
+  assert.equal(failed.stage,'blocked')
+  assert.equal(failed.recovery.operation,'verify_issue')
+  assert.equal(failed.recovery.history.at(-1).operation,'verify_issue')
+  assert.equal(failed.recovery.history.at(-1).reason,'network_failure')
+  assert.equal(JSON.stringify(failed).includes('synthetic secret'),false)
+  const args = {missionId,expectedRevision:failed.revision,failureId:failed.recovery.failureId}
+  assert.throws(()=>clientCall({...config,clientPermissions:['read']},false,'retry_mission',args))
+  clientCall(config,false,'retry_mission',args)
+  assert.throws(()=>clientCall(config,false,'retry_mission',args),{code:'stale_revision'})
+  await tick(config,undefined,{verifyIssue(){}})
+  const resumed = lookup()
+  assert.equal(resumed.revision,1)
+  assert.equal(resumed.recovery.state,'succeeded')
+  assert.ok(resumed.recovery.history.some(event=>event.reason==='network_failure'))
 })
 
 test('two independent intake processes cannot reserve the same ticket',async t=>{
@@ -128,6 +154,26 @@ test('durable FIFO, configured capacity, release and stale owners',async t=>{
   await releaseTurn(store,third)
 })
 
+test('reclaims an exited claim in order and fences the superseded owner',async t=>{
+  const {store} = fixture(t)
+  const entry = new URL('./execution-queue.mjs',import.meta.url).href
+  const candidates = ['first','second'].map(key=>({key,revision:1}))
+  const program = `const {claimTurn}=await import(process.argv[1])
+    const store={root:process.argv[2]}
+    const candidates=JSON.parse(process.argv[3])
+    process.stdout.write(JSON.stringify(claimTurn(store,1,()=>candidates)))`
+  const result = await promisify(execFile)(process.execPath,
+    ['--input-type=module','-e',program,entry,store.root,JSON.stringify(candidates)])
+  const prior = JSON.parse(result.stdout)
+  const replacement = claimTurn(store,1,()=>candidates,()=>false)
+  assert.equal(replacement.key,prior.key)
+  assert.equal(replacement.sequence,prior.sequence)
+  assert.notEqual(replacement.owner,prior.owner)
+  assert.equal(ownsTurn(store,prior),false)
+  assert.equal(await releaseTurn(store,prior),false)
+  assert.equal(claimTurn(store,1,()=>candidates),null)
+})
+
 test('independent processes share the same capacity and admission claims',async t=>{
   const {config,store} = fixture(t)
   const entry = new URL('./execution-queue.mjs',import.meta.url).href
@@ -154,6 +200,77 @@ function implementationFixture(store,config,root,issue) {
     notes:[],plans:[{file,approved:file}],candidates:[],delivery:[],round:0,failedRepairs:0})
   return 'job-'+config.projectId+'-'+issue+'-'+issue
 }
+
+test('a killed worker releases its turn through the restarted service',async t=>{
+  const {config,store,root}=fixture(t)
+  config.maxConcurrentExecutions=1
+  const first=implementationFixture(store,config,root,1)
+  implementationFixture(store,config,root,2)
+  const service=new URL('./service.mjs',import.meta.url).href
+  const program=`const {tick}=await import(process.argv[1])
+    const config=JSON.parse(process.argv[2])
+    await tick(config,undefined,{},async (_config,mission)=>{
+      process.stdout.write(String(mission.number))
+      await new Promise(()=>setInterval(()=>{},1000))
+    })`
+  const worker=spawn(process.execPath,['--input-type=module','-e',program,service,JSON.stringify(config)],
+    {stdio:['ignore','pipe','inherit']})
+  t.after(()=>worker.kill('SIGKILL'))
+  const closed=once(worker,'exit')
+  await Promise.race([
+    once(worker.stdout,'data').then(([chunk])=>assert.equal(chunk.toString(),'1')),
+    closed.then(()=>assert.fail('Worker exited before dispatch')),
+  ])
+  const orphan=executionQueue(store).turns.find(turn=>turn.owner)
+  assert.ok(orphan.started)
+  assert.equal(tick(config,undefined,{},async()=>assert.fail('live worker duplicated')),undefined)
+  worker.kill('SIGKILL')
+  assert.equal((await closed)[1],'SIGKILL')
+  const observed=[]
+  const resume=async (_config,mission,_store,_revision,owner,owns,_resumeFrom,cleanupOwners)=>{
+    if (mission.number===1) assert.deepEqual(cleanupOwners,[orphan.owner])
+    assert.ok(owns())
+    assert.notEqual(owner,orphan.owner)
+    assert.equal(await releaseTurn(store,orphan,()=>true),false)
+    observed.push(mission.number)
+  }
+  await tick(config,undefined,{},resume)
+  await tick(config,undefined,{},resume)
+  assert.deepEqual(observed,[1,2])
+  const checkpoint=JSON.parse(readFileSync(join(store.root,first+'.json'),'utf8'))
+  assert.notEqual(checkpoint.finishedOwner,orphan.owner)
+  assert.ok(readdirSync(store.root).some(file=>file.startsWith('recovery-receipt-')))
+})
+
+test('external backoff carries the completed role owner into the next tick', async t=>{
+  const {config,store,root}=fixture(t)
+  config.externalRetry={version:1,delaysSeconds:[1]}
+  implementationFixture(store,config,root,1)
+  const clock=Date.now()
+  const now=t.mock.method(Date,'now',()=>clock)
+  const scope=[config.projectId,1,1,'implementation','a'.repeat(64)]
+  let completed
+  await tick(config,undefined,{},async (_config,_mission,_store,_revision,owner)=>{
+    completed=owner
+    runExternalRead(store,scope,config.externalRetry,()=>{
+      throw Object.assign(new Error('Temporary read failure'),{code:'ETIMEDOUT'})
+    })
+  })
+  const job=JSON.parse(readFileSync(join(store.root,'job-'+config.projectId+'-1-1.json'),'utf8'))
+  assert.equal(job.failures,0)
+  assert.equal(job.nextAttempt,clock+1000)
+  assert.deepEqual(executionQueue(store).turns,[])
+  assert.equal(tick(config,undefined,{},async()=>assert.fail('dispatched during backoff')),undefined)
+  now.mock.mockImplementation(()=>clock+1000)
+  let resumed=false
+  await tick(config,undefined,{},async (_config,_mission,_store,_revision,owner,_owns,_resumeFrom,cleanupOwners)=>{
+    assert.notEqual(owner,completed)
+    assert.deepEqual(cleanupOwners,[completed])
+    assert.equal(runExternalRead(store,scope,config.externalRetry,()=>true),true)
+    resumed=true
+  })
+  assert.equal(resumed,true)
+})
 
 function privateStageFixture(store,config,root,stage) {
   const job=implementationFixture(store,config,root,1)
@@ -782,4 +899,234 @@ test('the registered supervisor drains and restarts with queued fixture missions
     return {pid,turns:executionQueue(store).turns}
   })
   t.diagnostic(JSON.stringify({transition:'controlled supervisor restart',before,after}))
+})
+
+test('an admission with renewed GitHub access requires a single authorized recheck',async t=>{
+  const {config,store}=fixture(t)
+  const {missionId}=clientCall(config,false,'submit_mission',{
+    repository:config.repository,issue:7,requestId:'restore-access',markdown:'Recover the same issue.',
+  })
+  const status=()=>clientCall(config,false,'mission_status',{missionId})
+  let calls=0,renewed=false
+  const tracker={verifyIssue(issue){
+    assert.equal(issue,7)
+    calls++
+    if (!renewed) throw Object.assign(new Error('private diagnostic'),{stderr:'gh: bad credentials (HTTP 401)'})
+  }}
+  await tick(config,undefined,tracker)
+  const blocked=status()
+  assert.match(blocked.blocker,/credential owner/)
+  assert.equal(blocked.recovery.history.at(-1).reason,'access_denied')
+  assert.deepEqual(executionQueue(store).turns,[])
+  renewed=true
+  await tick(config,undefined,tracker)
+  assert.equal(calls,1)
+  const grant={missionId,expectedRevision:blocked.revision,failureId:blocked.recovery.failureId}
+  assert.throws(()=>clientCall({...config,clientPermissions:['read']},false,'retry_mission',grant),{code:'denied'})
+  clientCall(config,false,'retry_mission',grant)
+  assert.throws(()=>clientCall(config,false,'retry_mission',grant),{code:'stale_revision'})
+  await tick(config,undefined,tracker)
+  assert.equal(calls,2)
+  assert.equal(status().jobId,'101-7-1')
+  assert.equal(status().recovery.state,'succeeded')
+  assert.ok(status().recovery.history.some(event=>event.reason==='access_denied'))
+})
+
+for (const code of [401,403,504]) {
+  test('one external grant before dispatch after HTTP '+code,async t=>{
+    const {config,store,root}=fixture(t)
+    config.externalRetry={version:1,delaysSeconds:[]}
+    implementationFixture(store,config,root,1)
+    const selector={repository:config.repository,issue:1}
+    const status=()=>clientCall(config,false,'mission_status',selector)
+    let calls=0,renewed=false
+    const scope=[101,1,1,'implementation','b'.repeat(64)]
+    const run=()=>tick(config,undefined,{},async ()=>{
+      runExternalRead(store,scope,config.externalRetry,()=>{
+        calls++
+        if (!renewed) throw Object.assign(new Error('failed'),{stderr:'gh: unavailable (HTTP '+code+')'})
+      })
+    })
+    await run()
+    const blocked=status()
+    assert.equal(blocked.worker.failures,0)
+    assert.ok(blocked.worker.failureId)
+    if (code!==504) assert.match(blocked.blocker,/credential owner/)
+    renewed=true
+    await run()
+    assert.equal(calls,1)
+    const grant={...selector,expectedRevision:blocked.revision,failureId:blocked.worker.failureId}
+    const retry=()=>clientCall(config,false,'retry_mission',grant)
+    retry()
+    assert.throws(retry,{code:'stale_revision'})
+    assert.equal(executionQueue(store).turns.length,1)
+    await run()
+    assert.equal(calls,2)
+    assert.equal(status().worker.failures,0)
+    assert.equal(status().recoveryHistory[0].history.at(-1).outcome,'succeeded')
+    assert.throws(retry,{code:'stale_revision'})
+  })
+}
+
+test('a granted external retry keeps capacity free until the provider deadline',async t=>{
+  const {config,store,root}=fixture(t)
+  config.externalRetry={version:1,delaysSeconds:[]}
+  implementationFixture(store,config,root,1)
+  const selector={repository:config.repository,issue:1}
+  let now=Date.now(),calls=0
+  t.mock.method(Date,'now',()=>now)
+  const run=()=>tick(config,undefined,{},async ()=>{
+    runExternalRead(store,[101,1,1,'implementation','c'.repeat(64)],config.externalRetry,()=>{
+      if (++calls===1) throw Object.assign(new Error('throttled'),{stdout:'HTTP/2 429\r\nRetry-After: 60\r\n\r\n'})
+    })
+  })
+  await run()
+  const blocked=clientCall(config,false,'mission_status',selector)
+  const grant=()=>clientCall(config,false,'retry_mission',{...selector,expectedRevision:blocked.revision,
+    failureId:blocked.worker.failureId})
+  const dir=join(store.root,readdirSync(store.root).find(name=>name.endsWith('-events')))
+  const path=join(dir,readdirSync(dir).find(name=>name.endsWith('-1.json')))
+  const saved=readFileSync(path)
+  writeFileSync(path,JSON.stringify({...JSON.parse(saved),attempts:0}))
+  assert.throws(grant,{code:'invalid_recovery'})
+  writeFileSync(path,saved)
+  grant()
+  assert.equal(executionQueue(store).turns.length,0)
+  const waiting=clientCall(config,false,'mission_status',selector)
+  assert.equal(waiting.stage,'waiting_for_external_service')
+  assert.equal(waiting.recovery.intervention,null)
+  assert.equal(waiting.recovery.nextRetryAt,now+60000)
+  now+=59999
+  await run()
+  assert.equal(calls,1)
+  assert.equal(executionQueue(store).turns.length,0)
+  now++
+  await run()
+  assert.equal(calls,2)
+})
+
+for (const phase of ['wait','blocker','preflight wait']) test('orphan restores a journaled '+phase+' before another dispatch',async t=>{
+  const exhausted=phase==='blocker'
+  const {config,store,root}=fixture(t)
+  implementationFixture(store,config,root,1)
+  config.externalRetry={version:1,delaysSeconds:exhausted?[]:[60]}
+  const program=`
+    const {tick}=await import(process.argv[1])
+    const {runExternalRead}=await import(process.argv[2])
+    const config=JSON.parse(process.argv[3])
+    const interrupt=store=>{
+      const scope=key=>[101,1,1,'implementation',key.repeat(64)]
+      runExternalRead(store,scope('a'),undefined,()=>true)
+      try {
+        runExternalRead(store,scope('b'),config.externalRetry,()=>{
+          throw Object.assign(new Error('lost'),{code:'ETIMEDOUT'})
+        },Date.now,'pr_view')
+      } catch { process.kill(process.pid,'SIGKILL') }
+    }
+    if (process.argv[4]==='preflight wait') {
+      const {claimTurn}=await import(new URL('./execution-queue.mjs',process.argv[1]))
+      const {openStore}=await import(new URL('./store.mjs',process.argv[1]))
+      const store=openStore(config.state,process.cwd(),false)
+      if (claimTurn(store,1,()=>[{key:'101-1-1',revision:1}])) interrupt(store)
+    } else await tick(config,undefined,{},async (_config,mission,store)=>interrupt(store))`
+  const worker=spawn(process.execPath,['--input-type=module','-e',program,new URL('./service.mjs',import.meta.url).href,
+    new URL('./recovery-state.mjs',import.meta.url).href,JSON.stringify(config),phase],{stdio:'inherit'})
+  assert.equal((await once(worker,'exit'))[1],'SIGKILL')
+  let calls=0
+  const run=()=>tick(config,undefined,{},async()=>{calls++})
+  await run()
+  assert.equal(calls,0)
+  assert.deepEqual(executionQueue(store).turns,[])
+  const status=clientCall(config,false,'mission_status',{repository:config.repository,issue:1})
+  assert.equal(status.recovery.operation,'pr_view')
+  assert.equal(status.recovery.state,exhausted?'blocked':'waiting_for_external_service')
+  if (exhausted) {
+    assert.ok(status.worker.failureId)
+    await run()
+    assert.equal(calls,0)
+  } else {
+    t.mock.method(Date,'now',()=>status.recovery.nextRetryAt)
+    await run()
+    assert.equal(calls,1)
+  }
+})
+
+test('a failed disposable teardown retains its producer across an authorized service retry',async t=>{
+  const {config,store,root}=fixture(t)
+  implementationFixture(store,config,root,1)
+  const {deliveryHandoff}=await import('./private-delivery.mjs')
+  const {privateStageFailure}=await import('./private-stage.mjs')
+  const {planningSessionMatches}=await import('./pi-planning.mjs')
+  const input={pr:'https://github.com/example/project/pull/2',candidate:'a'.repeat(40)}
+  const run=(mission,owner,launch)=>deliveryHandoff({mission,store,revision:1,owner,settings:{}},'pr',input,launch)
+  let producer
+  await tick(config,undefined,{},async (_config,mission,_store,_revision,owner)=>{
+    producer=owner
+    try {
+      await run(mission,owner,(_,save)=>{
+        save('**PR:** '+input.pr+'\n**Head:** '+input.candidate)
+        throw new Error('remove container')
+      })
+    } catch (error) { throw privateStageFailure(error,'Confirm teardown.') }
+  })
+  const status=clientCall(config,false,'mission_status',{repository:config.repository,issue:1})
+  clientCall(config,false,'retry_mission',{repository:config.repository,issue:1,expectedRevision:1,failureId:status.worker.failureId})
+  let cleanup,handoff
+  await tick(config,undefined,{},async (_config,mission,_store,_revision,owner,_owns,_resumeFrom,owners)=>{
+    cleanup=owners
+    handoff=(await run(mission,owner,()=>assert.fail('relaunched saved summary'))).handoff
+  })
+  assert.deepEqual(cleanup,[producer])
+  assert.equal(JSON.parse(readFileSync(store.artifact(handoff))).session,producer)
+  const requested={provider:'openai-codex',model:'fixture'}
+  assert.equal(planningSessionMatches({session:producer,roleChoice:digest(JSON.stringify(requested))},cleanup,requested),true)
+})
+
+test('Pi expiry blocks the mission until a fresh provider mount passes login verification',async t=>{
+  const {roleSession}=await import('../builder/role-session.mjs')
+  const {config,store,root}=fixture(t)
+  implementationFixture(store,config,root,1)
+  config.authVolume='renewal-fixture'
+  config.piImage='fixture'
+  const binary=join(root,'docker')
+  const old=process.env.PATH
+  process.env.PATH=root+':'+old
+  t.after(()=>{process.env.PATH=old})
+  writeFileSync(binary,`#!/bin/sh
+case "$*" in
+  *role-prompt*md) cat >/dev/null ;;
+  *pi-session.mjs*) echo '{"failure":"private-marker","expired":true}' ;;
+  *renewal-fixture*auth.json*)
+    test -f "${root}/renewed" || exit 1
+    exec node "${root}/smoke.mjs" ;;
+  *) exit 2 ;;
+esac`,{mode:0o755})
+  writeFileSync(join(root,'smoke.mjs'),`
+    import {createInterface} from 'node:readline'
+    for await (const line of createInterface({input:process.stdin})) {
+      const req=JSON.parse(line)
+      const data=req.type==='get_available_models'?{models:[{provider:'openai-codex',id:'gpt-6.2-sol'}]}:
+        {provider:req.provider,id:req.modelId}
+      console.log(JSON.stringify({type:'response',success:true,id:req.id,data}))
+      if (req.type==='prompt') console.log(JSON.stringify({type:'agent_end',messages:[
+        {role:'assistant',stopReason:'stop',content:[{type:'text',text:'OK'}]}]}))
+    }`)
+  let calls=0
+  const dispatch=async (...args)=>{
+    calls++
+    if (calls===1) await roleSession('reader','/tmp','test',null,args[4],'implement',
+      {provider:'openai-codex',model:'gpt-6.2-sol'})
+  }
+  await tick(config,undefined,{},dispatch)
+  const status=clientCall(config,false,'mission_status',{repository:config.repository,issue:1})
+  assert.match(status.blocker,/trusted Pi credential owner/)
+  assert.doesNotMatch(JSON.stringify(status),/private-marker/)
+  const grant=()=>clientCall(config,false,'retry_mission',{repository:config.repository,issue:1,expectedRevision:1,failureId:status.worker.failureId})
+  assert.throws(grant,/Authenticated role smoke failed/)
+  await tick(config,undefined,{},dispatch)
+  assert.equal(calls,1)
+  writeFileSync(join(root,'renewed'),'ok')
+  grant()
+  await tick(config,undefined,{},dispatch)
+  assert.equal(calls,2)
 })

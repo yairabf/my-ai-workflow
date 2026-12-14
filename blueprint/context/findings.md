@@ -220,3 +220,19 @@ Local verification on base `7b5c5c6` passed all 73 tests in builder `handoff` an
 **Why it matters:** Each overview row independently enumerates and parses the whole admission history twice. It also recomputes fallback queue positions for the entire backlog. Project status reads and subscription polls perform this work synchronously. A local registered status fixture with 20, 40, and 80 queued admissions took median times of 38, 114, and 474 milliseconds respectively over three reads at each size.
 **Suggested fix:** Read admissions once per overview, index them by mission ID and compute fallback intake positions before mapping the rows. Preserve the existing eligibility and visible queue order. No current behavior needs to change.
 **Resolution:**
+
+### F-91 [P2] open - The project overview counts ineligible intake as queued
+
+**File:** engineering-workflows/mission/client-access.mjs:318-332
+**Found:** 2026-12-14 by /audit independent current (scope: current, lenses: quality, tests)
+**Why it matters:** A journaled intake wait creates no intake error file. With two active missions, the fallback queue calculation includes this admission after the supervisor releases its turn. The overview reports queued with a position even while the stage says waiting_for_external_service. Exhausted requests can also occupy a displayed position. The scheduler itself skips those admissions.
+**Suggested fix:** Use the eligibility list already computed by selectedStatus to filter fallback positions. Test a waiting intake and an eligible sibling in the project overview.
+**Resolution:**
+
+### F-92 [P2] open - One transient failure makes later status reads replay every successful poll
+
+**File:** engineering-workflows/mission/recovery-state.mjs:395-409
+**Found:** 2026-12-14 by /audit independent current (scope: current, lenses: performance, tests)
+**Why it matters:** The clean cursor shortcut works until an operation records its first failure. The hasFailures flag then stays true. Even after recovery, every status read reopens all events for that operation and includes all later routine polling successes in its response. The bounded read test uses only clean histories. The recovered failure test checks correctness without a polling tail.
+**Suggested fix:** Retain the failure sequence and its resolving success in the status index so clean subsequent polls need no full replay. Preserve the complete append-only journal. Extend the read-count fixture with a recovered failure followed by 100 successful polls.
+**Resolution:**

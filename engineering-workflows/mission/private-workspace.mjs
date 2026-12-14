@@ -33,25 +33,34 @@ const isolation = ['--pull=never','--read-only','--network=none','--cap-drop=ALL
   '--security-opt=no-new-privileges','--tmpfs','/projects:ro','--tmpfs','/home/openhands/.openhands:ro',
   '--tmpfs','/tmp:mode=1777','-w','/workspace',
   '-e','HOME=/tmp','-e','GIT_CONFIG_NOSYSTEM=1','-e','GIT_NO_REPLACE_OBJECTS=1']
-export function workspace(image,volume='ew-private-'+randomUUID()) {
+export function workspace(image,volume='ew-private-'+randomUUID(),disposableOwner) {
   const name = volume+'-role'
   // Keep Docker from copying the image mount point over the prepared volume.
   const mount = 'type=volume,source='+volume+',target=/workspace,volume-nocopy'
-  const restricted = [...isolation,'--user','65534:65534']
-  const one = (command,input,...args) => docker(['run','--rm','-i',...restricted,'--mount',mount,
+  const label = disposableOwner ? ['--label','ew.disposable-owner='+disposableOwner] : []
+  const restricted = [...isolation,'--user','65534:65534',...label]
+  const run = (mountSpec,command,input,...args) => docker(['run','--rm','-i',...restricted,'--mount',mountSpec,
     '--entrypoint','sh',image,'-ec',command,'sh',...args],input)
+  const one = (command,input,...args) => run(mount,command,input,...args)
   const exec = command => docker(['exec',name,'sh','-ec',command]).toString().trim()
   return {
     volume,name,exec,
     initialize(pack,head,branch) {
       requireInput(/^[a-f0-9]{40}$/.test(head),'Invalid workspace commit.')
-      docker(['volume','create',volume])
-      docker(['run','--rm',...isolation,'--cap-add=CHOWN','--user','0:0','--mount',mount,
+      docker(['volume','create',...(disposableOwner ? ['--label','ew.disposable-owner='+disposableOwner] : []),volume])
+      docker(['run','--rm',...isolation,...label,'--cap-add=CHOWN','--user','0:0','--mount',mount,
         '--entrypoint','chown',image,'65534:65534','/workspace'])
       one('git init -q && git index-pack --stdin && git fsck --strict && git checkout -qb "$2" "$1" && git config user.name "Mission developer" && git config user.email "developer@localhost"',pack,head,branch)
     },
-    start(write) {
-      docker(['run','-d',...restricted,'--mount',mount+(write?'':',readonly'),'--name',name,'--entrypoint','sleep',image,'infinity'])
+    validateResumed(head,branch) {
+      docker(['volume','inspect',volume])
+      requireInput(!docker(['ps','-aq','--filter','volume='+volume]).toString().trim(),
+        'The interrupted workspace still has an attached container.')
+      run(mount+',readonly','test "$(git branch --show-current)" = "$2" && git merge-base --is-ancestor "$1" HEAD && git fsck --strict',
+        undefined,head,branch)
+    },
+    start(write,owner) {
+      docker(['run','-d',...restricted,'--mount',mount+(write?'':',readonly'),'--name',name,...(owner ? ['--label','ew.owner='+owner] : []),'--entrypoint','sleep',image,'infinity'])
       const [info] = JSON.parse(docker(['inspect',name]))
       const mounts = info.Mounts.filter(m=>m.Type!=='tmpfs')
       requireInput(mounts.length===1 && mounts[0].Name===volume && mounts[0].Destination==='/workspace' &&
@@ -70,4 +79,14 @@ export function workspace(image,volume='ew-private-'+randomUUID()) {
     },
     remove() { docker(['volume','rm',volume]) },
   }
+}
+
+// Only read-only role resources carry the disposable-owner label. Writable
+// implementation volumes are recovered through their pinned receipt instead.
+export function cleanupDisposableRole(owner, execute=docker) {
+  requireInput(/^[a-f0-9-]{36}$/.test(owner),'Invalid owner for role cleanup.')
+  const containers = execute(['ps','-aq','--filter','label=ew.disposable-owner='+owner]).toString().trim()
+  if (containers) execute(['rm','-f',...containers.split(/\s+/)])
+  const volumes = execute(['volume','ls','-q','--filter','label=ew.disposable-owner='+owner]).toString().trim()
+  if (volumes) execute(['volume','rm',...volumes.split(/\s+/)])
 }

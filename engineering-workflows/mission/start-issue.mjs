@@ -29,8 +29,13 @@ export function registeredTracker(config) {
   const api = (...args) => JSON.parse(registeredGh(config, 'api', ...args))
   const repository = 'repos/'+config.repository
   const endpoint = repository+'/issues'
+  const issueRead = privatePi(config) ? endpoint => {
+    const output = registeredGh(config,'api',endpoint,'--hostname','github.com','--include')
+    const separator = /^HTTP\/\S+ \d{3}[^\r\n]*\r?\n(?:[^\r\n]+\r?\n)*\r?\n/.exec(output)
+    return JSON.parse(separator ? output.slice(separator[0].length) : output)
+  } : endpoint => api(endpoint,'--hostname','github.com')
   const verify = () => {
-    const project = api(repository,'--hostname','github.com')
+    const project = issueRead(repository)
     if (!Number.isSafeInteger(project?.id) || typeof project.full_name!=='string')
       throw new Error('Tracker repository lookup was incomplete.')
     if (project.id !== config.projectId || project.full_name?.toLowerCase() !== config.repository)
@@ -59,7 +64,7 @@ export function registeredTracker(config) {
       }
       verify()
       let issue
-      try { issue=api(endpoint+'/'+number,'--hostname','github.com') }
+      try { issue=issueRead(endpoint+'/'+number) }
       catch (error) {
         if (/\(HTTP (404|410)\)/.test(String(error.stderr))) throw new InputError('Issue unavailable in the registered repository.','issue_rejected')
         throw error

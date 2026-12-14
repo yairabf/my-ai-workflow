@@ -22,6 +22,15 @@ const fingerprint = value => createHash('sha256').update(JSON.stringify(value)).
 const invalid = message => new InputError(message,'invalid_input')
 const smoke = fileURLToPath(new URL('./initialization-smoke.mjs',import.meta.url))
 
+export function authenticatedSmoke(config,choices) {
+  try {
+    return JSON.parse(execFileSync(process.execPath,[smoke],{encoding:'utf8',
+      input:JSON.stringify({config,choices}),stdio:['pipe','pipe','pipe']}))
+  } catch {
+    throw invalid('Authenticated role smoke failed. Verify the registered Pi environment, provider login and model selections.')
+  }
+}
+
 export function runtimeSnapshot(config,report) {
   const {checkout} = report.registration
   const root = initializationDirectory(config)
@@ -83,9 +92,7 @@ function changeRuntime(config,report,action,expected,value,directory) {
   if (action === 'confirm-execution') {
     if (!report.execution.ready || !runtime.models) throw invalid('Resolve execution readiness gaps before the authenticated role smoke.')
     if (!runtime.executionEvidence) {
-      let evidence
-      try { evidence = JSON.parse(execFileSync(process.execPath,[smoke],{encoding:'utf8',input:JSON.stringify({config,choices:runtime.models}),stdio:['pipe','pipe','pipe']})) }
-      catch { throw invalid('Authenticated role smoke failed. Verify the registered Pi environment, provider login and model selections.') }
+      const evidence = authenticatedSmoke(config,runtime.models)
       publish(directory,'execution-'+runtime.executionId+'.json',JSON.stringify(evidence))
     }
   } else if (action === 'confirm-delivery') {

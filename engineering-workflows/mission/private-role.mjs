@@ -1,6 +1,7 @@
+import {ExternalRecovery} from './recovery-state.mjs'
 import {parseRegressionEvidence} from './regression.mjs'
 import {execFileSync} from 'node:child_process'
-import {existsSync,mkdirSync,readFileSync,realpathSync} from 'node:fs'
+import {existsSync,mkdirSync,readFileSync,readdirSync,realpathSync} from 'node:fs'
 import {join} from 'node:path'
 import {roleInputs} from '../builder/mission-role.mjs'
 import {roleSession} from '../builder/role-session.mjs'
@@ -53,7 +54,7 @@ async function provider(ctx,space,role,prompt,receipt) {
   const requested=settings.models[role]
   requireInput(requested?.provider==='openai-codex','Check the authenticated role model.')
   const observations=[]
-  docker(['run','-d',...providerOptions(config),'--entrypoint','sleep','--name',reader,config.piImage,'infinity'])
+  docker(['run','-d',...providerOptions(config),'--entrypoint','sleep','--name',reader,'--label','ew.owner='+owner,config.piImage,'infinity'])
   try {
     const staging=stageProvider(docker,reader)
     const diff = role === 'review' ? reviewDiff(space.exec('git diff '+ctx.base+' HEAD')) : null
@@ -142,7 +143,7 @@ function teardown(space, receipt, remove=false) {
 
 function verify(ctx,pack,sha,branch,tests,receipt) {
   requireInput(Array.isArray(tests) && tests.length && tests.every(x=>typeof x==='string' && x.trim()),'Missing checks.')
-  const space=workspace(ctx.config.image)
+  const space=workspace(ctx.config.image,undefined,ctx.owner)
   receipt.operation='restore candidate'
   receipt.candidate=sha
   receipt.results=[]
@@ -170,7 +171,7 @@ function verify(ctx,pack,sha,branch,tests,receipt) {
 }
 
 function candidate(ctx,space,output,root,head,branch,receipt) {
-  const {mission,approval,base}=ctx
+  const {base}=ctx
   receipt.operation='parse implementation handoff'
   const {sha,tests}=JSON.parse(output)
   receipt.operation='validate clean candidate and ancestry'
@@ -179,12 +180,80 @@ function candidate(ctx,space,output,root,head,branch,receipt) {
   receipt.operation="save candidate checkpoint"
   ctx.guard()
   checkpoint(root,sha,pack,{...receipt,base,results})
+  return candidatePayload(ctx,root,branch,sha,results)
+}
+
+function rolePayload(ctx,space,output,root,head,branch,receipt) {
+  if (receipt.role==='implement') return candidate(ctx,space,output,root,head,branch,receipt)
+  requireInput(field(output,'Candidate')===head,'Review subject differs.')
+  if (receipt.role==='review') requireInput(field(output,'Base commit')===ctx.base,'Review base differs.')
+  return [receipt.role==='review'?'review':'worker-evidence',output]
+}
+
+function candidatePayload({mission,approval},root,branch,sha,results) {
   const previous=mission.candidates.at(-1)
   const document=[issueUrl(mission),'**Target:** '+mission.repository,'**Approved plan:** '+approval.approved,
     '**Branch:** '+branch,'**Worktree:** '+root,'**Candidate commit:** '+sha,
     '## Verification',JSON.stringify(results)]
   if (previous) document.push('## Repair details',previous.sha+' '+repairEvidence(previous))
   return [previous?'repair':'candidate',document.join('\n')]
+}
+
+function recoveredCandidate(ctx,root,head,branch) {
+  const {resumeFrom,revision,mission,base,approval,settings} = ctx
+  if (!resumeFrom) return null
+  const receipts = readdirSync(root).filter(name=>/^[a-f0-9]{40}\.json$/.test(name))
+    .map(name=>JSON.parse(readFileSync(join(root,name),'utf8')))
+    .filter(saved=>saved.owner===resumeFrom && saved.revision===revision)
+  if (!receipts.length) return null
+  requireInput(receipts.length===1,'Multiple candidate checkpoints match the interrupted role.')
+  const [saved] = receipts
+  requireInput(saved.stage===mission.stage && saved.role==='implement' && saved.base===base &&
+    saved.head===head && saved.branch===branch && saved.revokedAt &&
+    saved.approval?.digest===approval.digest && saved.approval?.decisionRevision===approval.decisionRevision &&
+    saved.executionId===settings.executionId && saved.deliveryId===settings.deliveryId &&
+    Array.isArray(saved.results) && saved.results.length &&
+    saved.results.every(result=>result.sha===saved.sha && result.exit===0 && typeof result.command==='string'),
+  'The interrupted candidate checkpoint does not match the current approved role.')
+  snapshot(root,saved.sha)
+  ctx.guard()
+  return {saved,payload:candidatePayload(ctx,root,branch,saved.sha,saved.results)}
+}
+
+function publishRoleResult(ctx,root,receipt,payload) {
+  record(structuredClone(ctx.mission),...payload,ctx.store)
+  const result=ctx.store.saveArtifact('stage-output',payload[1])
+  const file=ctx.store.saveArtifact('receipt',JSON.stringify({...receipt,result,finishedAt:new Date().toISOString()}))
+  requireInput(publish(root,'result-'+ctx.revision+'.json',JSON.stringify({file,kind:payload[0],result})),
+    'Private result already exists.')
+}
+
+function removeOwnedContainer(name,owner) {
+  const ids = docker(['ps','-aq','--filter','name=^/'+name+'$']).toString().trim().split('\n').filter(Boolean)
+  if (!ids.length) return
+  requireInput(ids.length === 1,'The interrupted container identity is ambiguous.')
+  const [info] = JSON.parse(docker(['inspect',ids[0]]))
+  requireInput(info.Name === '/'+name && info.Config.Labels?.['ew.owner'] === owner,
+    'Verify the interrupted container owner before resuming.')
+  docker(['rm','-f',info.Id])
+}
+
+function interruptedWorkspace(ctx,root,head,branch,createWorkspace) {
+  const owner = ctx.resumeFrom
+  requireInput(/^[a-f0-9-]{36}$/.test(owner),'Invalid interrupted role owner.')
+  const prior = JSON.parse(readFileSync(join(root,owner+'.json'),'utf8'))
+  requireInput(prior.owner === owner && prior.revision === ctx.revision && prior.stage === ctx.mission.stage &&
+    prior.base === ctx.base && prior.head === head && prior.branch === branch &&
+    prior.approval?.digest === ctx.approval.digest && prior.approval?.decisionRevision === ctx.approval.decisionRevision &&
+    prior.executionId === ctx.settings.executionId && prior.deliveryId === ctx.settings.deliveryId &&
+    /^ew-private-[a-f0-9-]{36}$/.test(prior.volume),
+    'The interrupted workspace does not match the current mission and approved plan.')
+  const space = createWorkspace(ctx.config.image,prior.volume)
+  ctx.guard()
+  removeOwnedContainer('ew-private-provider-'+owner,owner)
+  removeOwnedContainer(space.name,owner)
+  space.validateResumed(head,branch)
+  return space
 }
 
 export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspace) {
@@ -201,16 +270,54 @@ export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspa
     const prior=JSON.parse(ctx.read(file))
     const document=ctx.read(result)
     requireInput(prior.revision===revision && prior.stage===mission.stage && prior.base===base &&
-      prior.approval.digest===approval.digest && prior.executionId===settings.executionId &&
+      prior.approval.digest===approval.digest && prior.approval.decisionRevision===approval.decisionRevision &&
+      prior.executionId===settings.executionId &&
       prior.deliveryId===settings.deliveryId && prior.result===result && prior.revokedAt,
       'Saved result does not match this mission.')
     if (write) snapshot(root,field(document,'Candidate commit'))
+    ctx.guard()
+    if (prior.volume && /^ew-private-[a-f0-9-]{36}$/.test(prior.volume) &&
+        docker(['volume','ls','-q','--filter','name=^'+prior.volume+'$']).toString().trim() === prior.volume) {
+      requireInput(!docker(['ps','-aq','--filter','volume='+prior.volume]).toString().trim(),
+        'Confirm cleanup of the completed role workspace before resuming.')
+      docker(['volume','rm',prior.volume])
+    }
     ctx.guard()
     return [kind,document]
   }
   const previous=mission.candidates.at(-1)
   const head=previous?.sha ?? base
-  const space=createWorkspace(config.image)
+  const verified=write && recoveredCandidate(ctx,root,head,branch)
+  if (verified) {
+    publishRoleResult(ctx,root,verified.saved,verified.payload)
+    return runPrivateRole(ctx,launch,createWorkspace)
+  }
+  let space
+  try {
+    space = ctx.resumeFrom ? interruptedWorkspace(ctx,root,head,branch,createWorkspace) : createWorkspace(config.image)
+  } catch (error) {
+    throw Object.assign(error,{privateAction:'Inspect the retained workspace for owner '+ctx.resumeFrom+
+      ' and confirm container cleanup, plan and checkout identity before retrying.'})
+  }
+  // A revoked role can finish validation from its original output even
+  // when a provider lookup failed before the candidate was checkpointed.
+  const pending=ctx.resumeFrom && join(root,ctx.resumeFrom+'-output.json')
+  if (pending && existsSync(pending)) {
+    const {receipt,artifact}=JSON.parse(readFileSync(pending,'utf8'))
+    const output=ctx.read(artifact)
+    requireInput(receipt.owner===ctx.resumeFrom && receipt.revision===revision && receipt.role===role &&
+      receipt.stage===mission.stage && receipt.head===head && receipt.branch===branch && receipt.base===base &&
+      receipt.approval?.digest===approval.digest && receipt.approval?.decisionRevision===approval.decisionRevision &&
+      receipt.executionId===settings.executionId && receipt.deliveryId===settings.deliveryId &&
+      receipt.volume===space.volume && receipt.revokedAt && receipt.outputDigest===digest(output),
+      'The saved role output does not match the interrupted workspace.')
+    ctx.guard()
+    if (!write) snapshot(root,head)
+    const payload=rolePayload(ctx,space,output,root,head,branch,receipt)
+    publishRoleResult(ctx,root,receipt,payload)
+    teardown(space,receipt,true)
+    return payload
+  }
   const receipt={owner,revision,stage:mission.stage,role,head,branch,approval,base,volume:space.volume,
     workspaceMode:'private',workspaceReason:'The role uses its own Git database and writable volume.',
     executionId:settings.executionId,deliveryId:settings.deliveryId,startedAt:new Date().toISOString()}
@@ -218,38 +325,33 @@ export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspa
   try {
     receipt.operation='restore private workspace'
     const pack=previous?snapshot(root,head):basePack(mission.ready.checkout,base)
-    space.initialize(pack,head,branch)
+    if (!ctx.resumeFrom) space.initialize(pack,head,branch)
     receipt.operation='prepare role inputs and validate approval'
-    const prompt=promptFor(ctx,role,branch,head)
+    const prompt=promptFor(ctx,role,branch,head)+(write && ctx.resumeFrom ? '\nInspect and preserve existing edits from the interrupted implementation.' : '')
     ctx.guard()
     let output
     try {
       receipt.operation='verify workspace access'
-      space.start(write)
+      space.start(write,owner)
       receipt.operation='run '+role+' session and inspect output'
       output=await launch(ctx,space,role,prompt,receipt)
     } finally { teardown(space,receipt) }
     receipt.operation='validate '+role+' handoff'
     receipt.outputDigest=digest(output)
+    const artifact=store.saveArtifact(write?'implementation-output':'role-output',output)
+    requireInput(publish(root,owner+'-output.json',JSON.stringify({receipt,artifact})),
+      'Role output already exists.')
     ctx.guard()
-    if (!write) {
-      requireInput(field(output,'Candidate')===head,'Review subject differs.')
-      if (role==='review') requireInput(field(output,'Base commit')===base,'Review base differs.')
-    }
-    const payload=write?candidate(ctx,space,output,root,head,branch,receipt):
-      [role==='review'?'review':'worker-evidence',output]
-    // Only replay handoffs accepted by the controller's current transition contract.
-    receipt.operation='validate controller transition'
-    record(structuredClone(mission),...payload,store)
-    const completed={...receipt,finishedAt:new Date().toISOString()}
-    const result=store.saveArtifact('stage-output',payload[1])
-    const file=store.saveArtifact('receipt',JSON.stringify({...completed,result}))
-    teardown(space,receipt,true)
+    const payload=rolePayload(ctx,space,output,root,head,branch,receipt)
     receipt.operation='publish recovery result'
-    requireInput(publish(root,'result-'+revision+'.json',JSON.stringify({file,kind:payload[0],result})),
-      'Private result already exists.')
+    publishRoleResult(ctx,root,receipt,payload)
+    teardown(space,receipt,true)
     return payload
   } catch (error) {
+    if (error instanceof ExternalRecovery || error.code==='pi_expired') {
+      error.resumeFrom=owner
+      throw error
+    }
     const exit=Number.isInteger(error.status) ? error.status : null
     receipt.exit=exit
     const advice = receipt.cleanupProvider
@@ -258,7 +360,8 @@ export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspa
       : receipt.results?.some(result=>result.exit!==0) ? 'Inspect the failed check and retained edits before retrying.'
       : 'Check the recorded operation and retained workspace before retrying.'
     const failure=store.saveArtifact('failure-receipt',JSON.stringify({...receipt,failedAt:new Date().toISOString()}))
-    throw Object.assign(new Error('Private role stopped.'),{privateAction:
+    throw Object.assign(new Error('Private role stopped.'),{
+      ...((receipt.cleanupProvider || receipt.cleanupVolume) && {resumeFrom:owner}),privateAction:
       'Could not '+receipt.operation+(exit===null?'':' (exit '+exit+')')+
       '. '+advice+' '+failure})
   }
@@ -272,13 +375,13 @@ export function provisionDeliveryReceipt(execute, reader, bytes) {
   return verified
 }
 
-export async function summarizePrivateDelivery(ctx, receipt, result, role='pr') {
+export async function summarizePrivateDelivery(ctx, receipt, result, role, save) {
   const {config,owner,settings,store} = ctx
   const reader = 'ew-private-provider-'+owner
   const requested = settings.models?.[role]
   requireInput(requested?.provider === 'openai-codex','Confirm the authenticated delivery role model.')
   const bytes = readFileSync(store.artifact(receipt))
-  docker(['run','-d',...providerOptions(config),'--entrypoint','sleep','--name',reader,config.piImage,'infinity'])
+  docker(['run','-d',...providerOptions(config),'--entrypoint','sleep','--name',reader,'--label','ew.disposable-owner='+owner,config.piImage,'infinity'])
   try {
     const staging = stageProvider(docker,reader)
     const verified = provisionDeliveryReceipt(docker,reader,bytes)
@@ -291,9 +394,7 @@ export async function summarizePrivateDelivery(ctx, receipt, result, role='pr') 
       '**PR:** '+result.pr, '**Head:** '+result.head, 'Verified receipt '+receipt,
       verified.toString('utf8'), result.document].join('\n\n')
     const {result:document, modelEvidence} = await roleSession(reader,staging,prompt,null,owner,role,requested)
-    requireInput(field(document,'PR') === result.pr && field(document,'Head') === result.head,
-      'PR role handoff differs from the trusted observation.')
-    return store.saveArtifact(role,JSON.stringify({receipt,session:owner,modelEvidence,document}))
+    save(document,modelEvidence)
   } finally {
     removeProvider(reader,{})
   }
@@ -305,7 +406,7 @@ export async function regressionSession(ctx,space,execution,merged) {
   const requested = settings.models.regression
   requireInput(requested?.provider === 'openai-codex','Confirm the authenticated regression model.')
   const prompt = regressionPrompt(ctx,execution,merged)
-  docker(['run','-d',...providerOptions(config),'--entrypoint','sleep','--name',reader,config.piImage,'infinity'])
+  docker(['run','-d',...providerOptions(config),'--entrypoint','sleep','--name',reader,'--label','ew.disposable-owner='+owner,config.piImage,'infinity'])
   try {
     const staging = stageProvider(docker,reader)
     ctx.guard()

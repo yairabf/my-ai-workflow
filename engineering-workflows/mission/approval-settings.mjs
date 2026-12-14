@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import {acquireProcessLock} from './process-lock.mjs'
 import { InputError } from './store.mjs'
 import { join } from 'node:path'
 
@@ -34,11 +35,16 @@ export function readApprovalSettings(store, repository, projectId) {
 
 export function withApprovalLock(store, repository, action, projectId) {
   const lock = settingsFile(store, repository, projectId) + '.lock'
-  try { mkdirSync(lock) } catch (error) {
-    if (error.code !== 'EEXIST') throw error
-    throw new InputError('Approval settings are locked at ' + lock + '. Check the active operation before retrying.')
+  const release = acquireProcessLock(lock)
+  if (!release) throw new InputError('Approval settings are locked at ' + lock + '. Check the active operation before retrying.')
+  let temporary
+  try {
+    temporary = mkdtempSync(lock+'.stage-')
+    return action(temporary)
+  } finally {
+    try { if (temporary) rmSync(temporary,{recursive:true,force:true}) }
+    finally { release() }
   }
-  try { return action(lock) } finally { rmSync(lock, {recursive: true, force: true}) }
 }
 
 export function saveApprovalSettings(store, repository, choices, projectId) {

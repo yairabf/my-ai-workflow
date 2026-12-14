@@ -1,10 +1,13 @@
+import {ExternalRecovery} from './recovery-state.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {execFileSync} from 'node:child_process'
-import {existsSync,realpathSync,mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync} from 'node:fs'
+import {execFileSync,spawn} from 'node:child_process'
+import {existsSync,realpathSync,mkdirSync,mkdtempSync,rmSync,unlinkSync,writeFileSync,readFileSync} from 'node:fs'
+import {once} from 'node:events'
+import {randomUUID} from 'node:crypto'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {workspace,basePack,checkpoint,snapshot} from './private-workspace.mjs'
+import {cleanupDisposableRole,docker,workspace,basePack,checkpoint,snapshot} from './private-workspace.mjs'
 
 import {reviewDiff, promptFor, removeProvider, runPrivateRole} from './private-role.mjs'
 
@@ -195,25 +198,117 @@ test('private handoff verifies a documentation commit and gives fresh reviewer i
   assert.equal(cleanup.operation,'revoke workspace access')
   assert.equal(cleanup.cleanupVolume,cleanup.volume)
   assert.equal(cleanup.revokedAt,undefined)
-  let sha
-  const candidate=await runPrivateRole({...ctx,owner:'first',revision:1},async (_,space,role)=>{
-    assert.equal(role,'implement')
-    sha=space.exec('echo Example >> README.md && git commit -qam example && git rev-parse HEAD')
-    return JSON.stringify({sha,tests:['grep Example README.md']})
+  // Terminate a real controller process while its Docker writer holds edits.
+  const interruptedOwner=randomUUID()
+  const workspaceVolume='ew-private-'+randomUUID()
+  const interrupted=workspace(image,workspaceVolume)
+  t.after(()=>{
+    try { interrupted.revoke() } catch {}
+    try { interrupted.remove() } catch {}
   })
+  const branch='mission/101-7-1'
+  const module=new URL('./private-workspace.mjs',import.meta.url).href
+  const program=`const {workspace,basePack}=await import(process.argv[1])
+    const {image,volume,checkout,base,branch,owner}=JSON.parse(process.argv[2])
+    const space=workspace(image,volume)
+    space.initialize(basePack(checkout,base),base,branch)
+    space.start(true,owner)
+    space.exec('echo Example >> README.md && echo retained > NOTES.md')
+    process.stdout.write('ready')
+    setInterval(()=>{},1000)`
+  writeFileSync(join(attempt,interruptedOwner+'.json'),JSON.stringify({
+    owner:interruptedOwner,revision:1,stage:mission.stage,base,head:base,branch,
+    approval:ctx.approval,volume:workspaceVolume,
+  }))
+  const worker=spawn(process.execPath,['--input-type=module','-e',program,module,JSON.stringify({
+    image,volume:workspaceVolume,checkout:root,base,branch,owner:interruptedOwner,
+  })],{stdio:['ignore','pipe','inherit']})
+  t.after(()=>worker.kill('SIGKILL'))
+  const stopped=once(worker,'exit')
+  await Promise.race([
+    once(worker.stdout,'data').then(([message])=>assert.equal(message.toString(),'ready')),
+    stopped.then(()=>assert.fail('Interrupted worker exited before making its edits')),
+  ])
+  worker.kill('SIGKILL')
+  assert.equal((await stopped)[1],'SIGKILL')
+  let sha
+  const verifiedOwner=randomUUID()
+  const wait=new ExternalRecovery({outcome:'waiting',nextAttempt:Date.now()+10000},['fixture'])
+  const guard=()=>{ if (sha) throw wait }
+  await assert.rejects(runPrivateRole({...ctx,guard,owner:verifiedOwner,resumeFrom:interruptedOwner,revision:1},async (_,space,role)=>{
+    assert.equal(role,'implement')
+    assert.match(space.exec('cat README.md'),/Example/)
+    assert.equal(space.exec('cat NOTES.md'),'retained')
+    sha=space.exec('git add README.md NOTES.md && git commit -qm example && git rev-parse HEAD')
+    return JSON.stringify({sha,tests:['touch /tmp/verifying && sleep 8 && grep Example README.md']})
+  }),error=>error===wait && error.resumeFrom===verifiedOwner)
+  // Stop a replay while its clean verifier is executing. The writer's
+  // original volume and handoff must survive disposal of each verifier.
+  const replayScript=`
+    const {runPrivateRole}=await import(process.argv[1])
+    const {openStore}=await import(process.argv[2])
+    const ctx=JSON.parse(process.argv[3])
+    ctx.store=openStore(ctx.state,process.cwd(),true)
+    ctx.read=name=>process.getBuiltinModule('fs').readFileSync(ctx.store.artifact(name),'utf8')
+    ctx.guard=()=>{}
+    await runPrivateRole(ctx,()=>{throw new Error('unexpected writer')})
+  `
+  for (let attempt=0;attempt<2;attempt++) {
+    const owner=randomUUID()
+    const label='label=ew.disposable-owner='+owner
+    const child=spawn(process.execPath,['--input-type=module','-e',replayScript,
+      new URL('./private-role.mjs',import.meta.url).href,new URL('./store.mjs',import.meta.url).href,
+      JSON.stringify({config,mission,approval:ctx.approval,base,ready,settings:{},owner,
+        state:store.root,resumeFrom:verifiedOwner,revision:1})],{stdio:'ignore'})
+    const exit=once(child,'exit')
+    try {
+      const deadline=Date.now()+60000
+      while (true) {
+        assert.equal(child.exitCode,null,'Verifier exited before interruption')
+        assert.ok(Date.now()<deadline,'Verifier did not reach the command')
+        const id=docker(['ps','-q','--filter',label,'--filter','status=running']).toString().trim()
+        if (id) {
+          try { docker(['exec',id,'test','-f','/tmp/verifying']); break }
+          catch (error) { if (!error.status) throw error }
+        }
+        await new Promise(resolve=>setTimeout(resolve,200))
+      }
+      child.kill('SIGKILL')
+      assert.equal((await exit)[1],'SIGKILL')
+      assert.ok(docker(['ps','-q','--filter',label]).length)
+    } finally {
+      child.kill('SIGKILL')
+      cleanupDisposableRole(owner)
+    }
+    assert.equal(docker(['ps','-aq','--filter',label]).length,0)
+    assert.equal(docker(['volume','ls','-q','--filter',label]).length,0)
+  }
+  const candidate=await runPrivateRole({...ctx,owner:randomUUID(),resumeFrom:wait.resumeFrom,revision:1},
+    ()=>assert.fail('repeated implementation after a transient guard failure'))
+  assert.ok(candidate[1].includes(sha))
   const replay=await runPrivateRole({...ctx,owner:'reconnect',revision:1},()=>assert.fail('repeated writer'))
   assert.deepEqual(replay,candidate)
+  unlinkSync(join(attempt,'result-1.json'))
+  const checkpointReplay=await runPrivateRole({...ctx,owner:randomUUID(),resumeFrom:verifiedOwner,revision:1},
+    ()=>assert.fail('implementation relaunched after its candidate checkpoint'))
+  assert.deepEqual(checkpointReplay,candidate)
   record(mission,...candidate,store)
   assert.equal(mission.stage,'review')
-  const verdict=await runPrivateRole({...ctx,owner:'second',revision:2},async (_,space,role,prompt)=>{
+  const reviewer=randomUUID()
+  let returned=false
+  const reviewGuard=()=>{if (returned) throw wait}
+  await assert.rejects(runPrivateRole({...ctx,guard:reviewGuard,owner:reviewer,revision:2},async (_,space,role,prompt)=>{
     assert.equal(role,'review')
     assert.ok(prompt.includes(sha))
     assert.match(prompt,/Fixture review instructions/)
     assert.ok(prompt.includes('**Mission and approved plan:** '+issueFile+' '+approved))
     assert.match(space.exec('git diff '+base+' HEAD'),/Example/)
     assert.throws(()=>space.exec('touch README.md'))
+    returned=true
     return issue+'\n'+review(approved,sha,'Changes requested - add usage to README.md').replace(commits[4],base)
-  })
+  }),error=>error===wait && error.resumeFrom===reviewer)
+  const verdict=await runPrivateRole({...ctx,owner:randomUUID(),resumeFrom:reviewer,revision:2},
+    ()=>assert.fail('repeated review after guard failure'))
   record(mission,...verdict,store)
   assert.equal(mission.stage,'repair')
   const prior=mission.candidates[0]

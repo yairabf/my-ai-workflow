@@ -29,8 +29,8 @@ function candidate(root, path) {
   return physical
 }
 
-function metadata(config, root) {
-  const repo = resolveRepository(root, config.repository)
+function metadata(config, root, execute) {
+  const repo = resolveRepository(root, config.repository, execute)
   if (repo.id !== config.projectId || repo.full_name.toLowerCase() !== config.repository || !repo.default_branch)
     throw reject('GitHub identity or default branch differs from the trusted project. Reconfirm the registration.')
   return repo
@@ -45,8 +45,8 @@ export function registeredCheckout(config) {
   return record
 }
 
-export function validateRegisteredCheckout(config, record) {
-  const repo = metadata(config, dirname(record.checkout))
+export function validateRegisteredCheckout(config, record, execute) {
+  const repo = metadata(config, dirname(record.checkout),execute)
   verifyCheckout(record.checkout, config.repository)
   return repo.default_branch
 }

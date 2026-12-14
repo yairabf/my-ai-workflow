@@ -5,7 +5,7 @@ import {digest,publish,requireInput} from './store.mjs'
 import {mergeSummary,savedMergeApproval} from './merge-decision.mjs'
 import {effectiveApproval,withApprovalLock} from './approval-settings.mjs'
 import {execFileSync} from 'node:child_process'
-import {existsSync,readFileSync,mkdtempSync,rmSync} from 'node:fs'
+import {existsSync,readFileSync,readdirSync,mkdirSync,mkdtempSync,rmdirSync,rmSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {requireNoUncertainResolution} from '../builder/thread-resolution.mjs'
@@ -43,13 +43,27 @@ export async function advanceDelivery(ctx,summarize,execute,regress=runRegressio
     if (!authority) return null
     const handoff = await prepareComplete(ctx,summarize,summary)
     guard()
-    return refresh(current=>requestMerge(ctx,current,summary,authority,handoff))
+    return mergeAfterRefresh(ctx,refresh,summary,authority,handoff)
   }
   requireInput(mission.stage === 'regression' || !currentRegression(mission),
     'Refresh the installed merge gate before completion.')
   const payload = await regress(ctx,subject.pack,candidate.sha)
   guard()
   return refresh(()=>payload)
+}
+
+export function mergeAfterRefresh(ctx,refresh,summary,authority,handoff) {
+  return withMergeGuard(ctx,()=>refresh(current=>requestMerge(ctx,current,summary,authority,handoff)))
+}
+
+async function withMergeGuard({store,mission},effect) {
+  const lock = join(store.root,'merge-project-'+mission.projectId+'.lock')
+  try { mkdirSync(lock) } catch (error) {
+    if (error.code==='EEXIST') return null
+    throw error
+  }
+  try { return await effect() }
+  finally { rmdirSync(lock) }
 }
 
 export function authorityFor(ctx,summary) {
@@ -116,6 +130,13 @@ function requestMerge(ctx,current,summary,authority,handoff) {
   const endpoint = 'repos/'+identity.repository+'/pulls/'+summary.pr.split('/').at(-1)
   return withApprovalLock(store,mission.repository,()=>{
     requireNoUncertainResolution(store)
+    const unresolved = readdirSync(store.root).filter(name=>/^private-merge-\d+\.json$/.test(name))
+      .some(name=>{
+        const pending = JSON.parse(readFileSync(join(store.root,name),'utf8'))
+        return pending.projectId===mission.projectId && pending.baseBranch===identity.baseBranch &&
+          !existsSync(join(store.root,name.replace(/\.json$/,'-confirmed.json')))
+      })
+    requireInput(!unresolved,'Reconcile the previous merge on this destination before sending another.')
     const pr = JSON.parse(gh('api',endpoint))
     requireInput(pr.state === 'open' && pr.draft === false && pr.mergeable === true &&
       pr.head?.sha === summary.head && pr.head.repo?.id === mission.projectId && pr.head.ref === identity.branch &&

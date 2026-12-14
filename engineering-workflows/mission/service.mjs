@@ -1,5 +1,6 @@
+import {activeClaim,claimTurn,ownsTurn,releaseTurn,startTurn,updateEligibility} from './execution-queue.mjs'
 import {mergeState} from './private-completion.mjs'
-import {isDirectPi,privateDeliveryStage,privatePi} from './pi-runtime.mjs'
+import {isDirectPi,isPlanningStage,privateDeliveryStage,privatePi,supportsDispatchStage} from './pi-runtime.mjs'
 import {privateStage} from './private-stage.mjs'
 import {initializationGaps} from './initialization-runtime.mjs'
 import {initializeProject,initializationTool} from './project-initialization.mjs'
@@ -11,12 +12,12 @@ import { issueUrl } from '../builder-project.mjs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { changeMission, findMission, identity, planDecision } from './controller.mjs'
+import { activeMissions, changeMission, findMission, identity, planDecision, scopedStore } from './controller.mjs'
 import { InputError, openStore } from './store.mjs'
-import { startMission, registeredTracker, registeredGh, startRecords, admissions } from './start-issue.mjs'
+import { startMission, registeredTracker, registeredGh, startRecords, admissions, intakePending, reserveMission } from './start-issue.mjs'
 import { completion } from './lifecycle.mjs'
 import { mergeSummary, savedMergeApproval, approveMerge, deliveryConfiguration } from './merge-decision.mjs'
 import { effectiveApproval } from './approval-settings.mjs'
@@ -35,6 +36,9 @@ const direct = config => config.adapter === 'direct-docker-planning-fixture'
 
 export function configuration(path) {
   const config = JSON.parse(readFileSync(path, 'utf8'))
+  if (!Object.hasOwn(config,'maxConcurrentExecutions')) config.maxConcurrentExecutions = 2
+  if (!Number.isSafeInteger(config.maxConcurrentExecutions) || config.maxConcurrentExecutions < 1)
+    throw invalid('maxConcurrentExecutions must be a positive safe integer.')
   if (Object.hasOwn(config,'clientPermissions') && (!Array.isArray(config.clientPermissions) ||
       config.clientPermissions.some(value=>!['read','submit','decide'].includes(value))))
     throw invalid('Invalid registered client permissions.')
@@ -139,9 +143,72 @@ export function jobId(mission) {
   return [mission.projectId,mission.number,mission.startedRevision].join('-')
 }
 
-function checkpoint(config, mission) {
-  const path = join(config.state,'job-'+jobId(mission)+'.json')
-  return {path, data:existsSync(path) ? JSON.parse(readFileSync(path,'utf8')) : {}}
+const checkpointReadErrors = new Set(['EACCES','EPERM','EIO','EISDIR','ENOTDIR'])
+const nonnegativeInteger = value => Number.isSafeInteger(value) && value >= 0
+const checkpointOwner = value => typeof value==='string' &&
+  /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value)
+const checkpointTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value))
+
+function validCheckpointFields(data) {
+  if (!nonnegativeInteger(data.revision) || !data.revision) return false
+  const optional = (field,valid) => !Object.hasOwn(data,field) || valid(data[field])
+  return optional('owner',checkpointOwner) &&
+    optional('finishedOwner',value=>checkpointOwner(value) && data.finishedAt && !data.owner &&
+      nonnegativeInteger(data.finishedRevision) && data.finishedRevision>0 && data.finishedRevision<=data.revision) &&
+    (!Object.hasOwn(data,'finishedRevision') || Boolean(data.finishedOwner)) &&
+    optional('failureId',value=>typeof value==='string' && /^[a-zA-Z0-9_-]+$/.test(value)) &&
+    optional('failures',nonnegativeInteger) && optional('nextAttempt',nonnegativeInteger) &&
+    ['startedAt','finishedAt'].every(field=>optional(field,checkpointTime)) &&
+    ['roleBlocked','deliveryRefreshBlocked','verificationFailed'].every(field=>optional(field,value=>typeof value==='boolean')) &&
+    optional('preparationBlocker',value=>typeof value==='string') &&
+    (!data.owner || (data.startedAt && !data.finishedAt && !data.failureId && !data.roleBlocked)) &&
+    (!(data.roleBlocked || data.failures>=3) || Boolean(data.failureId))
+}
+
+function finishedClaim(data,claim) {
+  return data.finishedOwner===claim.owner && data.finishedRevision===claim.revision
+}
+
+export function readWorkerCheckpoint(config,store,key,claim=privatePi(config) ? activeClaim(store,key) : null) {
+  const path = join(config.state,'job-'+key+'.json')
+  const invalid = {path,data:{},problem:'The worker checkpoint for job '+key+' is unreadable. Restore its valid saved state and confirm ownership before resuming.'}
+  const unresolved = {path,data:{},problem:'The worker checkpoint for job '+key+' does not establish the current claim. Restore matching ownership evidence before resuming.'}
+  const scoped = privatePi(config)
+  let data
+  try {
+    if (scoped && !lstatSync(path).isFile()) return invalid
+    data = JSON.parse(readFileSync(path,'utf8'))
+  } catch (error) {
+    if (error.code==='ENOENT') return claim && claim.started!==false ? unresolved : {path,data:{}}
+    if (scoped && (error instanceof SyntaxError || checkpointReadErrors.has(error.code))) return invalid
+    throw error
+  }
+  if (!data || typeof data!=='object' || Array.isArray(data)) return invalid
+  if (scoped) {
+    if (!validCheckpointFields(data)) return invalid
+    if (data.owner ? !claim || claim.started===false || data.owner!==claim.owner || data.revision!==claim.revision :
+        claim && claim.started!==false && !finishedClaim(data,claim)) return unresolved
+    try {
+      const {mission} = store.readMetadata(data.revision)
+      if (jobId(mission)!==key || mission.repository!==config.repository) return invalid
+    } catch (error) {
+      if (error instanceof InputError || error.code==='ENOENT' || checkpointReadErrors.has(error.code)) return invalid
+      throw error
+    }
+  }
+  return {path,data}
+}
+
+function checkpoint(config,store,mission) {
+  return readWorkerCheckpoint(config,store,jobId(mission))
+}
+
+function queueMutation(config,store,action) {
+  return privatePi(config) ? updateEligibility(store,()=>eligibleTurns(config,store),action) : action()
+}
+
+export function reserveServiceMission(config,store,args,revision) {
+  return queueMutation(config,store,()=>reserveMission(config,store,args,revision))
 }
 
 function save(path, data) {
@@ -168,8 +235,8 @@ function deliveryPrerequisite(mission) {
   return ['delivery','delivered','regression'].includes(mission.stage) ? deliveryConfiguration(mission, true).blocker : null
 }
 
-function runnable(store, mission, decision) {
-  if (deliveryPrerequisite(mission) || advisoryDecision(mission)) return false
+function runnable(config, store, mission, decision) {
+  if (!supportsDispatchStage(config,mission.stage) || deliveryPrerequisite(mission) || advisoryDecision(mission)) return false
   if (automatic.has(mission.stage) || needsReviewEvidence(mission) || needsRepairDiagnosis(mission)) return true
   if (mission.stage === 'approval') return decision?.allowed === true
   if (mission.stage === 'delivered' && !completion(store, mission))
@@ -182,6 +249,14 @@ export function checkMissionPreparation(config,missionBase = 'upstream') {
   if (!report.observedDefaultBranch) throw invalid('Restore the registered checkout identity before preparing a mission.')
   const gaps = initializationGaps(config,report,isDirectPi(config))
   if (gaps.length) throw new InputError(gaps.map(({input,action}) => input+': '+action).join('\n'),'preparation_required')
+}
+
+function requiresPreparation(store,config,mission) {
+  const start = store.readMetadata(mission.startedRevision)
+  return admissions(store,config).some(entry => entry.request.requiresPreparation &&
+    (privatePi(config) ? startRecords(store,entry.id).some(attempt =>
+      attempt.previous+1 === start.revision && attempt.submission === start.request) :
+      entry.previous+1 === start.revision))
 }
 
 export function serviceCall(config, tool, args, tracker = registeredTracker(config), execute = execFileSync, selectedRecord) {
@@ -202,8 +277,21 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
       tool.name === 'mission_status' || tool.name === 'retry_mission' ||
       tool.name === 'submit_mission' && args.issue !== undefined)) throw invalid('Planning supports existing issues, status and retry only.')
   if (direct(config) && !(tool.name === 'mission_status' || tool.name === 'submit_mission' && args.issue !== undefined)) throw invalid('Fixture supports existing issues and status only.')
-  const {store,mission} = selectedRecord && tool.name==='mission_status'
-    ? {store:openStore(config.state,pack,false)} : current(config)
+  let {store,mission} = (selectedRecord && tool.name==='mission_status') || privatePi(config)
+    ? {store:openStore(config.state,pack,true)} : current(config)
+  if (privatePi(config) && tool.name !== 'submit_mission' && args.issue !== undefined) {
+    const found = selectedRecord ?? findMission(store,identity(config.repository,args.issue))
+    mission = found.saved.mission
+    const revision = found.saved.revision
+    if (mission.projectId !== config.projectId || mission.repository !== config.repository)
+      throw invalid('Outside the registered repository.')
+    store = scopedStore(store,mission)
+    if (tool.name !== 'mission_status' &&
+        (store.revisions()[0] !== revision || !activeMissions(openStore(config.state,pack,false),config)
+          .some(saved => saved.mission.startedRevision === mission.startedRevision))) throw stale('Refresh the selected mission.')
+  }
+  const mutation = privatePi(config) ? {mission} : undefined
+  const writeStore = mutation && mission ? openStore(config.state,pack,false) : store
   if (tool.name === 'mission_status') {
     const record = selectedRecord ?? findMission(store,Object.keys(args).length ? identity(args.repository,args.issue) : null)
     const status = statusFor(store,record.saved,record.current,config.repository)
@@ -212,10 +300,10 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const regression = candidate?.regression?.at(-1)
     const delivery = found.mission.delivery.at(-1)
     const review = candidate?.reviews.at(-1)
-    const diagnostic = checkpoint(config,found.mission).data
+    const {data:diagnostic,problem:checkpointProblem} = checkpoint(config,store,found.mission)
     const privateRefresh = privatePi(config) && privateDeliveryStage(found.mission.stage)
-    const refreshBlocked = privateRefresh && diagnostic.revision === found.revision &&
-      (diagnostic.roleBlocked || diagnostic.preparationBlocker || diagnostic.deliveryRefreshBlocked)
+    const refreshBlocked = privateRefresh && (checkpointProblem || diagnostic.revision === found.revision &&
+      (diagnostic.roleBlocked || diagnostic.preparationBlocker || diagnostic.deliveryRefreshBlocked))
     const currentDelivery = Boolean(candidate && delivery?.head === candidate.sha && !delivery.changed &&
       !refreshBlocked && !(privateRefresh && deliveryPrerequisite(found.mission)))
     status.regression = regression ?? null
@@ -310,20 +398,22 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const paused = !status.completion && job.revision === found.revision && (job.roleBlocked || job.failures >= 3)
     const preparationBlocker = diagnostic.revision === found.revision && diagnostic.preparationBlocker
     if (preparationBlocker) status.nextAction = preparationBlocker
-    const operationalBlocker = preparationBlocker || prerequisite || (currentDelivery && delivery?.blocker) || resolutionBlocker || plan?.operational || advisory ||
+    if (checkpointProblem && record.current && !status.completion) status.nextAction = checkpointProblem
+    const changedPrivateHead = privatePi(config) && found.mission.stage==='delivery-head-changed'
+    const operationalBlocker = changedPrivateHead || preparationBlocker || prerequisite || (currentDelivery && delivery?.blocker) || resolutionBlocker || plan?.operational || advisory ||
       (status.stage === 'review-blocked' && !needsReviewEvidence(found.mission)) ||
       (status.stage === 'repair-paused' && (privatePi(config) || !needsRepairDiagnosis(found.mission))) ||
       ['investigation-waiting','planning-waiting','regression-blocked'].includes(status.stage)
-    const blocker = !record.current || status.completion ? null : paused ? job.error : operationalBlocker ? status.nextAction : null
+    const blocker = !record.current || status.completion ? null : checkpointProblem ?? (paused ? job.error : operationalBlocker ? status.nextAction : null)
     const pending = !record.current ? null : blocker ??
       ((automatic.has(status.stage) && !advisory || needsReviewEvidence(found.mission) || needsRepairDiagnosis(found.mission) || plan?.allowed || status.mergeApproval || status.automaticMerge || merged && !paused) ? null : status.nextAction)
-    return {...status,jobId:jobId(found.mission),activeRole: status.pendingDecision?.kind !== 'merge' && !(privatePi(config) && status.stage==='repair-paused') && record.current && runnable(store,found.mission,plan) && !paused && !preparationBlocker ? status.stage : null,
+    return {...status,jobId:jobId(found.mission),activeRole: status.pendingDecision?.kind !== 'merge' && record.current && runnable(config,store,found.mission,plan) && !paused && !preparationBlocker && !checkpointProblem ? status.stage : null,
       pendingNotification:pending, blocker, worker:job}
   }
   const previous = args.expectedRevision === undefined ? 0 : args.expectedRevision
   if (tool.name === 'submit_mission') {
     if (config.projectRoot) checkMissionPreparation(config)
-    const result = startMission(config, store, args, previous, tracker)
+    const result = queueMutation(config,store,()=>startMission(config,store,args,previous,tracker))
     return {...result,jobId:jobId(store.read(result.revision).mission)}
   }
   const key = identity(config.repository,args.issue,config.projectId)
@@ -337,12 +427,13 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const prerequisite = deliveryPrerequisite(mission)
     if (prerequisite) throw invalid(prerequisite)
     if (privatePi(config)) {
-      const {data} = checkpoint(config,mission)
+      const {data,problem} = checkpoint(config,store,mission)
+      if (problem) throw new InputError(problem,'checkpoint_unreadable')
       if (mergeState(store,mission) || !mission.delivery.at(-1)?.receipt || data.revision === previous && (data.roleBlocked || data.deliveryRefreshBlocked))
         throw stale('Refresh live delivery before approving a merge.')
       if (previous !== store.revisions()[0]) throw stale('Refresh the current merge revision.')
     }
-    approveMerge(store, mission, store.revisions()[0], args, true)
+    queueMutation(config,writeStore,()=>approveMerge(store,mission,store.revisions()[0],args,true))
     return {revision:previous,jobId:jobId(mission)}
   }
   if (tool.name === 'continue_repair') {
@@ -351,64 +442,113 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     if (!blocked || mission.number !== key.number || store.revisions()[0] !== previous ||
         blocked.head !== args.head || blocked.blockerFile !== args.blockerFile) throw stale('Refresh the paused repair decision and supply its resolution.')
     const document = `${issueUrl(mission)}\n\n**Retained commit:** ${args.head}\n**Blocker:** ${blocked.blockerFile}\n\n## Resolution\n\n${args.resolution}`
-    const result = changeMission(store,'record',['continue',document],previous,true)
+    const result = queueMutation(config,writeStore,()=>changeMission(writeStore,'record',['continue',document],previous,true,undefined,mutation))
     return {...result,jobId:jobId(mission)}
   }
   if (tool.name === 'retry_mission') {
     if (!mission || key.number !== mission.number || store.revisions()[0] !== previous) throw invalid('Refresh the active mission revision.')
-    const {path,data} = checkpoint(config,mission)
-    if (data.failureId !== args.failureId || data.revision !== previous || !data.roleBlocked && data.failures < 3) throw stale('Refresh the exhausted failure identifier.')
-    // The worker consumes each grant once. A replay cannot reset a subsequent failure.
-    try { writeFileSync(path + '.retry-' + data.failureId, '', {flag:'wx', mode:0o600}) }
-    catch (error) { if (error.code !== 'EEXIST') throw error }
-    return {revision:previous,jobId:jobId(mission)}
+    return queueMutation(config,writeStore,()=>{
+      const {path,data,problem} = checkpoint(config,store,mission)
+      if (problem) throw new InputError(problem,'checkpoint_unreadable')
+      if (data.failureId !== args.failureId || data.revision !== previous || !data.roleBlocked && data.failures < 3) throw stale('Refresh the exhausted failure identifier.')
+      // The worker consumes each grant once. A replay cannot reset a subsequent failure.
+      try { writeFileSync(path + '.retry-' + data.failureId, '', {flag:'wx', mode:0o600}) }
+      catch (error) { if (error.code !== 'EEXIST') throw error }
+      return {revision:previous,jobId:jobId(mission)}
+    })
   }
   if (!mission || mission.number !== key.number || !/^plan-[0-9a-f]{64}\.md$/.test(args.plan))
     throw invalid('Specify the pending plan for the current ticket.')
-  if (admissions(store,config).some(entry => entry.request.requiresPreparation && entry.previous+1 === mission.startedRevision))
+  if (requiresPreparation(store,config,mission))
     checkMissionPreparation(config,field(readFileSync(store.artifact(mission.ready.file),'utf8'),'Starting commit'))
-  const result = changeMission(store,'approve',[args.plan],previous,true)
+  const result = queueMutation(config,writeStore,()=>changeMission(writeStore,'approve',[args.plan],previous,true,undefined,mutation))
   return {...result,jobId:jobId(mission)}
 }
 
-// Invoked only inside the project's server-owned runner under an OS flock.
-// The controller can restart independently while an active invocation keeps the lock.
+export function eligibleTurns(config,store) {
+  const arrivals = admissions(store,config).filter(entry => {
+    if (!intakePending(store,entry)) return false
+    const path = join(store.root,'intake-'+entry.id+'.error.json')
+    return !existsSync(path) || (JSON.parse(readFileSync(path,'utf8')).nextAttempt ?? 0) <= Date.now()
+  }).sort((a,b)=>(a.sequence ?? 0)-(b.sequence ?? 0) || a.previous-b.previous)
+  const active = activeMissions(store,config).reverse().flatMap(({mission,revision}) => {
+    const {path,data,problem} = checkpoint(config,store,mission)
+    if (problem) return []
+    const retryId = authorizedRetry(path,data,revision)
+    if (data.revision===revision && !retryId &&
+        (data.nextAttempt>Date.now() || data.roleBlocked || data.failures>=3)) return []
+    return runnable(config,store,mission) ?
+      [{key:jobId(mission),revision,...(retryId && {retryId})}] : []
+  })
+  return [...arrivals.map(entry=>({key:'intake-'+entry.id,revision:entry.previous})),...active]
+}
+
+function authorizedRetry(path,data,revision) {
+  if (data.revision===revision && (data.roleBlocked || data.failures>=3) &&
+      data.failureId && existsSync(path+'.retry-'+data.failureId)) return data.failureId
+}
+
 export function tick(config, execute=execFileSync, tracker=registeredTracker(config), dispatchPrivate=privateStage) {
-  const {store,mission,revision}=current(config)
-  const reservations=admissions(store,config)
-  const waiting=reservations.find(entry=>entry.previous===(revision ?? 0) &&
-    !existsSync(join(store.root,'create-'+entry.id+'.json.rejected')) && !existsSync(join(store.root,'intake-'+entry.id+'.rejected')))
-  if (waiting) {
-    try {
-      if (waiting.request.requiresPreparation) checkMissionPreparation(config)
-      if (waiting.request.issue!==undefined) tracker.verifyIssue(waiting.request.issue)
-      startMission(config,store,waiting.request,waiting.previous,tracker)
-    }
-    catch (error) {
-      const message=error instanceof InputError ? error.message : 'Builder intake failed. Check the trusted tracker connection.'
-      save(join(store.root,'intake-'+waiting.id+'.error.json'),{message,updatedAt:new Date().toISOString()})
-      if (error.code==='issue_rejected') save(join(store.root,'intake-'+waiting.id+'.rejected'),{message})
-    }
-    return
+  if (privatePi(config)) {
+    const store = openStore(config.state,pack,true)
+    const claim = claimTurn(store,config.maxConcurrentExecutions ?? 2,()=>eligibleTurns(config,store))
+    if (!claim) return
+    return Promise.resolve().then(()=>{
+      if (claim.key.startsWith('intake-')) {
+        const entry = admissions(store,config).find(item=>'intake-'+item.id===claim.key)
+        if (entry && intakePending(store,entry)) intake(config,store,entry,tracker)
+        return
+      }
+      const selected = activeMissions(store,config).find(saved=>jobId(saved.mission)===claim.key && saved.revision===claim.revision)
+      if (selected) return tickMission(config,{store,...selected},execute,dispatchPrivate,claim)
+    }).finally(()=>releaseTurn(store,claim,held=>{
+      if (held.key.startsWith('intake-')) return true
+      const {data,problem} = readWorkerCheckpoint(config,store,held.key,held)
+      return !problem && (held.started===false || finishedClaim(data,held))
+    }))
   }
+  const initial = current(config)
+  const {store,revision} = initial
+  const waiting=admissions(store,config).find(entry=>entry.previous===(revision ?? 0) && intakePending(store,entry))
+  if (waiting) return intake(config,store,waiting,tracker)
+  return tickMission(config,initial,execute,dispatchPrivate)
+}
+
+function intake(config,store,waiting,tracker) {
+  try {
+    if (waiting.request.requiresPreparation) checkMissionPreparation(config)
+    if (waiting.request.issue!==undefined) tracker.verifyIssue(waiting.request.issue)
+    startMission(config,store,waiting.request,waiting.previous,tracker)
+  }
+  catch (error) {
+    const message=error instanceof InputError ? error.message : 'Builder intake failed. Check the trusted tracker connection.'
+    save(join(store.root,'intake-'+waiting.id+'.error.json'),{message,updatedAt:new Date().toISOString(),nextAttempt:Date.now()+10000})
+    if (error.code==='issue_rejected') save(join(store.root,'intake-'+waiting.id+'.rejected'),{message})
+  }
+}
+
+function tickMission(config,{store:sharedStore,mission,revision},execute,dispatchPrivate,claim) {
+  const store = claim ? scopedStore(sharedStore,mission) : sharedStore
+  const latest = () => claim ? sharedStore.read(store.revisions()[0]) : current(config)
   if (!mission) return
-  const postPlan = !['preparation','investigation','planning'].includes(mission.stage)
-  if (isDirectPi(config) && postPlan && !(privatePi(config) &&
-      (privateDeliveryStage(mission.stage) || ['implementation','repair','review','review-blocked'].includes(mission.stage)))) return
-  const {path,data}=checkpoint(config,mission)
-  const granted = data.failureId && existsSync(path + '.retry-' + data.failureId)
+  if (!supportsDispatchStage(config,mission.stage)) return
+  const postPlan = !isPlanningStage(mission.stage)
+  const {path,data,problem}=checkpoint(config,store,mission)
+  if (problem) return
+  const granted = claim ? authorizedRetry(path,data,revision) : data.failureId && existsSync(path+'.retry-'+data.failureId)
+  if (claim && claim.retryId!==granted) return
   const paused = data.revision === revision && !granted &&
     (data.nextAttempt > Date.now() || data.roleBlocked || data.failures >= 3)
   if (paused && !data.preparationBlocker) return
   const decision = mission.stage === 'approval' ? registeredPlanDecision(config,store,mission) : null
-  const preparedAdmission = reservations.some(entry => entry.request.requiresPreparation && entry.previous+1 === mission.startedRevision)
+  const preparedAdmission = requiresPreparation(store,config,mission)
   if (preparedAdmission && ['approval','implementation','repair','delivery'].includes(mission.stage)) {
     const currentBlocker = data.revision === revision && data.preparationBlocker
     if (mission.stage === 'approval' && !decision.allowed && !currentBlocker) return
     try { checkMissionPreparation(config,field(readFileSync(store.artifact(mission.ready.file),'utf8'),'Starting commit')) } catch (error) {
       if (!(error instanceof InputError)) throw error
       if (data.preparationBlocker !== error.message || data.revision !== revision)
-        save(path,{...data,revision,preparationBlocker:error.message})
+        save(path,{...data,revision,preparationBlocker:error.message,nextAttempt:Date.now()+10000})
       return
     }
     if (currentBlocker) {
@@ -416,26 +556,35 @@ export function tick(config, execute=execFileSync, tracker=registeredTracker(con
       save(path,data)
     }
   }
-  if (paused || !runnable(store,mission,decision)) return
+  if (paused || !runnable(config,store,mission,decision)) {
+    if (claim && !paused) save(path,{...data,revision,nextAttempt:Date.now()+10000})
+    return
+  }
   const failures=data.revision===revision && !granted ? data.failures ?? 0 : 0
   const run={revision,failures,startedAt:new Date().toISOString(),stage:mission.stage,approvedPlan:mission.plans.at(-1)?.approved ?? null}
-  if (privatePi(config) && postPlan) {
-    run.owner = randomUUID()
+  if (claim) {
+    if (!startTurn(sharedStore,claim,held=>!readWorkerCheckpoint(config,sharedStore,held.key,held).problem)) return
+    run.owner = claim.owner
     if (privateDeliveryStage(mission.stage) && data.revision === revision &&
         (data.roleBlocked || data.deliveryRefreshBlocked)) run.deliveryRefreshBlocked = true
   }
   save(path,run)
-  function advanced() {
-    const latest = current(config)
-    const delay = privatePi(config) && privateDeliveryStage(latest.mission.stage) && latest.mission.delivery.at(-1)?.receipt
+  const ownsCheckpoint = () => !claim || ownsTurn(sharedStore,claim) &&
+    checkpoint(config,store,mission).data.owner === run.owner
+  const finishedClaimFields = claim ? {finishedOwner:claim.owner,finishedRevision:claim.revision} : {}
+  function advanced(resultRevision) {
+    // A decision may have advanced this mission since the worker saved its result.
+    const observed = claim ? sharedStore.read(resultRevision ?? revision) : latest()
+    const delay = privatePi(config) && privateDeliveryStage(observed.mission.stage) && observed.mission.delivery.at(-1)?.receipt
       ? 60000 : 10000
-    save(path,{finishedAt:new Date().toISOString(),revision:latest.revision,stage:latest.mission.stage,failures:0,
-      approvedPlan:latest.mission.plans.at(-1)?.approved ?? null,nextAttempt:Date.now()+delay})
+    if (!ownsCheckpoint()) return
+    save(path,{...finishedClaimFields,finishedAt:new Date().toISOString(),revision:observed.revision,stage:observed.mission.stage,failures:0,
+      approvedPlan:observed.mission.plans.at(-1)?.approved ?? null,nextAttempt:Date.now()+delay})
   }
   function failed(error) {
-    const latest=current(config)
-    const failure=join(config.state,'failure-'+latest.revision+'.md')
-    const failureRecord = {finishedAt:new Date().toISOString(),revision:latest.revision,stage:latest.mission.stage,failures:(latest.revision===revision?failures:0)+1,
+    const observed=latest()
+    const failure=join(config.state,'failure-'+observed.revision+'.md')
+    const failureRecord = {...finishedClaimFields,finishedAt:new Date().toISOString(),revision:observed.revision,stage:observed.mission.stage,failures:(observed.revision===revision?failures:0)+1,
       failureId:randomUUID(),error:existsSync(failure)?readFileSync(failure,'utf8'):String(error.stderr || error.message).trim().slice(-2500),nextAttempt:Date.now()+10000}
     if (isDirectPi(config)) {
       if (privatePi(config) && postPlan) {
@@ -449,19 +598,20 @@ export function tick(config, execute=execFileSync, tracker=registeredTracker(con
       if (error.roleBlocked) failureRecord.roleBlocked = true
       failureRecord.receipt = store.saveArtifact('failure-receipt',JSON.stringify({jobId:jobId(mission),...failureRecord}))
     }
-    save(path,failureRecord)
+    if (ownsCheckpoint()) save(path,failureRecord)
   }
   if (isDirectPi(config)) {
-    const owns = () => store.revisions()[0] === revision && checkpoint(config,mission).data.owner === run.owner
+    const owns = () => !claim || store.revisions()[0] === revision && ownsCheckpoint()
     const operation = postPlan
       ? dispatchPrivate(config,mission,store,revision,run.owner,owns)
       : planStage(config,mission,store)
     return operation.then(payload => {
-      if (postPlan && !owns()) return
-      if (payload) changeMission(store,'record',payload,revision,true,(...args) => registeredGh(config,...args))
-      advanced()
+      if (!owns()) return
+      const result = payload && changeMission(sharedStore,'record',payload,revision,true,
+        (...args) => registeredGh(config,...args),claim ? {mission} : undefined)
+      advanced(result?.revision)
     }).catch(error => {
-      if (!postPlan || owns()) failed(error)
+      if (owns()) failed(error)
     })
   }
   try {

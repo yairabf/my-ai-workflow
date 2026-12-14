@@ -607,3 +607,33 @@ For the separate Docker fixture set `DOCKER_HOST` to the test builder endpoint a
 ### Trusted delivery qualification
 
 Run `node --test engineering-workflows/mission/private-delivery.test.mjs` for controlled publication and evidence checks. Set `EW_PRIVATE_TEST_IMAGE` to the verified Linux image ID to add a disposable Docker workspace check. The fixture uses synthetic repository and account data. It measures lost push and PR creation responses, duplicate PRs, retargeting, changed check evidence, and independent changes on the base branch. Live GitHub acceptance uses a separately authorized pilot.
+
+### Concurrent private missions
+
+Set `maxConcurrentExecutions` in the trusted project registration to a positive
+integer. It defaults to two. A lower limit takes effect as existing turns finish.
+The registered supervisor starts independent ticks. The durable queue admits the
+oldest eligible turn first. Approval, CI and human intervention release capacity.
+A mission that becomes eligible again joins the tail. Send the supervisor
+SIGTERM and let it drain for a normal restart. If a worker dies with a claim,
+inspect its ownership before operator recovery.
+
+Call `mission_status` without a selector for an overview when several missions
+are active. Use `missionId` or the repository and issue to select one mission.
+Use the selected mission's exact revision for decisions and its own artifact
+references for evidence. Repository approval revocation applies across missions.
+
+Run `node --test engineering-workflows/mission/concurrent-missions.test.mjs` for
+offline scheduling and isolation checks. Set `EW_PRIVATE_TEST_IMAGE` to the
+verified local Linux image ID with Git and a shell to include the two-container
+overlap fixture. It checks both containers are running at one observation,
+commits two versions of the same file and verifies the original checkout.
+
+For AT-10, use a separate Windows Docker registration and candidate package.
+Submit SF-002 and SF-003 through its registered client from the same base with
+overlapping file edits. Queue additional work, disconnect and reconnect. Capture
+the mission, container and session IDs, base, branches, mounts, candidate
+contents and start and end timestamps. Observe both workers live at once.
+Pause one for approval and prove its sibling progresses. Drain and restart
+with waiting work and compare queue order before and after restart. Use the
+fixture for merge contention unless the live merge has separate authorization.

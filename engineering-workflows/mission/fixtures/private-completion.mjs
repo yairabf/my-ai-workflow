@@ -142,6 +142,13 @@ export async function exerciseCompletion({ctx,execute,git,upstream,url}) {
   }
   squashAllowed = true
   assert.equal(writes,0)
+  const competingMerge = join(store.root,'merge-project-'+config.projectId+'.lock')
+  mkdirSync(competingMerge)
+  try {
+    const waiting = await step()
+    assert.equal(waiting.stage,'delivered')
+    assert.equal(writes,0)
+  } finally { rmSync(competingMerge,{recursive:true}) }
   const pending = await step()
   assert.equal(pending.stage,'merged_pending_verification',JSON.stringify(pending.worker))
   assert.notEqual(mergeCommit,head)

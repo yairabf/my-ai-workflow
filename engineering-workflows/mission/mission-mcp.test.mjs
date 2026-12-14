@@ -369,6 +369,59 @@ test('a subscription survives temporary catalog and artifact failures on the sam
   child.stdin.end()
 })
 
+test('a private project status subscription follows changes to the active mission overview',async t=>{
+  const {spawn}=await import('node:child_process')
+  const {once}=await import('node:events')
+  const {createInterface}=await import('node:readline')
+  const {claimTurn,executionQueue}=await import('./execution-queue.mjs')
+  const {openStore}=await import('./store.mjs')
+  const f=fixture(t,[],true)
+  const file=join(f.root,'registration.json')
+  writeFileSync(file,JSON.stringify({repository:ticket.repository,projectId:42,state:f.state,
+    adapter:'direct-docker-pi-private',projectRoot:f.root,authVolume:'fixture',
+    image:'sha256:'+'a'.repeat(64),piImage:'sha256:'+'b'.repeat(64),packRevision:'a'.repeat(40)}))
+  const child=spawn(process.execPath,[script('mission-mcp.mjs'),'--service',file],{stdio:['pipe','pipe','inherit']})
+  t.after(()=>child.kill())
+  const lines=createInterface({input:child.stdout})
+  const next=async()=>JSON.parse((await once(lines,'line',{signal:AbortSignal.timeout(8000)}))[0])
+  const send=msg=>child.stdin.write(JSON.stringify(msg)+'\n')
+  const reply=async msg=>{const response=next();send(msg);return response}
+  await reply(initialize)
+  send(request('notifications/initialized'))
+  const uri='ew://mission/status'
+  const read=async id=>JSON.parse((await reply(request('resources/read',{uri},id))).result.contents[0].text)
+  const updated={jsonrpc:'2.0',method:'notifications/resources/updated',params:{uri}}
+  const admit=async issue=>{
+    const result=await f.tool('submit_mission',{...submission,issue,requestId:'overview-'+issue})
+    assert.equal(result.isError,undefined)
+    return result.structuredContent.missionId
+  }
+  const first=await admit(7)
+  assert.equal((await read(4)).missionId,first)
+  assert.deepEqual((await reply(request('resources/subscribe',{uri},5))).result,{})
+  assert.deepEqual(await next(),updated)
+
+  const overviewUpdate=next()
+  const second=await admit(8)
+  assert.deepEqual(await overviewUpdate,updated)
+  const overview=await read(6)
+  const positions=status=>status.missions.map(({issue,status:state,queuePosition})=>[issue,state,queuePosition]).sort()
+  assert.deepEqual(overview.missions.map(row=>row.missionId).sort(),[first,second].sort())
+  assert.deepEqual(positions(overview),[[7,'queued',1],[8,'queued',2]])
+
+  const queueUpdate=next()
+  const store=openStore(f.state,process.cwd(),false)
+  const candidates=executionQueue(store).turns.map(({key,revision})=>({key,revision}))
+  const claim=claimTurn(store,2,()=>candidates)
+  assert.equal(claim.key,'intake-'+first.slice(2))
+  assert.deepEqual(await queueUpdate,updated)
+  assert.deepEqual(positions(await read(7)),[[7,'running',null],[8,'queued',1]])
+
+  const individual=await reply(request('resources/read',{uri:'ew://mission/'+second+'/status'},8))
+  assert.equal(JSON.parse(individual.result.contents[0].text).missionId,second)
+  child.stdin.end()
+})
+
 test('supervisor retries preflight on the acknowledged task before creating one issue and job',async t=>{
   const {readFileSync,readdirSync}=await import('node:fs')
   const f=fixture(t,[],true)

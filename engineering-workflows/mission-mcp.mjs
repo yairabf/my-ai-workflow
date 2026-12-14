@@ -49,11 +49,13 @@ const timer = service && setInterval(() => {
   for (const [uri,observed] of subscriptions) {
     try {
       const status=readStatus(uri,read)
-      const revision=JSON.stringify([status.updatedAt,status.revision,status.stage,status.pendingNotification,status.pendingDecision,status.verification,status.completion,status.blocker,status.activeRole,status.worker])
-      if (observed!==revision) {
+      const statusKey=JSON.stringify(status.missions ?? [status.updatedAt,status.revision,status.stage,
+        status.pendingNotification,status.pendingDecision,status.verification,status.completion,
+        status.blocker,status.activeRole,status.worker])
+      if (observed!==statusKey) {
         if (!connection().tools.some(tool=>tool.name==='mission_status')) { subscriptions.delete(uri); continue }
         process.stdout.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/resources/updated',params:{uri}})+'\n')
-        subscriptions.set(uri,revision)
+        subscriptions.set(uri,statusKey)
       }
     } catch (cause) {
       if (cause.code==='denied') subscriptions.delete(uri)

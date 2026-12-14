@@ -35,9 +35,10 @@ const isolation = ['--pull=never','--read-only','--network=none','--cap-drop=ALL
   '-e','HOME=/tmp','-e','GIT_CONFIG_NOSYSTEM=1','-e','GIT_NO_REPLACE_OBJECTS=1']
 export function workspace(image,volume='ew-private-'+randomUUID()) {
   const name = volume+'-role'
-  const mount = volume+':/workspace'
+  // Keep Docker from copying the image mount point over the prepared volume.
+  const mount = 'type=volume,source='+volume+',target=/workspace,volume-nocopy'
   const restricted = [...isolation,'--user','65534:65534']
-  const one = (command,input,...args) => docker(['run','--rm','-i',...restricted,'-v',mount,
+  const one = (command,input,...args) => docker(['run','--rm','-i',...restricted,'--mount',mount,
     '--entrypoint','sh',image,'-ec',command,'sh',...args],input)
   const exec = command => docker(['exec',name,'sh','-ec',command]).toString().trim()
   return {
@@ -45,12 +46,12 @@ export function workspace(image,volume='ew-private-'+randomUUID()) {
     initialize(pack,head,branch) {
       requireInput(/^[a-f0-9]{40}$/.test(head),'Invalid workspace commit.')
       docker(['volume','create',volume])
-      docker(['run','--rm',...isolation,'--cap-add=CHOWN','--user','0:0','-v',mount,
+      docker(['run','--rm',...isolation,'--cap-add=CHOWN','--user','0:0','--mount',mount,
         '--entrypoint','chown',image,'65534:65534','/workspace'])
       one('git init -q && git index-pack --stdin && git fsck --strict && git checkout -qb "$2" "$1" && git config user.name "Mission developer" && git config user.email "developer@localhost"',pack,head,branch)
     },
     start(write) {
-      docker(['run','-d',...restricted,'-v',mount+(write?':rw':':ro'),'--name',name,'--entrypoint','sleep',image,'infinity'])
+      docker(['run','-d',...restricted,'--mount',mount+(write?'':',readonly'),'--name',name,'--entrypoint','sleep',image,'infinity'])
       const [info] = JSON.parse(docker(['inspect',name]))
       const mounts = info.Mounts.filter(m=>m.Type!=='tmpfs')
       requireInput(mounts.length===1 && mounts[0].Name===volume && mounts[0].Destination==='/workspace' &&

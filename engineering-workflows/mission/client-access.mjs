@@ -1,3 +1,5 @@
+import {executionQueue,matchesEligibleTurn} from './execution-queue.mjs'
+import {privatePi} from './pi-runtime.mjs'
 import {mergeState} from './private-completion.mjs'
 import {initializeProject} from './project-initialization.mjs'
 import {readFileSync,readdirSync,statSync,existsSync} from 'node:fs'
@@ -6,8 +8,8 @@ import {fileURLToPath} from 'node:url'
 import {mergeDecisionUpdates} from './merge-decision.mjs'
 import {completion} from './lifecycle.mjs'
 import {openStore,handoffs,digest,InputError} from './store.mjs'
-import {admissions,reserveMission} from './start-issue.mjs'
-import {configuration,checkMissionPreparation,jobId,serviceCall,projectServiceTools} from './service.mjs'
+import {admissions,intakePending,startRecords} from './start-issue.mjs'
+import {configuration,checkMissionPreparation,eligibleTurns,jobId,readWorkerCheckpoint,reserveServiceMission,serviceCall,projectServiceTools} from './service.mjs'
 
 const pack = fileURLToPath(new URL('../../',import.meta.url))
 const invalid = () => new InputError('Expected the advertised arguments.','invalid_input')
@@ -69,10 +71,8 @@ function catalog(store,config) {
   const attemptsByStart=new Map()
   const associated=new Set()
   for (const admission of requests) {
-    const path=join(store.root,'start-'+admission.id+'-'+admission.previous+'.json')
-    if (existsSync(path)) {
-      const attempt=JSON.parse(readFileSync(path,'utf8'))
-      const revision=admission.previous+1
+    for (const attempt of startRecords(store,admission.id)) {
+      const revision=attempt.previous+1
       if (!attemptsByStart.has(revision)) attemptsByStart.set(revision,new Map())
       attemptsByStart.get(revision).set(attempt.submission,admission)
     }
@@ -98,10 +98,10 @@ function catalog(store,config) {
     const updated=Math.max(statSync(join(store.root,'mission-'+revision+'.json')).mtimeMs,checkpoint?.mtimeMs ?? 0,approvalUpdates.get(first) ?? 0)
     const record={missionId,jobId:job,repository:m.repository,issue:m.number,revision,stage:m.stage,
       updatedAt:new Date(updated).toISOString(),
-      requestId:admission?.request.requestId ?? null,saved,current:revision===revisions[0]}
+      requestId:admission?.request.requestId ?? null,saved,current:privatePi(config) ? !records.some(record=>record.issue===m.number) : revision===revisions[0]}
     if (m.stage === 'delivered' && config.adapter === 'direct-docker-pi-private' &&
         mergeState(store,m)?.merge && !completion(store,m)) {
-      const worker = checkpoint && JSON.parse(readFileSync(join(store.root,'job-'+job+'.json'),'utf8'))
+      const worker = checkpoint && readWorkerCheckpoint(config,store,job).data
       record.stage = worker?.verificationFailed ? 'merged_verification_failed' : 'merged_pending_verification'
     }
     records.push(record)
@@ -186,7 +186,7 @@ export function clientCall(config,operator,name,args,refresh=()=>config) {
       if (active.projectId!==config.projectId || active.repository!==config.repository) throw denied()
     }
     const previous=args.expectedRevision===undefined ? 0 : args.expectedRevision
-    const arrival=reserveMission(config,store,args,previous)
+    const arrival=reserveServiceMission(config,store,args,previous)
     const revision=arrival.revision
     const records=catalog(store,config)
     const record=revision===undefined ? records.find(r=>r.missionId===arrival.record.request.missionId) :
@@ -210,6 +210,7 @@ export function clientCall(config,operator,name,args,refresh=()=>config) {
       (args.updatedSince===undefined||Date.parse(r.updatedAt)>=Date.parse(args.updatedSince))).map(summary)}
   }
   if (capability(name)==='decide' && args.missionId===undefined && args.issue===undefined) throw invalid()
+  if (name==='mission_status') return selectedStatus(store,config,original,records,args)
   const record=select(records,args,config)
   if (name==='get_mission_artifact') {
     if (args.revision!==undefined && (!Number.isSafeInteger(args.revision)||args.revision<1)) throw invalid()
@@ -225,7 +226,6 @@ export function clientCall(config,operator,name,args,refresh=()=>config) {
     if (!args.artifactId.endsWith(hash+'.md')) throw missing()
     return {missionId:record.missionId,artifactId:args.artifactId,revision:rev,digest:hash,markdown:bytes.toString('utf8')}
   }
-  if (name==='mission_status') return recordStatus(store,config,original,record)
   if (!record.current || args.expectedRevision!==record.revision) {
     const error=new InputError('Refresh the selected mission before deciding.','stale_revision')
     error.currentRevision=record.revision
@@ -240,7 +240,7 @@ export function clientCall(config,operator,name,args,refresh=()=>config) {
   const currentConfig=refresh()
   if (!allowed(currentConfig,name,operator)) throw denied()
   try {
-    const result=serviceCall(currentConfig,original,{...decision,repository:record.repository,issue:record.issue})
+    const result=serviceCall(currentConfig,original,{...decision,repository:record.repository,issue:record.issue},undefined,undefined,record)
     return {...result,missionId:record.missionId}
   } catch (error) {
     if (error instanceof InputError) {
@@ -250,6 +250,45 @@ export function clientCall(config,operator,name,args,refresh=()=>config) {
     }
     throw error
   }
+}
+
+function selectedStatus(store,config,tool,records,selector) {
+  if (privatePi(config) && selector.missionId===undefined && selector.issue===undefined &&
+      selector.repository===undefined) {
+    const active=records.filter(record=>record.saved ? record.current && !completion(store,record.saved.mission) :
+      !existsSync(join(store.root,'intake-'+record.missionId.slice(2)+'.rejected')))
+    if (active.length>1) {
+      const queue=executionQueue(store)
+      const eligible=eligibleTurns(config,store)
+      const queued=queue.turns.filter(turn=>!turn.owner && eligible.some(candidate=>matchesEligibleTurn(turn,candidate)))
+      return {missions:active.map(record=>activeSummary(store,config,tool,record,queue,queued))}
+    }
+    if (active.length===1) return recordStatus(store,config,tool,active[0])
+  }
+  return recordStatus(store,config,tool,select(records,selector,config))
+}
+
+function activeSummary(store,config,tool,record,queue,queued) {
+  const observed = recordStatus(store,config,tool,record)
+  const key = record.jobId ?? 'intake-'+record.missionId.slice(2)
+  const matches = entry=>entry.key===key && entry.revision===record.revision
+  const turn = queued.find(matches) ?? queue.turns.find(entry=>entry.owner && matches(entry))
+  const waiting = admissions(store,config).filter(entry=>entry.sequence && !queue.turns.some(turn=>turn.key==='intake-'+entry.id) &&
+    intakePending(store,entry) && !existsSync(join(store.root,'intake-'+entry.id+'.error.json')))
+    .sort((a,b)=>a.sequence-b.sequence)
+  const intakePosition = waiting.findIndex(entry=>'intake-'+entry.id===key)
+  const queuePosition = turn && !turn.owner ? queued.indexOf(turn)+1 :
+    intakePosition>=0 ? queued.length+intakePosition+1 : null
+  const request = admissions(store,config).find(entry=>entry.request.missionId===record.missionId)?.request
+  const ready = record.saved?.mission.ready
+  const preparation = ready && readFileSync(store.artifact(ready.file),'utf8')
+  const issueFile = preparation && /^\*\*Issue snapshot:\*\* (issue-[a-f0-9]{64}\.md)$/m.exec(preparation)?.[1]
+  const issueTitle = issueFile && readFileSync(store.artifact(issueFile),'utf8').split('\n')[2]
+  const title = issueTitle || request?.markdown.trim().split('\n')[0].slice(0,120) || null
+  return {missionId:record.missionId,issue:record.issue,title,stage:observed.stage,
+    status:observed.blocker ? 'blocked' : turn?.owner ? 'running' : queuePosition!==null ? 'queued' : 'waiting',
+    blocker:observed.blocker ?? null,nextAction:observed.nextAction,queuePosition,
+    updatedAt:turn?.updatedAt > observed.updatedAt ? turn.updatedAt : observed.updatedAt}
 }
 
 function recordStatus(store,config,original,record) {
@@ -270,5 +309,5 @@ export function pollStatuses(config,operator) {
   const store=openStore(config.state,pack,true)
   const records=catalog(store,config)
   const tool=projectServiceTools(config,operator).find(t=>t.name==='mission_status')
-  return selector=>recordStatus(store,config,tool,select(records,selector,config))
+  return selector=>selectedStatus(store,config,tool,records,selector)
 }

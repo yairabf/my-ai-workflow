@@ -1,8 +1,22 @@
 import { existsSync, writeFileSync, readdirSync, readFileSync } from 'node:fs'
+import {join} from 'node:path'
 import { digest } from '../mission/store.mjs'
 
 export function uncertainResolutions(store) {
-  return store.root ? readdirSync(store.root).filter(name => /^thread-resolution-[a-f0-9]{64}\.json$/.test(name)).map(name => store.root + '/' + name) : []
+  if (!store.root) return []
+  return readdirSync(store.root).filter(name=>{
+    if (store.resolutionScope && name.startsWith('thread-resolution-'+store.resolutionScope+'-'))
+      return /^thread-resolution-\d+-[a-f0-9]{64}\.json$/.test(name)
+    if (!/^thread-resolution-[a-f0-9]{64}\.json$/.test(name)) return false
+    if (!store.resolutionScope) return true
+    const {review} = JSON.parse(readFileSync(join(store.root,name),'utf8'))
+    return store.ownsReview(review)
+  }).map(name=>join(store.root,name))
+}
+
+export function resolutionJournal(store,review,thread) {
+  const prefix = store.resolutionScope ? store.resolutionScope+'-' : ''
+  return join(store.root,'thread-resolution-'+prefix+digest(JSON.stringify([review,thread]))+'.json')
 }
 
 export function requireNoUncertainResolution(store) {

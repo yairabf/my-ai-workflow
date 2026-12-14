@@ -212,6 +212,7 @@ export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspa
   const head=previous?.sha ?? base
   const space=createWorkspace(config.image)
   const receipt={owner,revision,stage:mission.stage,role,head,branch,approval,base,volume:space.volume,
+    workspaceMode:'private',workspaceReason:'The role uses its own Git database and writable volume.',
     executionId:settings.executionId,deliveryId:settings.deliveryId,startedAt:new Date().toISOString()}
   requireInput(publish(root,owner+'.json',JSON.stringify(receipt)),'Attempt already claimed.')
   try {

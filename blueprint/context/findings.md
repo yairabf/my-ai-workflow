@@ -212,3 +212,11 @@ Local verification on base `7b5c5c6` passed all 73 tests in builder `handoff` an
 **Why it matters:** With a confirmed merge and a changed configured base, the worker correctly pauses for a delivery prerequisite. The merge status then overwrites the reason. In an offline AT-09 variant, both blocker and nextAction said to verify the commit, with no active role or failure ID. Restoring the original delivery setting allowed verification to resume. The receipt and single merge were preserved.
 **Suggested fix:** Preserve the delivery prerequisite in the blocker and next action while showing the recorded merge and pending verification. Cover a changed base after confirmation, then restore the setting and assert verification resumes without another merge.
 **Resolution:**
+
+### F-61 [P2] open - Project status rereads every intake file for each overview row
+
+**File:** engineering-workflows/mission/client-access.mjs:264,274,279
+**Found:** 2026-12-14 by /audit independent current (scope: current, lens: performance)
+**Why it matters:** Each overview row independently enumerates and parses the whole admission history twice. It also recomputes fallback queue positions for the entire backlog. Project status reads and subscription polls perform this work synchronously. A local registered status fixture with 20, 40, and 80 queued admissions took median times of 38, 114, and 474 milliseconds respectively over three reads at each size.
+**Suggested fix:** Read admissions once per overview, index them by mission ID and compute fallback intake positions before mapping the rows. Preserve the existing eligibility and visible queue order. No current behavior needs to change.
+**Resolution:**

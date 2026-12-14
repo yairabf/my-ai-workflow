@@ -7,16 +7,18 @@ import {roleInputs} from '../builder/mission-role.mjs'
 import {roleSession} from '../builder/role-session.mjs'
 import {sourceRoot} from '../install.mjs'
 import {issueUrl} from '../builder-project.mjs'
-import {field,repairEvidence,record,trustedClassification} from './transitions.mjs'
+import {currentDeliveryDiagnosis,field,observedBlockingFindings,parseRepairFocus,populatedSection,repairBehaviors,repairEvidence,record,remainingRepairs,trustedClassification} from './transitions.mjs'
 import {providerOptions} from './pi-runtime.mjs'
 import {stageProvider} from './pi-planning.mjs'
 import {basePack,workspace,docker,checkpoint,snapshot} from './private-workspace.mjs'
 import {digest,publish,requireInput} from './store.mjs'
 
 // Use the frozen read-only checkout's diff. Keep each page below Pi's output limit.
-export function reviewDiff(diff) {
+export function reviewDiff(diff,repairDiff) {
+  const deltas = [diff,repairDiff].filter(Boolean)
+  const paged = deltas.join('\n\nRepair delta from the previous candidate\n\n')
   const size = 20000
-  const count = Math.ceil(diff.length / size)
+  const count = Math.ceil(paged.length / size)
   let page = 1
   return {
     instructions: count > 1
@@ -25,15 +27,15 @@ export function reviewDiff(diff) {
     next(command) {
       if (command !== 'review-diff-page '+page || page > count)
         return 'Expected review-diff-page '+page
-      const chunk = diff.slice((page-1)*size,page*size)
+      const chunk = paged.slice((page-1)*size,page*size)
       const label = 'Diff page '+page+' of '+count
       page++
       return label+'\n'+chunk
     },
     verify(observations) {
-      const seen = count > 1 ? page > count : diff && observations.some(({exit,output}) =>
-        exit === 0 && ('\n'+output.trim()+'\n').includes('\n'+diff+'\n'))
-      requireInput(seen, 'Inspect the exact candidate diff before submitting review.')
+      const seen = count > 1 ? page > count : deltas.length && deltas.every(delta=>observations.some(({exit,output}) =>
+        exit === 0 && ('\n'+output.trim()+'\n').includes('\n'+delta+'\n')))
+      requireInput(seen, 'Inspect the exact candidate and repair diffs before submitting review.')
     },
   }
 }
@@ -57,7 +59,9 @@ async function provider(ctx,space,role,prompt,receipt) {
   docker(['run','-d',...providerOptions(config),'--entrypoint','sleep','--name',reader,'--label','ew.owner='+owner,config.piImage,'infinity'])
   try {
     const staging=stageProvider(docker,reader)
-    const diff = role === 'review' ? reviewDiff(space.exec('git diff '+ctx.base+' HEAD')) : null
+    const candidate = ctx.mission.candidates.at(-1)
+    const diff = role === 'review' ? reviewDiff(space.exec('git diff '+ctx.base+' HEAD'),
+      candidate.round ? space.exec('git diff '+candidate.requestedBy.sha+' HEAD') : undefined) : null
     if (diff?.instructions) prompt+='\n'+diff.instructions
     const classification = role === 'review' && trustedClassification(ctx.mission)
     if (classification) {
@@ -88,6 +92,71 @@ function regressionRepair(ctx) {
   })
 }
 
+function repairContinuation(mission) {
+  const candidate = mission.candidates.at(-1)
+  const current = mission.notes.findLast(note=>note.kind === 'continue' && note.candidate === candidate.sha &&
+    note.repair === repairEvidence(candidate))
+  return current && (current.round === undefined || current.round === mission.round) ? current : undefined
+}
+
+function operatorResolution(ctx) {
+  const continuation = repairContinuation(ctx.mission)
+  if (!continuation) return ''
+  // Only forward the authorized resolution body, never the rest of the
+  // decision artifact or any supporting diagnosis and logs.
+  const artifact = ctx.read(continuation.file)
+  const heading = /^## Resolution[ \t]*\r?$/m.exec(artifact)
+  const text = heading ? artifact.slice(heading.index+heading[0].length).trim() : ''
+  return text
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,'[private key redacted]')
+    .replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s<>`"'\])]+/gi,'[URL redacted]')
+    .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+\/=\-]+/gi,'[authorization redacted]')
+    .replace(/\b(?:gh[pousr]_[a-z0-9_]+|github_pat_[a-z0-9_]+|sk-[a-z0-9_-]+)\b/gi,'[credential redacted]')
+    .replace(/\b([a-z0-9_.-]*(?:token|secret|password|passwd|(?:api|access|private)[_-]?key|credential)[a-z0-9_.-]*)["']?\*{0,2}\s*[:=]\*{0,2}\s*(?:"[^"]*"|'[^']*'|`[^`]*`|[^\s,;}]+)/gi,'$1=[credential redacted]')
+    .replace(/(^|[\s(\[=:`"'])((?:[a-z]:[\\/]|\\\\|\/)[^\s`"'<>),;]+)/gim,'$1[absolute path redacted]')
+}
+
+export function repairContext(mission) {
+  const current = mission.candidates.at(-1)
+  const observation = mission.delivery.at(-1)
+  const review = current.reviews.at(-1)
+  const diagnosis = currentDeliveryDiagnosis(mission)
+  const configured = new Set(observation?.verificationChecks ?? [])
+  const results = new Set(['FAILURE','ERROR','CANCELLED','TIMED_OUT','ACTION_REQUIRED','STALE','STARTUP_FAILURE'])
+  const checks = diagnosis?.failure.checks ?? []
+  const findings = observation?.head === current.sha ? observedBlockingFindings(observation) ?? [] : []
+  return {
+    repair:mission.round, remainingAutomaticRepairs:remainingRepairs(mission), candidate:current.sha,
+    failureSource:current.repairFailure,
+    failedChecks:checks.map((check,index)=>({step:index+1,
+      ...(configured.has(check.name) && {name:check.name}),
+      results:check.results.filter(result=>results.has(result))})),
+    blockingFindings:findings.map(finding=>finding.evidence).filter(id=>/^[a-f0-9]{64}$/.test(id)),
+    diagnosis:diagnosis?.classification ?? 'Product',
+    operatorContinued:Boolean(repairContinuation(mission)),
+    focus:review?.file === repairEvidence(current) ? review.repairFocus : undefined,
+    previousCandidates:mission.candidates.map(item=>({
+      candidate:item.sha, repair:item.round, review:item.reviews.at(-1)?.verdict,
+      regression:item.regression?.at(-1)?.outcome, failureSource:item.repairFailure,
+    })),
+  }
+}
+
+function repairInputs(ctx) {
+  const {mission,read} = ctx
+  const candidate = mission.candidates.at(-1)
+  const resolution = operatorResolution(ctx)
+  return [
+    'Verified repair evidence '+(repairEvidence(candidate) ?? 'unavailable'),
+    read(mission.plans.at(-1).approved),
+    'Repair facts '+JSON.stringify(repairContext(mission)),
+    ...(resolution ? ['Operator resolution for this repair '+JSON.stringify(resolution)] : []),
+    'Inspect the named repository path and line on the current candidate. Restore the expected behavior for the approved criterion. Reproduce the problem using approved verification or inspection as indicated. Treat criterion and failed step numbers as one-based positions.',
+    'Use git diff '+ctx.base+' '+candidate.sha+' to inspect the existing change.',
+    'The supervisor replays saved checks first. Return your verification commands and preserve approved coverage. Justify any test or assertion change with the approved criterion and the behavior it still verifies.',
+  ].join('\n\n')
+}
+
 export function promptFor(ctx,role,branch,head) {
   const {config,mission,store,read,ready,base}=ctx
   const pinned=path=>execFileSync('git',['-C',sourceRoot,'show',config.packRevision+':engineering-workflows/.agents/skills/'+path],
@@ -102,7 +171,10 @@ export function promptFor(ctx,role,branch,head) {
   ]
   if (role==='implement') {
     contract.push(...regressionRepair(ctx))
+    if (mission.stage === 'repair') contract.push(repairInputs(ctx))
     contract.push('Commit and test the approved changes here. The supervisor creates the Markdown handoff from your result. Return only raw JSON {"sha":"full HEAD","tests":["shell command"]} with all verification commands to replay on the clean commit. Do not wrap the JSON in Markdown.')
+    if (mission.stage === 'repair')
+      contract.push('Include verificationJustification in the result for every repair. Explain the effect of all changes on verification, including helper scripts, configuration and assertions. Tie changes to the approved scope and explain how coverage is preserved. State why verification is unaffected when appropriate.')
   } else if (role==='review') {
     const path=join(mission.ready.checkout,'.agents/skills/thermo-nuclear-code-quality-review/SKILL.md')
     requireInput(realpathSync(path)===path,'Restore the verified local Thermo skill.')
@@ -114,7 +186,27 @@ export function promptFor(ctx,role,branch,head) {
       '**Target and base:** '+mission.repository,'**Base branch:** '+mission.ready.base,
       '**Base commit:** '+base,'**Candidate:** '+head,
       'Use **Verdict:** Pass - reason, Changes requested - reason, or Blocked - reason. Use ## Repair review for revised candidates.')
+    contract.push('For Changes requested, include **Repair focus:** followed by JSON {"criterion":1,"step":1,"reproduction":"inspection","path":"src/cli.mjs","line":24,"observed":"rejects input","expected":"accepts input"}. Use the exact tracked source location on the reviewed candidate, and use one-based criterion and failing step positions.',
+      'For distinct corrections, return a JSON array of these objects. Use inspection for a defect demonstrated by reading the candidate. Use approved-verification for a reproduced failure. Select observed and expected behaviors from '+repairBehaviors.join(', ')+'. Keep raw logs, credentials and host paths out of this field.')
     const classification = trustedClassification(mission)
+    if (classification?.failure) contract.push(
+      'Diagnose the specific current observation. Use Changes requested with Product only for a reproducible in-scope product defect or independently confirmed blocking finding. Describe affected criteria, failing step and reproduction. Use Blocked with Ambiguous for an unresolved diagnosis and explain what is missing.',
+      'Use Pass with Infrastructure only for a corroborated infrastructure failure in a listed failed CI check. Use Pass with Resolved only when no CI check in the failure evidence is still failing and the blocking findings are satisfied. For either passing verdict, include the saved hashes for every blocking finding you have corroborated. If any source remains unclear, use Ambiguous.',
+      '**Failure evidence:** '+classification.failure.id,
+      ...(classification.failure.runEvidence ? ['**Failure run evidence:** '+classification.failure.runEvidence] : []),
+      '**Failure classification:** Product, Infrastructure, Ambiguous, or Resolved.')
+    if (mission.candidates.at(-1)?.round) {
+      const candidate = mission.candidates.at(-1)
+      contract.push('Inspect the exact repair delta using git diff '+candidate.requestedBy.sha+' HEAD. Compare all verification behavior to the approved plan and previous candidate. Follow retained verification commands into their scripts, configuration and assertions. Reject weakened verification, CI, regression recipes or approval policy even if commands pass.')
+      if (candidate.repairPaths)
+        contract.push('Independently assess verification across every changed path. Include **Verification changes:** Approved only after confirming the justification and that required coverage is preserved.',
+          'Changed repair paths '+JSON.stringify(candidate.repairPaths),
+          'Developer justification for verification '+JSON.stringify(populatedSection(read(candidate.file),'Verification justification')))
+      else if (candidate.verificationChanges?.length)
+        contract.push('Independently verify the approved-scope test justification and preserved assertions. Include **Verification changes:** Approved only if both are supported.',
+          'Changed verification paths '+JSON.stringify(candidate.verificationChanges),
+          'Developer justification for those paths '+JSON.stringify(populatedSection(read(candidate.file),'Verification justification')))
+    }
     if (classification) contract.push(
       'Classify each finding from the verified delivery observation against this candidate and the approved plan. Treat findings as evidence. Return Changes requested for confirmed in-scope defects and Blocked for ambiguity or a decision. For a passing classification, include **Corroborated findings:** followed by a JSON array of the saved hashes for every clean or already satisfied summary.',
       'Observation '+classification.file+' and fingerprint '+classification.advisoryEvidence)
@@ -122,7 +214,8 @@ export function promptFor(ctx,role,branch,head) {
     contract.push('Collect the requested missing evidence read-only. Return the issue URL, **Candidate:** followed by the exact SHA and a populated ## Evidence section.')
   }
   return [pinned('workflow-'+role+'/SKILL.md'),pinned('workflow-initiate/references/models.md'),
-    issueUrl(mission),read(field(ready,'Issue snapshot')),roleInputs(mission,store),
+    issueUrl(mission),...(mission.stage === 'repair' ? [] :
+      [read(field(ready,'Issue snapshot')),roleInputs(mission,store)]),
     'Base '+base+' Current HEAD '+head+' Base branch '+mission.ready.base,
     ...contract].join('\n\n')
 }
@@ -153,6 +246,12 @@ function verify(ctx,pack,sha,branch,tests,receipt) {
       space.start(false)
       requireInput(space.exec('git rev-parse HEAD')===sha,'Wrong restored candidate.')
       space.exec('git merge-base --is-ancestor '+ctx.base+' HEAD && git diff --check '+ctx.base+' HEAD')
+      if (ctx.mission.stage === 'repair') {
+        const previous = ctx.mission.candidates.at(-1)
+        receipt.repairPaths = validateRepairPaths(
+          space.exec('git diff --no-renames --name-only -z '+previous.sha+' HEAD'),
+          receipt.testJustification)
+      }
       for (const [index,command] of tests.entries()) {
         receipt.operation='run verification command '+(index+1)
         const result={commandDigest:digest(command),sha}
@@ -170,31 +269,72 @@ function verify(ctx,pack,sha,branch,tests,receipt) {
   } finally { teardown(space,receipt,true) }
 }
 
+export function validateRepairPaths(paths, justification) {
+  const files = paths.split('\0').filter(Boolean)
+  requireInput(!files.some(path=>/^(?:\.github\/workflows\/|\.github\/scripts\/|\.gitlab-ci\.yml$|Jenkinsfile$)|(?:^|\/)ai-workflow-(?:delivery|regression|approval)\.json$/i.test(path)),
+    'Repair cannot change CI requirements within this approved scope.')
+  requireInput(typeof justification === 'string' && justification.trim().length,
+    'Explain how the repair affects verification and link the changes to the approved acceptance criteria.')
+  return files
+}
+
 function candidate(ctx,space,output,root,head,branch,receipt) {
   const {base}=ctx
   receipt.operation='parse implementation handoff'
-  const {sha,tests}=JSON.parse(output)
+  const {sha,tests:requested,verificationJustification}=JSON.parse(output)
+  let tests = requested
+  if (ctx.mission.stage === 'repair') {
+    const saved = JSON.parse(readFileSync(join(root,head+'.json'),'utf8'))
+    requireInput(Array.isArray(requested),'Missing checks.')
+    const retained = saved.results.map(result=>result.command)
+    tests = retained.concat(requested.filter(command=>!retained.includes(command)))
+    receipt.testJustification = verificationJustification
+  }
   receipt.operation='validate clean candidate and ancestry'
   const pack=space.exportCandidate(sha,head,branch)
   const results=verify(ctx,pack,sha,branch,tests,receipt)
   receipt.operation="save candidate checkpoint"
   ctx.guard()
   checkpoint(root,sha,pack,{...receipt,base,results})
-  return candidatePayload(ctx,root,branch,sha,results)
+  return candidatePayload(ctx,root,branch,sha,results,receipt)
+}
+
+const requestsChanges = output => /^(?:\*\*)?Changes requested\b/.test(field(output,'Verdict'))
+
+function verifyRepairLocation(space,output,head) {
+  if (!requestsChanges(output)) return
+  const focus = parseRepairFocus(output,true)
+  requireInput(space.exec('git rev-parse HEAD') === head,'Repair focus must match the reviewed candidate.')
+  for (const {path,line} of [focus].flat()) {
+    const tree = space.exec("git ls-tree HEAD -- '"+path+"'")
+    const entry = /^(100644|100755) blob [a-f0-9]+\t(.+)$/.exec(tree)
+    requireInput(entry?.[2] === path,'Repair focus must identify a tracked regular file on the reviewed candidate.')
+    space.exec("git cat-file -p 'HEAD:"+path+"' | awk 'NR == "+line+" {found=1; exit} END {exit !found}'")
+  }
 }
 
 function rolePayload(ctx,space,output,root,head,branch,receipt) {
   if (receipt.role==='implement') return candidate(ctx,space,output,root,head,branch,receipt)
   requireInput(field(output,'Candidate')===head,'Review subject differs.')
-  if (receipt.role==='review') requireInput(field(output,'Base commit')===ctx.base,'Review base differs.')
+  if (receipt.role==='review') {
+    requireInput(field(output,'Base commit')===ctx.base,'Review base differs.')
+    if (receipt.repairFocusRequired && requestsChanges(output))
+      parseRepairFocus(output,receipt.repairFocusLocationRequired === true)
+  }
   return [receipt.role==='review'?'review':'worker-evidence',output]
 }
 
-function candidatePayload({mission,approval},root,branch,sha,results) {
+function candidatePayload({mission,approval},root,branch,sha,results,receipt) {
   const previous=mission.candidates.at(-1)
   const document=[issueUrl(mission),'**Target:** '+mission.repository,'**Approved plan:** '+approval.approved,
     '**Branch:** '+branch,'**Worktree:** '+root,'**Candidate commit:** '+sha,
     '## Verification',JSON.stringify(results)]
+  if (receipt?.repairPaths)
+    document.push('**Repair paths:** '+JSON.stringify(receipt.repairPaths),
+      '## Verification justification',receipt.testJustification)
+  else if (receipt?.verificationChanges?.length)
+    document.push('**Verification changes:** '+JSON.stringify(receipt.verificationChanges),
+      '## Verification justification',receipt.testJustification)
   if (previous) document.push('## Repair details',previous.sha+' '+repairEvidence(previous))
   return [previous?'repair':'candidate',document.join('\n')]
 }
@@ -217,7 +357,7 @@ function recoveredCandidate(ctx,root,head,branch) {
   'The interrupted candidate checkpoint does not match the current approved role.')
   snapshot(root,saved.sha)
   ctx.guard()
-  return {saved,payload:candidatePayload(ctx,root,branch,saved.sha,saved.results)}
+  return {saved,payload:candidatePayload(ctx,root,branch,saved.sha,saved.results,saved)}
 }
 
 function publishRoleResult(ctx,root,receipt,payload) {
@@ -254,6 +394,25 @@ function interruptedWorkspace(ctx,root,head,branch,createWorkspace) {
   removeOwnedContainer(space.name,owner)
   space.validateResumed(head,branch)
   return space
+}
+
+export function revokeInterruptedRepair(ctx,candidate) {
+  const owner = ctx.resumeFrom
+  requireInput(/^[a-f0-9-]{36}$/.test(owner),'Invalid interrupted repair owner.')
+  const key = [ctx.mission.projectId,ctx.mission.number,ctx.mission.startedRevision].join('-')
+  const root = join(ctx.store.root,'private-'+key)
+  requireInput(candidate.worktree === root && candidate.branch === 'mission/'+key,'Invalid interrupted repair workspace.')
+  const saved = JSON.parse(readFileSync(join(root,owner+'.json'),'utf8'))
+  requireInput(saved.owner === owner && saved.revision === ctx.revision && saved.stage === 'repair' &&
+    saved.role === 'implement' && saved.head === candidate.sha && saved.branch === candidate.branch &&
+    saved.approval?.digest === ctx.approval.digest && /^ew-private-[a-f0-9-]{36}$/.test(saved.volume),
+    'The interrupted repair ownership could not be reconciled.')
+  ctx.guard()
+  removeOwnedContainer('ew-private-provider-'+owner,owner)
+  removeOwnedContainer(saved.volume+'-role',owner)
+  requireInput(!docker(['ps','-aq','--filter','volume='+saved.volume]).toString().trim(),
+    'The superseded repair workspace still has an attached container.')
+  // Keep unpublished edits in the revoked volume for operator inspection.
 }
 
 export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspace) {
@@ -319,6 +478,7 @@ export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspa
     return payload
   }
   const receipt={owner,revision,stage:mission.stage,role,head,branch,approval,base,volume:space.volume,
+    ...(role === 'review' && {repairFocusRequired:true,repairFocusLocationRequired:true}),
     workspaceMode:'private',workspaceReason:'The role uses its own Git database and writable volume.',
     executionId:settings.executionId,deliveryId:settings.deliveryId,startedAt:new Date().toISOString()}
   requireInput(publish(root,owner+'.json',JSON.stringify(receipt)),'Attempt already claimed.')
@@ -335,6 +495,7 @@ export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspa
       space.start(write,owner)
       receipt.operation='run '+role+' session and inspect output'
       output=await launch(ctx,space,role,prompt,receipt)
+      if (role === 'review') verifyRepairLocation(space,output,head)
     } finally { teardown(space,receipt) }
     receipt.operation='validate '+role+' handoff'
     receipt.outputDigest=digest(output)

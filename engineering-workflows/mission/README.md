@@ -490,20 +490,47 @@ are not proof of visible idle-chat delivery.
 
 ### Published candidate repairs
 
-A failed blocking CI observation or an unresolved current PR review comment
-routes the saved delivery evidence back to Developer on the existing branch and
-worktree. The repair handoff must cite that evidence and its head. A revised
-commit must pass independent review before publication to the same PR; the
-new head requires its own delivery and regression evidence. Repeated failed
-repairs consume the existing repair budget. Missing logs, findings without a
-justified in-scope correction, and blocking advisory dispositions that cannot
-be established remain operator decisions; the controller does not waive checks.
-Trusted delivery may resolve threads only when every comment is independently
-corroborated on the current candidate and the registered writer can resolve them.
+The supervised runner sends blocking CI observations and current blocking PR
+findings to an independent read-only reviewer. A confirmed product defect
+reserves a repair. Ambiguous evidence pauses with the information still needed.
+Infrastructure failures use the bounded recovery schedule. Advisory findings
+follow the installed advisory policy.
 
-A newly submitted registered job with manual plan and merge approval sends a blocked review to a fresh investigator. The investigator works from a read-only copy of the candidate. The worker records the observed command output and exit status, then hands the result to a fresh reviewer. A specific requested correction goes back to the developer on the same branch. If the reviewer still lacks an external observation or a scope decision, status reports the reason. Each changed head goes through review again.
+The mission shares two automatic repair attempts across independent review, CI
+and formal regression. It saves the reservation before launching the developer,
+so repeated observations and worker restarts reuse the same round. If checks
+or blocking findings change before launch, the supervisor revokes any interrupted
+writer and refreshes the same PR and reservation before dispatch. The fresh
+developer session receives the approved plan, exact candidate, failure evidence
+and previous outcomes. For review findings, the supervisor verifies tracked
+source locations on that candidate and passes the observed and expected behavior
+for each correction. Full reviewer narratives remain in the saved review.
+Every private repair explains its effect on verification. The reviewer inspects
+both the complete candidate and the repair delta, including changes to scripts
+and configuration reached by retained verification commands. A passing review
+records explicit approval of verification and preserved coverage.
 
-When the developer reports a blocker or exhausts the normal repair budget, the worker makes one independent diagnosis for the job. A concrete correction within the approved plan resumes repair. If the diagnosis cannot establish a correction, status reports the outstanding blocker. A blocked regression on the same head and recipe also gets one fresh independent attempt with the earlier report. These recoveries cannot waive checks or authorize a merge.
+CI diagnoses apply to the failing runs observed in the trusted receipt.
+Repeated polls of the same run reuse the diagnosis. A fresh failing run gets
+independent classification while keeping the logical repair and any reservation.
+Changes to blocking findings or their review evidence can also require a new
+diagnosis. Ordinary PR discussion leaves recovery and repair dispatch in place.
+Delivery and merge checks still reconcile the full PR snapshot.
+An infrastructure verdict requires a failed CI check. A resolved verdict
+requires corroborated blocking findings and no failing CI. If both kinds of
+evidence are present, a passing diagnosis must account for each of them.
+
+The publisher checks the existing PR and leases the update against the expected
+remote SHA. It reconciles an already published repair using the same PR. The
+new candidate needs its own independent review, configured CI, formal regression
+and merge decision. Earlier evidence remains in the mission history.
+
+Read the `repair` object from `mission_status` to see the current round, remaining
+automatic attempts, failed check names, classification and candidate history.
+The top-level `nextAction` describes the current gate or operator decision.
+After two unsuccessful product repairs, use the pending `continue_repair`
+decision to authorize one additional round. A developer blocker on a reserved
+round can resume that same round after the missing prerequisite is supplied.
 
 Run the offline acceptance test from the repository root:
 
@@ -513,7 +540,7 @@ node --test engineering-workflows/mission/local-acceptance.test.mjs
 
 The fixture runs the scheduler, controller and Git delivery code with a local bare repository. Scripted role outputs and a local tracker/PR adapter make the test repeatable without credentials. The plan and merge decisions in the test apply only to the disposable repository.
 
-For missions using the earlier operator-managed repair policy, use `continue_repair` after reviewing the diagnosis and outstanding evidence. Status distinguishes these pause causes. Each explicit decision permits one further repair without resetting the unsuccessful-repair count. Supply repository, issue, expectedRevision, head, blockerFile (from the pending decision in status), and a nonempty resolution. This authorizes the existing repair on the same job and does not retry an exhausted worker failure.
+Use `continue_repair` after reviewing the diagnosis and outstanding evidence. Each decision leaves the automatic budget as recorded. Supply repository, issue, expectedRevision, head, blockerFile (from the pending decision in status), and a nonempty resolution. The private writer receives the resolution for that candidate, evidence and repair round with recognizable credentials and absolute paths redacted. Keep instructions actionable with repository-relative paths and avoid pasting logs or secrets. To retry an exhausted worker failure, use the worker recovery decision instead.
 
 For blocking advisory policy, a genuine unresolved disposition blocker
 pauses automatic delivery and exposes `resolve_advisory` as an owner decision.

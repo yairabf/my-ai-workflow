@@ -1,4 +1,4 @@
-import { repairEvidence, repairPause, needsRepairDiagnosis } from './transitions.mjs'
+import { repairEvidence, repairPause, needsRepairDiagnosis, remainingRepairs } from './transitions.mjs'
 import { currentRegression } from './regression.mjs'
 import { effectiveApproval, resolvedApprovalProject } from './approval-settings.mjs'
 import { planDecision } from './controller.mjs'
@@ -89,7 +89,7 @@ export function showStatus(store, { mission, revision }, current = true, remote 
   const candidate = mission.candidates.at(-1)
   if (['review', 'review-blocked', 'repair', 'repair-paused'].includes(stage)) {
     console.log('Unsuccessful repairs: ' + mission.failedRepairs + ' · Remaining automatic repair rounds: ' +
-      Math.max(0, 2 - mission.failedRepairs))
+      remainingRepairs(mission))
   }
   if (['review', 'review-blocked'].includes(stage)) displayReview(mission, show, candidate)
   if (['repair', 'repair-paused'].includes(stage)) {
@@ -131,10 +131,14 @@ export function nextAction(mission, current) {
     const diagnosis = mission.notes.findLast(note => note.kind === 'repair-diagnosis')
     return 'Automatic repair could not complete. ' + (diagnosis?.outcome === 'Blocked' ? diagnosis.details : pause.diagnosis)
   }
+  if (stage === 'review' && mission.delivery.at(-1)?.failure && mission.delivery.at(-1)?.head === candidate?.sha)
+    return 'Diagnose the current blocking checks or findings in an independent read-only session.'
   if (stage === 'regression-blocked' && mission.automaticRepairDiagnosis)
     return 'Regression remains blocked after independent verification. See ' + candidate.regression.at(-1).file
   if (pause) return pause.diagnosis + ' ' + action
   if (stage === 'delivered' && !currentRegression(mission)) return next.regression
+  if (stage === 'delivery' && mission.repairRefresh)
+    return 'Refresh the blocking evidence before dispatching the reserved repair.'
   if (stage === 'delivery' && mission.delivery.at(-1)?.head === candidate.sha && !mission.delivery.at(-1).changed) {
     const { ci, advisory } = mission.delivery.at(-1)
     const blocking = mission.delivery.at(-1).ciPolicy !== 'non-blocking'

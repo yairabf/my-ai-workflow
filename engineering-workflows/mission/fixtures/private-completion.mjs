@@ -12,7 +12,7 @@ import {advanceDelivery} from '../private-completion.mjs'
 import {runRegression} from '../private-regression.mjs'
 import {saveApprovalSettings,captureApprovalSettings} from '../approval-settings.mjs'
 
-function measured(ctx,pack,head,merged,fail) {
+export function measured(ctx,pack,head,merged,fail) {
   const cwd = mkdtempSync(join(ctx.store.root,'verification-'))
   const git = (args,input)=>execFileSync('git',args,{cwd,input,encoding:'utf8',stdio:['pipe','pipe','pipe']}).trim()
   const create = ()=>({
@@ -26,16 +26,21 @@ function measured(ctx,pack,head,merged,fail) {
   return runRegression(ctx,pack,head,merged,create,(_,space,execution)=>{
     const [check] = ctx.settings.recipe.recipe.requirements
     const observed = execFileSync('node',['-p',"require('fs').readFileSync('candidate','utf8')"],{cwd,encoding:'utf8'}).trim()
-    assert.equal(observed,check.expected)
+    if (fail === 'product') assert.notEqual(observed,check.expected)
+    else assert.equal(observed,check.expected)
     if (merged) assert.equal(readFileSync(join(cwd,'intervening'),'utf8'),'present')
     const identity = {head,artifact:execution.artifact,environment:execution.environment}
-    execution.commands.push({sessionId:ctx.owner,sourceHead:head,finalHead:head,command:check.command,exit:0,output:observed})
+    const invocation = {sessionId:ctx.owner,sourceHead:head,finalHead:head,command:check.command,exit:0,output:observed}
+    execution.commands.push(invocation)
+    if (fail === 'product') execution.commands.push({...invocation})
+
     const evidence = {...identity,cleanCheckout:head,cleanup:{actions:'fixture removed',status:'Passed'},
-      reason:'fixture blocked',results:[{...check,...identity,observed,status:'Passed',source:'Local',exit:0}]}
+      reason:'fixture blocked',results:[{...check,...identity,observed,status:fail === 'product' ? 'Failed' : 'Passed',source:'Local',exit:0,
+        ...(fail === 'product' && {repeatExit:0,reproduction:'Repeated the approved command'})}]}
     return {modelEvidence:{selected:{provider:'fixture',model:'test'}},result:[
       'https://github.com/example/demo/issues/25','**PR:** '+ctx.mission.delivery.at(-1).pr,
       '**Head:** '+head,'**Recipe:** '+ctx.settings.recipe.revision,'**Session:** '+ctx.owner,
-      '**Outcome:** '+(fail?'Blocked':'Pass'),'## Evidence',JSON.stringify(evidence)].join('\n')}
+      '**Outcome:** '+(fail === 'product'?'Product failure':fail?'Blocked':'Pass'),'## Evidence',JSON.stringify(evidence)].join('\n')}
   })
 }
 

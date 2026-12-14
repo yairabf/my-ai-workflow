@@ -256,7 +256,8 @@ for (const mode of ['legacy', 'private']) test(mode + ' preserves blocked review
       assert.equal(needsReviewEvidence(mission()), false)
       const blockedStatus = serviceCall(config,tool('mission_status'),{})
       assert.equal(blockedStatus.activeRole, null)
-      assert.match(blockedStatus.blocker, /need help output/)
+      assert.match(blockedStatus.blocker, /Inspect the saved review/)
+      assert.doesNotMatch(JSON.stringify(blockedStatus), /need help output/)
       tick(config, () => assert.fail('An unresolved evidence blocker dispatched a developer'))
 
       f.record('evidence', '**Candidate:** ' + commits[round] + '\n\nHelp output attached.', 'review')
@@ -742,7 +743,8 @@ test('no-change repair blocker persists its diagnosis and requires authorized co
   f.reject('repair', implementation(f, approved, commits[1]), /during repair-paused/)
   const status = serviceCall(config,tool('mission_status'),{})
   assert.equal(status.jobId,start.jobId)
-  assert.match(status.blocker,/Need CI logs/)
+  assert.match(status.blocker,/developer reported a repair blocker/)
+  assert.doesNotMatch(JSON.stringify(status),/Need CI logs/)
   const decision = status.pendingDecision
   assert.equal(decision.kind,'continue_repair')
   assert.equal(decision.cause,'developer-blocker')
@@ -1105,7 +1107,8 @@ test('new manual-gate jobs investigate a failed repair without asking for anothe
       const stopped = serviceCall(config, status, {})
       assert.equal(stopped.pendingDecision, null)
       assert.equal(stopped.activeRole, null)
-      assert.match(stopped.blocker, /Upstream sample unavailable/)
+      assert.match(stopped.blocker, /Inspect the saved repair evidence/)
+      assert.doesNotMatch(JSON.stringify(stopped), /Upstream sample unavailable/)
     }
   }
 })

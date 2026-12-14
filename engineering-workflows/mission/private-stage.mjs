@@ -5,8 +5,11 @@ import {cleanupDisposableRole} from './private-workspace.mjs'
 import {implementationApproval} from './implementation-approval.mjs'
 import {inspectProject} from './project-inspection.mjs'
 import {initializationGaps,runtimeSnapshot} from './initialization-runtime.mjs'
+import {publicationEnvironment} from './private-delivery.mjs'
 import {advanceDelivery} from './private-completion.mjs'
-import {field} from './transitions.mjs'
+import {field,issueUrl,matchesDeliveryDiagnosis,repairEvidence} from './transitions.mjs'
+import {checkEvidence,currentRequiredChecks,deliveryFailureEvidence,verificationObservation} from '../builder/check-evidence.mjs'
+import {blockingReviewEvidence,observeDeliveryAdvisory} from '../builder/advisory.mjs'
 import {requireInput} from './store.mjs'
 import {privateDeliveryStage,privatePi} from './pi-runtime.mjs'
 
@@ -53,14 +56,79 @@ export async function privateStage(config,mission,store,revision,owner,owns,resu
       guard()
       return retryRead(operation,read,label)
     })
-    const payload = privateDeliveryStage(mission.stage)
-      ? await advanceDelivery(context,summarizePrivateDelivery,deliveryExecute)
-      : await runPrivateRole(context)
+    const payload = await dispatchPrivateStage(context,summarizePrivateDelivery,deliveryExecute,runPrivateRole)
     guard()
     return payload
   } catch (error) {
     throw privateStageFailure(error,action)
   }
+}
+
+export async function dispatchPrivateStage(ctx,summarize,execute,runRole,regress) {
+  const {mission} = ctx
+  const candidate = mission.candidates.at(-1)
+  const observation = mission.delivery.at(-1)
+  if (mission.stage === 'repair') {
+    let refresh = candidate.repairFailure === 'regression' || (candidate.repairFailure === 'delivery' && observation?.failure)
+      ? checkRepairObservation(ctx,execute,candidate,observation) : null
+    const review = candidate.reviews.at(-1)
+    if (!refresh && review.verdict === 'Changes requested' && repairEvidence(candidate) === review.file &&
+      ![review.repairFocus].flat().every(focus=>focus?.path)) {
+      refresh = ['repair-review',[issueUrl(mission),'**Candidate:** '+candidate.sha,
+        '**Review:** '+review.file,'**Repair round:** '+mission.round].join('\n')]
+    }
+    if (refresh) {
+      if (ctx.resumeFrom) {
+        const {revokeInterruptedRepair} = await import('./private-role.mjs')
+        revokeInterruptedRepair(ctx,candidate)
+      }
+      return refresh
+    }
+  }
+  return privateDeliveryStage(mission.stage)
+    ? advanceDelivery(ctx,summarize,execute,regress)
+    : runRole(ctx)
+}
+
+function checkRepairObservation(ctx,execute,candidate,observation) {
+  const {mission,settings} = ctx
+  const receipt = JSON.parse(ctx.read(observation.receipt))
+  const review = candidate.reviews.at(-1)
+  const action = 'Reconcile the exact reviewed PR and repair evidence.'
+  requireInput(observation.head === candidate.sha && receipt.candidate === candidate.sha &&
+    receipt.pr === observation.pr,action)
+  if (candidate.repairFailure === 'delivery') {
+    requireInput(matchesDeliveryDiagnosis(review,observation.failure) &&
+      review.failureClassification === 'Product' && review.file === repairEvidence(candidate),action)
+  }
+  const gh = (...args) => execute('gh',args,{env:publicationEnvironment(),encoding:'utf8',timeout:120000,maxBuffer:32*1024*1024})
+  const live = JSON.parse(gh('pr','view',observation.pr,'-R',mission.repository,'--json',
+    'url,state,headRefOid,headRefName,baseRefName,statusCheckRollup'))
+  requireInput(live.url === observation.pr && live.state === 'OPEN' && live.headRefOid === candidate.sha &&
+    live.headRefName === receipt.branch && live.baseRefName === mission.ready.base,action)
+  if (candidate.repairFailure === 'regression') return null
+  const host = currentRequiredChecks(gh,mission.repository,observation.pr,receipt.branch,mission.ready.base)
+  const mode = settings.settings.review
+  const advisory = mode === 'blocking'
+    ? observeDeliveryAdvisory(gh,mission.repository,observation.pr,candidate.sha,live.statusCheckRollup,mode) : null
+  let current
+  if (Object.hasOwn(observation.failure,'blockingEvidence')) {
+    const policy = settings.settings
+    const checks = live.statusCheckRollup
+    const required = host.checks
+    const {failure:requiredFailure} = verificationObservation(checks,required,policy.ci.checks,policy)
+    current = matchesDeliveryDiagnosis(review,deliveryFailureEvidence({
+      head:candidate.sha,checks,required,policy,requiredFailure,hostPolicyDigest:host.policyDigest,
+      blockingEvidence:blockingReviewEvidence(advisory,mode),
+    }))
+  } else {
+    current = checkEvidence(candidate.sha,live.statusCheckRollup,host.checks,settings.settings) === observation.verificationEvidence &&
+      (mode !== 'blocking' || advisory?.fingerprint === receipt.advisoryEvidence?.fingerprint)
+  }
+  if (settings.deliveryId === receipt.policy && host.policyDigest === receipt.hostPolicyDigest && current) return null
+  ctx.guard()
+  return ['repair-refresh',[issueUrl(mission),'**Candidate:** '+candidate.sha,
+    '**Observation:** '+observation.file,'**Repair round:** '+mission.round].join('\n')]
 }
 
 export function privateStageFailure(error,action) {

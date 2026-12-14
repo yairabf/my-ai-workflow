@@ -23,7 +23,7 @@ import { completion } from './lifecycle.mjs'
 import { mergeSummary, savedMergeApproval, approveMerge, deliveryConfiguration } from './merge-decision.mjs'
 import { effectiveApproval } from './approval-settings.mjs'
 import { currentRegression } from './regression.mjs'
-import { field, needsReviewEvidence, needsRepairDiagnosis, repairPause } from './transitions.mjs'
+import { field, needsReviewEvidence, needsRepairDiagnosis, repairPause, trustedClassification } from './transitions.mjs'
 import { statusFor, tools } from './tools.mjs'
 
 const pack = fileURLToPath(new URL('../../', import.meta.url))
@@ -406,10 +406,19 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     if (resolutionBlocker) status.nextAction = resolutionBlocker
     if (prerequisite) status.nextAction = prerequisite
     const blocked = record.current && repairPause(found.mission)
-    if (blocked && (privatePi(config) || !found.mission.automaticRepairDiagnosis)) {
-      status.pendingDecision = {kind:'continue_repair', revision:found.revision, ...blocked}
-      if (privatePi(config)) status.nextAction = blocked.diagnosis +
-        ' Human decision required. Review the evidence before using continue_repair to authorize one more repair.'
+    if (blocked) {
+      const diagnosis = ({
+        'developer-blocker':'The developer reported a repair blocker.',
+        'repair-budget-exhausted':'Automatic repair budget exhausted.',
+        'delivery-classification':'Independent review confirmed blocking PR findings.',
+      })[blocked.cause] ?? 'Repair is paused.'
+      if (privatePi(config) || !found.mission.automaticRepairDiagnosis) {
+        status.pendingDecision = {kind:'continue_repair', revision:found.revision, ...blocked, diagnosis}
+        status.nextAction = diagnosis +
+          ' Human decision required. Inspect the saved evidence before using continue_repair to authorize one more repair.'
+      } else if (!needsRepairDiagnosis(found.mission)) {
+        status.nextAction = diagnosis + ' Inspect the saved repair evidence.'
+      }
     }
     status.completion = completion(store,found.mission)
     if (status.completion) {
@@ -417,9 +426,14 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
       status.nextAction = 'Confirmed merge: ' + status.completion.mergeCommit
     }
     if (record.current && status.stage === 'review-blocked') {
-      status.nextAction = needsReviewEvidence(found.mission)
-        ? 'Collect the missing evidence on the reviewed candidate and resubmit it for independent review.'
-        : field(readFileSync(store.artifact(review.file), 'utf8'), 'Verdict')
+      if (trustedClassification(found.mission)) {
+        status.nextAction = (status.repair.diagnosis ?? 'Independent delivery review needs more evidence.') +
+          ' Inspect the saved review for this candidate.'
+      } else {
+        status.nextAction = needsReviewEvidence(found.mission)
+          ? 'Collect the missing evidence on the reviewed candidate and resubmit it for independent review.'
+          : 'Independent review is blocked. Inspect the saved review for this candidate.'
+      }
     }
     if (handedOff && currentDelivery) status.nextAction = 'Run formal regression for '+candidate.sha+'.'
     if (merged) {

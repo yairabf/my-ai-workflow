@@ -11,18 +11,19 @@ import { containsPath, InputError, operatorFile, requireInput } from './store.mj
 
 const shaPattern = /^[a-f0-9]{40}$|^[a-f0-9]{64}$/i
 
-function populatedSection(text, title) {
+export function populatedSection(text, title) {
   const [, ...matches] = text.split('\n## ' + title + '\n')
   const section = matches.length === 1 && matches[0].split('\n## ')[0].trim()
   requireInput(section, 'Expected one populated Markdown section named ' + title + '.')
   return section
 }
 
-export function field(text, name) {
+export function field(text, name, {optional = false} = {}) {
   const values = text.split('\n').flatMap((line) => {
     const match = new RegExp('^(?:[-*] )?\\*\\*' + name + '(?::\\*\\*|\\*\\* *(?:—|:)) +(.+)$').exec(line)
     return match ? [match[1].trim()] : []
   })
+  if (optional && !values.length) return undefined
   requireInput(values.length === 1 && values[0], 'Expected one Markdown field named ' + name + '.')
   return values[0].replace(/^`([^`]+)`$/, '$1')
 }
@@ -51,6 +52,39 @@ function sha(value) {
 
 function atStage(mission, kind, ...stages) {
   requireInput(stages.includes(mission.stage), 'Cannot record ' + kind + ' during ' + mission.stage + '. Run status.')
+}
+
+export const repairBehaviors = Object.freeze([
+  'accepts input', 'rejects input', 'returns a value', 'returns no value', 'returns an error',
+  'produces output', 'omits output', 'writes state', 'preserves state', 'removes state',
+  'starts work', 'skips work', 'repeats work', 'completes work',
+  'passes check', 'fails check', 'covers behavior', 'omits coverage',
+  'uses different value', 'uses approved value',
+])
+
+export function parseRepairFocus(text, requireLocation = false, options) {
+  const contents = field(text,'Repair focus',options)
+  if (contents === undefined) return undefined
+  const value = JSON.parse(contents)
+  if (!Array.isArray(value)) return repairFocusItem(value,requireLocation)
+  requireInput(value.length > 0,'Repair focus must include a confirmed correction.')
+  return value.map(focus=>repairFocusItem(focus,requireLocation))
+}
+
+function repairFocusItem(focus, requireLocation) {
+  const {criterion,step,reproduction,path,line,observed,expected} = focus ?? {}
+  requireInput([criterion,step].every(n=>Number.isSafeInteger(n) && n > 0) &&
+    ['approved-verification','inspection'].includes(reproduction),
+    'Repair focus must identify a criterion, failing step and supported reproduction.')
+  const summary = {criterion,step,reproduction}
+  if (!requireLocation && !['path','line','observed','expected'].some(key=>Object.hasOwn(focus,key))) return summary
+  requireInput(typeof path === 'string' && path.length <= 240 &&
+    path.split('/').every(part=>/^[a-zA-Z0-9_. -]+$/.test(part) && part.trim() === part && !['.','..','.git'].includes(part.toLowerCase())) &&
+    !/(?:^|\/)(?:\.env(?:\.|$)|id_(?:rsa|ed25519)(?:\.|$))|\.(?:key|pem|pfx|sock)$/i.test(path) &&
+    Number.isSafeInteger(line) && line > 0 &&
+    repairBehaviors.includes(observed) && repairBehaviors.includes(expected) && observed !== expected,
+    'Repair focus needs a repository source location and distinct supported observed and expected behaviors.')
+  return {...summary,path,line,observed,expected}
 }
 
 function ready(mission, text, store, initialized = false) {
@@ -114,11 +148,64 @@ export function repairEvidence(candidate) {
   return candidate.deliveryRepair ?? (candidate.regression?.at(-1)?.outcome === 'Product failure' ? candidate.regression.at(-1).file : candidate.reviews.at(-1).file)
 }
 
+export function matchesDeliveryDiagnosis(review, failure) {
+  return Boolean(review && failure && review.deliveryFailure === failure.id &&
+    review.deliveryRunEvidence === failure.runEvidence)
+}
+
+export function deliveryDiagnosisAllowed(classification, failure, findings = [], corroborated = []) {
+  const failedCI = failure.checks.length > 0
+  const blockingReview = Object.hasOwn(failure,'blockingEvidence') ? Boolean(failure.blockingEvidence) : findings.length > 0
+  const reviewSatisfied = !blockingReview ||
+    findings.length > 0 && findings.every(finding=>corroborated.includes(finding.evidence))
+  switch (classification) {
+    case 'Infrastructure': return failedCI && reviewSatisfied
+    case 'Resolved': return !failedCI && blockingReview && reviewSatisfied
+    case 'Product':
+    case 'Ambiguous': return failedCI || blockingReview
+    default: return false
+  }
+}
+
+export function observedBlockingFindings(delivery) {
+  return ['Advisory','Skipped'].includes(delivery.advisory) ? [] : delivery.findings
+}
+
+export function currentDeliveryDiagnosis(mission) {
+  const candidate = mission.candidates.at(-1)
+  const delivery = mission.delivery.at(-1)
+  const review = candidate?.reviews.at(-1)
+  if (delivery?.head !== candidate?.sha || !delivery?.failure) return null
+  const diagnosed = matchesDeliveryDiagnosis(review,delivery.failure) &&
+    deliveryDiagnosisAllowed(review.failureClassification,delivery.failure,observedBlockingFindings(delivery),review.findings)
+  return {failure:delivery.failure, classification:diagnosed ? review.failureClassification : 'Ambiguous'}
+}
+
+export const remainingRepairs = mission => Math.max(0, 2 - (mission.round ?? 0))
+
+function requestRepair(mission, candidate, source) {
+  candidate.repairFailure = source
+  if (candidate.round && !candidate.failedRepair) {
+    candidate.failedRepair = true
+    mission.failedRepairs++
+  }
+  const reserved = mission.repairRefresh
+  if (reserved?.head === candidate.sha && reserved.round === mission.round) {
+    delete mission.repairRefresh
+    mission.stage = 'repair'
+  } else if (remainingRepairs(mission) === 0 || mission.failedRepairs >= 2) {
+    mission.stage = 'repair-paused'
+  } else {
+    mission.round++
+    mission.stage = 'repair'
+  }
+}
+
 export function repairPause(mission) {
   if (mission.stage !== 'repair-paused') return null
   const candidate = mission.candidates.at(-1)
   const review = candidate.reviews.at(-1)
-  if (trustedClassification(mission) && review?.verdict === 'Changes requested') {
+  if (trustedClassification(mission) && !review?.deliveryFailure && review?.verdict === 'Changes requested') {
     return {cause:'delivery-classification',head:candidate.sha,blockerFile:review.file,
       diagnosis:'The independent review confirmed blocking PR findings.'}
   }
@@ -134,7 +221,8 @@ export function repairPause(mission) {
 
 export function needsRepairDiagnosis(mission) {
   return mission.stage === 'repair-paused' && mission.automaticRepairDiagnosis === true &&
-    !mission.notes.some(note => note.kind === 'repair-diagnosis')
+    !mission.notes.some(note => note.kind === 'repair-diagnosis' &&
+      note.head === mission.candidates.at(-1)?.sha)
 }
 
 function candidate(mission, text, store, repair) {
@@ -176,7 +264,16 @@ function candidate(mission, text, store, repair) {
   }
   const file = store.saveArtifact(repair ? 'repair' : 'candidate', text)
   const evidence = store.saveArtifact('checks', '# Verification for ' + commit + '\n\n' + verification + '\n')
-  mission.candidates.push({ sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
+  const verificationChanges = /^\*\*Verification changes:\*\*/m.test(text)
+    ? JSON.parse(field(text,'Verification changes')) : []
+  requireInput(Array.isArray(verificationChanges) && verificationChanges.every(path=>typeof path === 'string' && path),
+    'Invalid verification changes.')
+  const paths = field(text,'Repair paths',{optional:true})
+  const repairPaths = paths === undefined ? undefined : JSON.parse(paths)
+  requireInput(paths === undefined || repair && Array.isArray(repairPaths) && repairPaths.every(path=>typeof path === 'string' && path),
+    'Invalid changed repair paths.')
+  if (repairPaths || verificationChanges.length) populatedSection(text,'Verification justification')
+  mission.candidates.push({ ...(repairPaths && {repairPaths}), ...(verificationChanges.length && {verificationChanges}), sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
   mission.stage = 'review'
 }
 
@@ -202,27 +299,47 @@ function review(mission, text, store) {
     populatedSection(text, 'Acceptance criteria')
     populatedSection(text, 'Thermo review and required changes')
   }
+  if (verdict === 'Pass' && (candidate.repairPaths || candidate.verificationChanges?.length))
+    requireInput(field(text,'Verification changes') === 'Approved',
+      'Passing repair review requires explicit verification approval.')
   const file = store.saveArtifact('review', text)
   requireInput(verdict === 'Blocked' || !candidate.reviews.some((review) => review.file === file),
     'This review was already saved. Run status.')
-  const findings = /^\*\*Corroborated findings:\*\* /m.test(text) ? JSON.parse(field(text, 'Corroborated findings')) : []
+  const findings = JSON.parse(field(text,'Corroborated findings',{optional:true}) ?? '[]')
   const observed = mission.delivery.at(-1)?.findings ?? []
   requireInput(Array.isArray(findings) && findings.every(id => observed.some(f => f.evidence === id)), 'Corroboration must identify saved finding observations.')
   const observation = mission.delivery.at(-1)
-  const summaries = observation?.head === candidate.sha && observation.classificationRequired ? observed.filter(f => observation.resolutionRecovery || f.kind === 'OpenCodeReview summary') : []
+  const blockingFindings = observation ? observedBlockingFindings(observation) ?? [] : []
+  const summaries = observation?.head === candidate.sha && observation.classificationRequired
+    ? blockingFindings.filter(f => observation.resolutionRecovery || f.kind === 'OpenCodeReview summary') : []
   if (verdict === 'Pass' && summaries.length) requireInput(summaries.every(f => findings.includes(f.evidence)), 'Passing summary classification requires corroboration of every summary.')
-  candidate.reviews.push({ file, verdict, ...(summaries.length ? {classification: observation.advisoryEvidence} : {}), ...(findings.length ? {findings, observation: mission.delivery.at(-1).file} : {}) })
+  const failure = trustedClassification(mission)?.failure
+  const failureClassification = failure ? field(text, 'Failure classification') : undefined
+  if (failure) {
+    requireInput(field(text, 'Failure evidence') === failure.id &&
+      (failure.runEvidence === undefined || field(text,'Failure run evidence') === failure.runEvidence) &&
+      ({Product:'Changes requested',Infrastructure:'Pass',Ambiguous:'Blocked',Resolved:'Pass'})[failureClassification] === verdict,
+      'Diagnosis must match the trusted failure and review verdict.')
+    requireInput(deliveryDiagnosisAllowed(failureClassification,failure,blockingFindings,findings),
+      'Diagnosis must match the failure sources. Infrastructure needs failed CI. Resolved needs blocking findings and no failed CI. A passing diagnosis must corroborate every blocking finding.')
+  }
+  const repairFocus = verdict === 'Changes requested'
+    ? parseRepairFocus(text,false,{optional:true}) : undefined
+  candidate.reviews.push({ file, verdict, ...(repairFocus && {repairFocus}), ...(failure && {deliveryFailure:failure.id,failureClassification,
+    ...(failure.runEvidence && {deliveryRunEvidence:failure.runEvidence})}),
+    ...(summaries.length ? {classification:observation.advisoryEvidence,
+      ...(failure?.blockingEvidence && {blockingClassification:failure.blockingEvidence})} : {}),
+    ...(findings.length ? {findings, observation: mission.delivery.at(-1).file} : {}) })
   if (verdict === 'Pass') {
     mission.stage = 'delivery'
   } else if (verdict === 'Blocked') {
     mission.stage = 'review-blocked'
-  } else if (trustedClassification(mission)) {
+  } else if (trustedClassification(mission) && !failure && mission.repairRefresh?.head !== candidate.sha) {
     mission.stage = 'repair-paused'
   } else {
-    delete candidate.deliveryRepair
-    if (candidate.round) mission.failedRepairs++
-    mission.stage = mission.failedRepairs >= 2 ? 'repair-paused' : 'repair'
-    if (mission.stage === 'repair') mission.round++
+    if (failure) candidate.deliveryRepair = file
+    else delete candidate.deliveryRepair
+    requestRepair(mission, candidate, failure ? 'delivery' : 'review')
   }
 }
 
@@ -293,8 +410,9 @@ function delivery(mission, text, store, kind = 'delivery') {
       evidence.candidate === candidate.sha && evidence.review === candidate.reviews.at(-1)?.file &&
       evidence.pr === pr && evidence.outcome === outcome && summary.receipt === receipt &&
       summary.session === evidence.session,'Trusted delivery receipt differs from this observation.')
-    Object.assign(mission.delivery.at(-1),{receipt,handoff,observation:evidence.evidence, blocker:evidence.reason})
+    Object.assign(mission.delivery.at(-1),{receipt,handoff,observation:evidence.evidence, blocker:evidence.reason, failure:evidence.failure})
   }
+  if (changed) delete mission.repairRefresh
   if (changed) mission.stage = 'delivery-head-changed'
   else if (mission.stage !== 'regression-blocked') mission.stage = outcome === 'ready' ? (currentRegression(mission) ? 'delivered' : 'regression') : 'delivery'
 }
@@ -328,10 +446,9 @@ function regression(mission, text, store) {
   ;(candidate.regression ??= []).push({file, outcome, session, validated: true, corroborated: true, executionVersion: 3, recipe: revision, head: candidate.sha, pr: delivery.pr})
   if (receipt.privateValidated && outcome === 'Blocked') candidate.regression.at(-1).blocker = evidence.reason
   if (outcome === 'Product failure') {
-    if (candidate.round) mission.failedRepairs++
-    mission.stage = mission.failedRepairs >= 2 ? 'repair-paused' : 'repair'
-    if (mission.stage === 'repair') mission.round++
+    requestRepair(mission, candidate, 'regression')
   } else if (outcome === 'Pass') {
+    delete mission.repairRefresh
     mission.stage = delivery.outcome === 'ready' ? 'delivered' : 'delivery'
   } else {
     const attempts = candidate.regression.filter(run => run.outcome === 'Blocked' && run.recipe === revision)
@@ -397,6 +514,44 @@ export function record(mission, kind, text, store) {
     case 'plan-feedback': return note(mission, kind, text, store, 'approval', 'planning')
     case 'candidate': return candidate(mission, text, store, false)
     case 'repair': return candidate(mission, text, store, true)
+    case 'repair-review': {
+      atStage(mission,kind,'repair')
+      const candidate = mission.candidates.at(-1)
+      const review = candidate.reviews.at(-1)
+      requireInput(review.verdict === 'Changes requested' && review.file === repairEvidence(candidate) &&
+        field(text,'Candidate') === candidate.sha && field(text,'Review') === review.file &&
+        field(text,'Repair round') === String(mission.round),
+        'Refresh must identify the reserved repair and its review.')
+      note(mission,kind,text,store,'repair','review')
+      mission.repairRefresh = {head:candidate.sha,round:mission.round}
+      return
+    }
+    case 'repair-refresh': {
+      atStage(mission, kind, 'repair')
+      const candidate = mission.candidates.at(-1)
+      const observation = mission.delivery.at(-1)
+      const review = candidate.reviews.at(-1)
+      requireInput(observation?.receipt && observation.failure && observation.head === candidate.sha &&
+        matchesDeliveryDiagnosis(review,observation.failure) && review.failureClassification === 'Product' &&
+        review.file === candidate.deliveryRepair && field(text,'Candidate') === candidate.sha &&
+        field(text,'Observation') === observation.file && field(text,'Repair round') === String(mission.round),
+        'Refresh must match the reserved repair and its original review.')
+      const receipt = JSON.parse(readFileSync(store.artifact(observation.receipt),'utf8'))
+      const original = candidate.reviews.findIndex(entry=>entry.file === receipt.review && entry.verdict === 'Pass')
+      requireInput(receipt.projectId === mission.projectId && receipt.repository === mission.repository &&
+        receipt.issue === mission.number && receipt.start === mission.startedRevision &&
+        receipt.candidate === candidate.sha && receipt.pr === observation.pr &&
+        receipt.outcome === 'classify' && receipt.failure?.id === observation.failure.id &&
+        receipt.failure?.runEvidence === observation.failure.runEvidence &&
+        original >= 0 && original < candidate.reviews.length-1 &&
+        candidate.reviews.slice(original+1).every(entry=>matchesDeliveryDiagnosis(entry,observation.failure)),
+        'Refresh must restore the passing review bound to the current delivery receipt.')
+      note(mission,kind,text,store,'repair','delivery')
+      mission.repairRefresh = {head:candidate.sha,round:mission.round,observation:observation.file}
+      ;(candidate.supersededDiagnoses ??= []).push(...candidate.reviews.splice(original+1))
+      delete candidate.deliveryRepair
+      return
+    }
     case 'repair-blocked': {
       const retained = mission.candidates.at(-1)
       atStage(mission, kind, 'repair')
@@ -419,7 +574,11 @@ export function record(mission, kind, text, store) {
       requireInput(['Repair', 'Blocked'].includes(outcome), 'Expected repair diagnosis outcome Repair or Blocked.')
       const details = populatedSection(text, outcome === 'Repair' ? 'Next correction' : 'Blocker details')
       note(mission, kind, text, store, 'repair-paused', outcome === 'Repair' ? 'repair' : 'repair-paused')
-      if (outcome === 'Repair') mission.round++
+      if (outcome === 'Repair' && pause.cause !== 'developer-blocker') {
+        requireInput(remainingRepairs(mission) > 0 && mission.failedRepairs < 2,
+          'Automatic repair budget exhausted. A human decision is required.')
+        mission.round++
+      }
       Object.assign(mission.notes.at(-1), {head:pause.head, blockerFile:pause.blockerFile,
         repair:repairEvidence(mission.candidates.at(-1)), round:mission.round, outcome, details})
       return
@@ -434,14 +593,16 @@ export function record(mission, kind, text, store) {
         field(text, 'Resolution')
         return note(mission, kind, text, store, 'regression-blocked', 'regression')
       }
+      const pausedRound = repairPause(mission)?.cause === 'developer-blocker'
       note(mission, kind, text, store, 'repair-paused', 'repair')
-      mission.round++
+      if (!pausedRound) mission.round++
+      mission.notes.at(-1).round = mission.round
       return
     case 'regression': return regression(mission, text, store)
     case 'delivery-review': {
       delivery(mission, text, store, kind)
       const result = mission.delivery.at(-1)
-      requireInput(!result.changed && result.advisoryEvidence && result.findings?.some(f => result.resolutionRecovery || f.kind === 'OpenCodeReview summary'), 'Classification requires current summary evidence.')
+      requireInput(!result.changed && (result.failure || result.advisoryEvidence && result.findings?.some(f => result.resolutionRecovery || f.kind === 'OpenCodeReview summary')), 'Classification requires current summary evidence.')
       result.classificationRequired = true
       mission.stage = 'review'
       return
@@ -451,9 +612,7 @@ export function record(mission, kind, text, store) {
       const candidate = mission.candidates.at(-1), result = mission.delivery.at(-1)
       requireInput(!result.changed && candidate.reviews.at(-1)?.verdict === 'Pass', 'Repair requires the current reviewed PR head.')
       candidate.deliveryRepair = result.file
-      if (candidate.round) mission.failedRepairs++
-      mission.stage = mission.failedRepairs >= 2 ? 'repair-paused' : 'repair'
-      if (mission.stage === 'repair') mission.round++
+      requestRepair(mission, candidate, 'delivery')
       return
     }
     case 'delivery': return delivery(mission, text, store)

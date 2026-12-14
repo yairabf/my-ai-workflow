@@ -284,8 +284,14 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync,
       if (last && last.outcome!=='succeeded')
         runExternalRead(store,scope,ctx.config?.externalRetry,()=>true,Date.now,label)
     }
+    if (result.infrastructure) {
+      const scope = [identity.projectId,identity.start,identity.revision,mission.stage,digest('ci_infrastructure')]
+      runExternalRead(store,scope,ctx.config?.externalRetry,()=>{
+        throw new Error('The required CI infrastructure is still unavailable.')
+      },Date.now,'ci_infrastructure',()=>({reason:'ci_infrastructure',transient:true}))
+    }
     const prior = mission.delivery.at(-1)
-    if (prior?.receipt && prior.observation) {
+    if (prior?.receipt && prior.observation && prior.file !== mission.repairRefresh?.observation) {
       const saved = JSON.parse(readFileSync(store.artifact(prior.receipt),'utf8'))
       if (saved.review === mission.candidates.at(-1).reviews.at(-1).file && saved.candidate === identity.candidate && saved.liveBase === liveBase &&
           saved.plan === identity.plan && saved.policy === identity.policy && saved.recipe === identity.recipe &&
@@ -304,7 +310,7 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync,
       liveBase,pr:result.pr,checks:result.checks,required:result.required,
       hostPolicyDigest:result.hostPolicyDigest,advisory:result.advisory,
       advisoryEvidence:result.advisoryEvidence,review:mission.candidates.at(-1).reviews.at(-1).file,
-      outcome:result.outcome,reason:result.reason,evidence:store.saveArtifact('delivery-observation',result.document)},
+      outcome:result.outcome,reason:result.reason,failure:result.failure,evidence:store.saveArtifact('delivery-observation',result.document)},
     (file,save)=>summarize(file,result,save))
     authorize()
     verifyRemote()

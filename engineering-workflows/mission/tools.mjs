@@ -4,6 +4,7 @@ import { changeMission, findMission, identity } from './controller.mjs'
 import { InputError, normalizeMarkdown, openStore } from './store.mjs'
 import { join } from 'node:path'
 import { nextAction } from './status.mjs'
+import { currentDeliveryDiagnosis, remainingRepairs, repairPause } from './transitions.mjs'
 
 const pack = realpathSync(fileURLToPath(new URL('../../', import.meta.url)))
 const ticket = {
@@ -58,6 +59,16 @@ export function statusFor(store,{mission,revision},current,scope) {
   const plan = mission.plans.at(-1)
   const candidate = mission.candidates.at(-1)
   const delivery = mission.delivery.at(-1)
+  const observation = currentDeliveryDiagnosis(mission)
+  const activeRepair = ['repair','repair-paused'].includes(mission.stage)
+  const classification = mission.repairRefresh && mission.stage === 'delivery' && delivery?.outcome === 'classify'
+    ? null : observation?.classification ?? (activeRepair && candidate?.repairFailure ? 'Product' : null)
+  const diagnosis = (repairPause(mission) ? 'Repair is paused for an operator decision.' : null) ?? ({
+    Product:'Independent verification confirmed a product defect.',
+    Infrastructure:'Independent diagnosis identified a CI infrastructure failure.',
+    Resolved:'Independent diagnosis corroborated the current findings.',
+    Ambiguous:mission.stage === 'review-blocked' ? 'Independent diagnosis needs more evidence.' : null,
+  })[classification] ?? null
   return {
     repository: mission.repository, issue: mission.number, revision, stage: mission.stage,
     nextAction: nextAction(mission, current),
@@ -65,6 +76,17 @@ export function statusFor(store,{mission,revision},current,scope) {
     prUrl: delivery?.pr ?? null,
     planFile: plan?.file ?? null,
     approvedPlan: plan?.approved ?? null,
+    repair: {
+      number: mission.round ?? 0,
+      remainingAutomaticAttempts: remainingRepairs(mission),
+      classification,
+      failedChecks: classification && observation ? observation.failure.checks.map(check=>check.name) : [],
+      diagnosis,
+      candidates: mission.candidates.map(item=>({
+        sha:item.sha, repair:item.round ?? 0, review:item.reviews.at(-1)?.verdict ?? null,
+        regression:item.regression?.at(-1)?.outcome ?? null, failureSource:item.repairFailure ?? null,
+      })),
+    },
     candidateHead: candidate?.sha ?? null,
     reviewFile: candidate?.reviews.at(-1)?.file ?? null,
     deliveryFile: delivery?.file ?? null,

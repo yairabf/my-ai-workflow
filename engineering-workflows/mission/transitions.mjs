@@ -161,7 +161,8 @@ export function repairEvidence(candidate) {
 
 export function matchesDeliveryDiagnosis(review, failure) {
   return Boolean(review && failure && review.deliveryFailure === failure.id &&
-    review.deliveryRunEvidence === failure.runEvidence)
+    (review.deliveryRunEvidence === failure.runEvidence ||
+      Boolean(failure.legacyRunEvidence && review.deliveryRunEvidence === failure.legacyRunEvidence)))
 }
 
 export function deliveryDiagnosisAllowed(classification, failure, findings = [], corroborated = []) {
@@ -215,6 +216,12 @@ export function freshCoderRequest(mission) {
 }
 
 export const remainingRepairs = mission => Math.max(0, 2 - (mission.round ?? 0) + (mission.reviewRounds ?? 0))
+
+function updateReservation(slot,run) {
+  if (slot.run === run) return
+  slot.previousRuns = [...new Set([...(slot.previousRuns ?? []),slot.run])]
+  slot.run = run
+}
 
 function requestRepair(mission, candidate, source) {
   candidate.repairFailure = source
@@ -278,7 +285,8 @@ function requestRepair(mission, candidate, source) {
     mission.ciRepairRuns = mission.ciRepairRuns.filter(slot=>slot.round !== mission.round)
   if (run) {
     const runs = mission.ciRepairRuns ??= []
-    const existing = runs.find(entry=>entry.run === run)
+    const aliases = [run,observation.failure.legacyRunEvidence].filter(Boolean)
+    const existing = runs.find(entry=>aliases.some(id=>entry.run === id || entry.previousRuns?.includes(id)))
     const slot = reuse && runs.find(entry=>entry.round === mission.round)
     const index = slot ? runs.indexOf(slot) : runs.length
     if (!authorized && (existing && existing !== slot || observation.ciRepairLimit !== undefined && index >= observation.ciRepairLimit)) {
@@ -286,7 +294,7 @@ function requestRepair(mission, candidate, source) {
       mission.stage = 'repair-paused'
       return
     }
-    if (slot) slot.run = run
+    if (slot) updateReservation(slot,run)
     else if (reuse || remainingRepairs(mission) && mission.failedRepairs < 2)
       runs.push({run,round:reuse ? mission.round : mission.round+1})
   }
@@ -369,6 +377,12 @@ function candidate(mission, text, store, repair) {
       required.every(command=>tests.some(test=>test.command === command)),
       'Expected passing test evidence for the exact candidate.')
   }
+  if (required.length && !coder) {
+    let passed
+    try { passed = JSON.parse(field(verification,'Passed unit tests',{optional:true}) ?? '[]') } catch { /* rejected below */ }
+    requireInput(Array.isArray(passed) && required.every(command=>passed.includes(command)),
+      'List each approved passing command in **Passed unit tests:** under Verification.')
+  }
   const target = field(text, 'Target').toLowerCase()
   requireInput(target === mission.repository || target === 'https://github.com/' + mission.repository,
     'Candidate target must identify the mission repository.')
@@ -419,12 +433,16 @@ function reviewFindings(text,verdict) {
   try { items = JSON.parse(raw) } catch { /* report a handoff error below */ }
   requireInput(Array.isArray(items) && items.every(item =>
     typeof item?.id === 'string' && /^[a-z0-9][a-z0-9_-]{0,79}$/.test(item.id) &&
-    ['blocking','non-blocking'].includes(item.severity)) &&
+    ['blocking','non-blocking'].includes(item.severity) &&
+    (item.suggestion === undefined || typeof item.suggestion === 'string' &&
+      /^[^\r\n\x00-\x1f]{1,180}$/.test(item.suggestion) && item.suggestion.trim()) &&
+    (item.focus === undefined || Number.isSafeInteger(item.focus) && item.focus > 0)) &&
     new Set(items.map(item=>item.id)).size === items.length,'Invalid review findings.')
   const blocking = items.some(item=>item.severity === 'blocking')
   requireInput(verdict === 'Blocked' || blocking === (verdict === 'Changes requested'),
     'Review findings must match the verdict. Blocking findings require changes.')
-  return items.map(({id,severity})=>({id,severity}))
+  return items.map(({id,severity,suggestion,focus})=>({id,severity,
+    ...(suggestion && {suggestion}), ...(focus && {focus})}))
 }
 
 export function pendingAdvisories(mission) {
@@ -447,10 +465,11 @@ export function unresolvedBlockers(candidate) {
 
 export function advisoryEvidence(mission) {
   const reviews = mission.candidates.flatMap(candidate=>candidate.reviews)
-  return pendingAdvisories(mission).map(({id})=>{
+  return pendingAdvisories(mission).map(({id,suggestion,focus})=>{
     const source = reviews.findLast(review=>review.repairFocus && review.issues?.some(item=>item.id === id) &&
       !review.carried?.includes(digest(id)))
-    return {reference:digest(id),focus:source?.repairFocus}
+    return {reference:digest(id),focus:focus ? [source?.repairFocus].flat()[focus-1] : source?.repairFocus,
+      ...(suggestion && {suggestion})}
   })
 }
 
@@ -482,7 +501,9 @@ function review(mission, text, store) {
     requireInput(issues,'Classify private review findings.')
   const blockers = unresolvedBlockers(candidate)
   if (blockers.length && verdict !== 'Blocked') {
-    const resolved = JSON.parse(field(text,'Resolved blockers',{optional:true}) ?? '[]')
+    let resolved
+    try { resolved = JSON.parse(field(text,'Resolved blockers',{optional:true}) ?? '[]') }
+    catch { requireInput(false,'Resolved blockers must be a JSON array of verified references.') }
     const retained = issues?.filter(item=>item.severity === 'blocking').map(item=>digest(item.id)) ?? []
     requireInput(Array.isArray(resolved) && resolved.every(ref=>blockers.includes(ref) && !retained.includes(ref)) &&
       blockers.every(ref=>retained.includes(ref) || resolved.includes(ref)),
@@ -535,9 +556,11 @@ function review(mission, text, store) {
     requireInput(deliveryDiagnosisAllowed(failureClassification,failure,blockingFindings,findings),
       'Diagnosis must match the failure sources. Infrastructure needs failed CI. Resolved needs blocking findings and no failed CI. A passing diagnosis must corroborate every blocking finding.')
   }
-  if (candidate.coder && failureClassification === 'Product') parseRepairFocus(text,true)
+  if ((mission.privatePlan || candidate.coder) && failureClassification === 'Product') parseRepairFocus(text,true)
   const repairFocus = verdict === 'Changes requested' || issues?.length
     ? parseRepairFocus(text,false,{optional:true}) : undefined
+  requireInput(!issues?.some(item=>item.focus && !carried.includes(digest(item.id)) &&
+    (!repairFocus || item.focus > [repairFocus].flat().length)), 'Finding focus must identify a repair focus entry.')
   const actionable = repairFocus && [repairFocus].flat().every(item=>item.path)
   candidate.reviews.push({ file, verdict, ...(carried.length && {carried}), ...(issues && {issues}), ...(reviewer && {reviewer}), ...(repairFocus && {repairFocus}), ...(failure && {deliveryFailure:failure.id,failureClassification,
     ...(failure.runEvidence && {deliveryRunEvidence:failure.runEvidence})}),
@@ -553,7 +576,10 @@ function review(mission, text, store) {
     delete mission.repairRefresh
     mission.round--
   }
-  if (verdict === 'Pass' && actionable && issues?.length && !trustedClassification(mission) &&
+  // Legacy advice without enough context stays visible but cannot force a writer.
+  const actionableAdvice = issues?.some(item=>item.severity === 'non-blocking' &&
+    (!candidate.coder && !mission.privatePlan || item.suggestion && item.focus))
+  if (verdict === 'Pass' && actionable && actionableAdvice && !trustedClassification(mission) &&
       (mission.advisoryRounds ?? 0) < 2) {
     mission.advisoryRounds = (mission.advisoryRounds ?? 0) + 1
     mission.reviewRounds = (mission.reviewRounds ?? 0) + 1
@@ -751,6 +777,31 @@ export function record(mission, kind, text, store, revision) {
     case 'plan-feedback': return note(mission, kind, text, store, 'approval', 'planning')
     case 'candidate': return candidate(mission, text, store, false)
     case 'repair': return candidate(mission, text, store, true)
+    case 'skip-advisory':
+    case 'resume-delivery': {
+      const skip = kind === 'skip-advisory'
+      atStage(mission,kind,...(skip ? ['repair','repair-paused'] : ['delivery-head-changed']))
+      const candidate = mission.candidates.at(-1)
+      const review = candidate.reviews.at(-1)
+      requireInput(review?.verdict === 'Pass' && field(text,'Candidate') === candidate.sha &&
+        field(text,'Review') === review.file,'Identify the retained passing candidate and review.')
+      if (skip) {
+        requireInput(candidate.repairFailure === 'advisory' && review.issues?.length &&
+          review.issues.every(item=>item.severity === 'non-blocking') &&
+          mission.round === candidate.round+1 && mission.reviewRounds > 0 &&
+          field(text,'Repair round') === String(mission.round),'Only a pending advisory correction can be skipped.')
+        mission.round--
+        mission.reviewRounds--
+        delete candidate.repairFailure
+      } else {
+        const latest = mission.delivery.at(-1)
+        requireInput(latest.changed && field(text,'PR') === latest.pr && field(text,'Observation') === latest.file,
+          'Identify the current changed-head observation and PR.')
+      }
+      populatedSection(text,'Resolution')
+      note(mission,kind,text,store,mission.stage,'delivery')
+      return
+    }
     case 'repair-review': {
       atStage(mission,kind,'repair')
       const candidate = mission.candidates.at(-1)
@@ -861,7 +912,7 @@ export function record(mission, kind, text, store, revision) {
         requireInput(run,'Restore the CI evidence before authorizing a writer.')
         const slots = mission.ciRepairRuns ??= []
         const slot = slots.find(entry=>entry.round === round)
-        if (slot) slot.run = run
+        if (slot) updateReservation(slot,run)
         else slots.push({run,round})
         delete mission.candidates.at(-1).ciBlocked
         delete mission.repairRefresh
@@ -879,7 +930,7 @@ export function record(mission, kind, text, store, revision) {
       return
     }
     case 'delivery-repair': {
-      requireInput(!mission.candidates.at(-1)?.coder,'Private failures require independent diagnosis before repair.')
+      requireInput(!mission.privatePlan && !mission.candidates.at(-1)?.coder,'Private failures require independent diagnosis before repair.')
       delivery(mission, text, store, kind)
       const candidate = mission.candidates.at(-1), result = mission.delivery.at(-1)
       requireInput(!result.changed && candidate.reviews.at(-1)?.verdict === 'Pass', 'Repair requires the current reviewed PR head.')

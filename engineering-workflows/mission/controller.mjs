@@ -1,4 +1,5 @@
 import { completion } from './lifecycle.mjs'
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { hasTemplatePlaceholders } from '../builder/handoff.mjs'
@@ -133,7 +134,7 @@ function change(store, command, payload, previous, remote, gh, options) {
     } else {
       requireInput(mission, 'No saved mission. Use submit first.')
       if (command === 'record') {
-        if (!mission.privatePlan && ['plan','candidate','repair','review'].includes(payload[0]) &&
+        if (!mission.privatePlan && ['plan','candidate','repair','review','delivery-repair','delivery-review','head-changed','resume-delivery'].includes(payload[0]) &&
             (options?.privateDispatch || privateHistory(store,mission))) mission.privatePlan = true
         if (['candidate','repair'].includes(payload[0]) && options?.privateDispatch)
           field(payload[1],'Coder session')
@@ -143,6 +144,16 @@ function change(store, command, payload, previous, remote, gh, options) {
         if (payload[0] === 'review' && !options?.privateDispatch)
           requireInput(!mission.privatePlan && !mission.candidates.at(-1)?.coder && !field(payload[1],'Reviewer session',{optional:true}),
             'Only the private supervisor can record a private review.')
+        if (payload[0] === 'resume-delivery') {
+          const pr = mission.delivery.at(-1)?.pr
+          requireInput(mission.stage === 'delivery-head-changed' && pr,'No changed PR to reconcile.')
+          requireInput(mission.privatePlan || mission.candidates.at(-1)?.coder,'Only private missions can resume a restored PR.')
+          const read = gh ?? ((...args)=>execFileSync('gh',args,{encoding:'utf8',timeout:30000}))
+          const live = JSON.parse(read('pr','view',pr,'-R',mission.repository,'--json','url,state,headRefOid,headRefName,baseRefName,isCrossRepository'))
+          requireInput(live.url === pr && live.state === 'OPEN' && live.isCrossRepository === false &&
+            live.headRefName === 'workflow/issue-'+mission.number && live.baseRefName === mission.ready.base && live.headRefOid === mission.candidates.at(-1).sha,
+            'Restore the reviewed head on the original open PR before resuming delivery.')
+        }
         record(mission, ...payload, options?.mission ? scopedStore(store,mission) : store, previous)
         if (payload[0] === 'plan') {
           const decision = planDecision(store, mission, remote, gh)

@@ -125,6 +125,11 @@ export function nextAction(mission, current) {
   const { stage } = mission
   const candidate = mission.candidates.at(-1)
   let action = next[stage]
+  if (stage === 'delivery-head-changed' && (mission.privatePlan || candidate?.coder))
+    return 'Restore the reviewed SHA on the original PR, then record resume-delivery with Candidate, Review, PR, Observation and a Resolution section.'
+  if (['repair','repair-paused'].includes(stage) && candidate?.repairFailure === 'advisory' &&
+      candidate.reviews.at(-1)?.verdict === 'Pass')
+    return 'Correct the advisory or record skip-advisory with Candidate, Review, Repair round and a Resolution section to retain the passing candidate.'
   const pause = repairPause(mission)
   if (pause && mission.automaticRepairDiagnosis) {
     if (needsRepairDiagnosis(mission)) return 'Investigate the unsuccessful repairs in a fresh session on the retained candidate.'

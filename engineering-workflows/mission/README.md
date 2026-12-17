@@ -753,3 +753,16 @@ The merge guard compares the supplied summary with the current project policy, e
 ### EW-14 · Gate completion on configured deployment health
 
 Private completion always verifies the merged tree and post-merge regression. The optional completion policy defaults to merge-only. With deployment-required, the merged commit must match the latest successful deployment to the configured environment. A subsequent successful check must match the configured GitHub App, check name and merge SHA. Missing or failed health evidence leaves merged_deployment_blocked. Retry verification on the saved merge receipt without issuing a second merge.
+
+### Recover a retained candidate
+
+Use the controller's `record KIND FILE.md --at REVISION` command with the current revision. Include the exact issue URL, **Candidate:** with the retained SHA, **Review:** with its passing review filename, and a populated `## Resolution` section explaining the decision.
+
+- `skip-advisory` also requires **Repair round:** with the current reservation number. Use it before a replacement candidate is accepted, including after a blocked optional repair. The original review remains available and delivery still runs its usual checks.
+- `resume-delivery` also requires **Observation:** with the latest changed-head delivery filename and **PR:** with its URL. Preserve any external work before restoring the reviewed SHA. The controller checks the live GitHub PR, repository, branches and SHA before returning a private mission to delivery. A new external commit must go through supervised verification separately.
+
+For private advisory corrections, include a short, nonsecret `suggestion` and a one-based `focus` index into the repair focus list for each actionable finding. A suggestion without actionable context stays in the review. The reviewer receives the original reports and the mapping from IDs to hashes. The private writer receives structured correction details and redacted suggestions.
+
+Manual candidate handoffs with approved test commands must include **Passed unit tests:** under `## Verification` with a JSON array of exact passing commands. This records an operator attestation. Private handoffs still require the supervisor's commit-bound verification evidence.
+
+When updating delivery settings, omitting completion preserves deployment-required verification. Explicitly select merge-only to disable it. If the existing settings file is unreadable, confirm a completion mode as part of repairing the file. Deployment verification also checks older deployments for newer activity that could indicate a rollback.

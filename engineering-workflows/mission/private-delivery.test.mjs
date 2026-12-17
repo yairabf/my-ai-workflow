@@ -144,6 +144,12 @@ for (const [dockerImage,deploy] of [[null,false],[null,true],[process.env.EW_PRI
     assert.throws(()=>saveDeliverySettings(checkout,{...target,ci:{...target.ci,repairLimit:-1}}),/Invalid delivery/)
     assert.equal(saveDeliverySettings(checkout,{...target,ci:{...target.ci,repairLimit:0}}).ci.repairLimit,0)
     saveDeliverySettings(checkout,target)
+    if (deploy) {
+      const {completion,...legacy}=target
+      assert.deepEqual(saveDeliverySettings(checkout,legacy).completion,completion)
+      assert.equal(saveDeliverySettings(checkout,{...legacy,completion:{mode:'merge-only'}}).completion.mode,'merge-only')
+      saveDeliverySettings(checkout,target)
+    }
     const store = openStore(join(root,'state'),process.cwd(),true)
     const worktree = join(store.root,'private-101-25-1')
     mkdirSync(worktree)
@@ -773,7 +779,6 @@ for (const [dockerImage,deploy] of [[null,false],[null,true],[process.env.EW_PRI
       const writes = [], reviews = []
       let regressionCount = 0
       let awaitingEvidence = scenario === 'clear'
-      let legacyFocus = scenario === 'repair'
       let replacementBlocks = scenario === 'repair' ? 2 : 0
       let privateClock = Date.now()
       trial.mock.method(Date,'now',()=>privateClock)
@@ -806,7 +811,7 @@ for (const [dockerImage,deploy] of [[null,false],[null,true],[process.env.EW_PRI
           if (replacementVerdict.startsWith('Blocked')) replacementBlocks--
           const report = diagnosis ? (awaitingEvidence
             ? diagnosisReview('Ambiguous','Blocked',blocking).replace('isolated fixture observation','fixture-sensitive-marker /var/run/docker.sock')
-            : diagnosisReview('Product','Changes requested',blocking)+(legacyFocus ? '' :
+            : diagnosisReview('Product','Changes requested',blocking)+(
               '\n* **Repair focus:** {"criterion":1,"step":1,"reproduction":"inspection","path":"candidate","line":1,"observed":"uses different value","expected":"uses approved value"}'))
             : ['https://github.com/example/demo/issues/25','**Candidate:** '+candidate.sha,
               '**Mission and approved plan:** '+approval.approved,'**Target and base:** '+repository,
@@ -918,7 +923,14 @@ for (const [dockerImage,deploy] of [[null,false],[null,true],[process.env.EW_PRI
         return
       }
       if (!exhaust) {
-        legacyFocus = false
+        // Load a pre-upgrade reservation. A new private diagnosis must already have focus.
+        const legacy = structuredClone(reserved.mission)
+        const retained = legacy.candidates.at(-1)
+        const diagnosis = retained.reviews.at(-1)
+        delete diagnosis.repairFocus
+        diagnosis.file = retained.deliveryRepair = active.saveArtifact('review',
+          diagnosisReview('Product','Changes requested',legacy.delivery.at(-1).failure))
+        assert.ok(active.save(reserved.revision+1,digest('legacy reservation'),legacy))
         assert.equal((await pollRepair('review')).mission.repairRefresh.round,1)
         assert.equal(writes.length,0)
         assert.equal((await pollRepair('repair')).mission.round,1)
@@ -1030,6 +1042,9 @@ test('EW-14 require the latest successful deployment and a subsequent trusted he
   }
   assert.equal(deploymentEvidence({...merge,completion:{mode:'merge-only'}},()=>assert.fail('unexpected read')),undefined)
   assert.equal(run().checkId,11)
+  const previous = {...deployment,id:7,sha:'a'.repeat(40)}
+  const rollback = [{id:101},[deployment,previous],[status],[{...status,id:12,created_at:check.completed_at}]]
+  assert.throws(()=>deploymentEvidence(merge,()=>rollback.shift()),/Another deployment/)
   assert.throws(()=>run({6:{total_count:1,check_runs:[{...check,id:13}]}}),/Health check changed/)
   assert.throws(()=>run({6:{total_count:1,check_runs:[{...check,conclusion:'failure'}]}}),/passing post-deployment/)
   const older = {...check,id:12,external_id:'deployment:7:status:9'}

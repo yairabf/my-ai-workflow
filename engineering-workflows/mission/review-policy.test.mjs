@@ -56,7 +56,7 @@ test('EW-04 review binds distinct session, plan, candidate and checks',()=>{
 })
 
 const blocking={id:'missing-help',severity:'blocking'}
-const advisory={id:'example-format',severity:'non-blocking'}
+const advisory={id:'example-format',severity:'non-blocking',suggestion:'Quote the example argument.',focus:1}
 function assess(m,items,outcome='Changes requested') {
   const focus={criterion:1,step:1,reproduction:'inspection',path:'help.js',line:1,observed:'omits output',expected:'produces output'}
   submit(m,'review',verdict(m,outcome,'**Review findings:** '+JSON.stringify(items)+'\n**Repair focus:** '+JSON.stringify(focus)))
@@ -267,7 +267,7 @@ test('EW-12 CI reservations are independent, deduplicated and capped by policy',
   zero.delivery.at(-1).ciRepairLimit=0
   diagnose(zero,'Product')
   assert.equal(zero.stage,'repair')
-  assert.deepEqual(zero.ciRepairRuns,[{round:zero.round,run:digest('refreshed')}])
+  assert.deepEqual(zero.ciRepairRuns,[{round:zero.round,run:digest('refreshed'),previousRuns:[digest('run-1')]}])
   fail('first')
   assert.equal(m.stage,'repair')
   assert.equal(m.ciRepairRuns.length,1)
@@ -317,7 +317,7 @@ test('A mixed review retains unresolved advice across candidates until explicitl
   code(m,commits[1])
   assess(m,[],'Pass')
   assert.deepEqual(m.candidates.at(-1).reviews[0].issues,[advisory])
-  assert.deepEqual(advisoryEvidence(m),[{reference:digest(advisory.id),focus:m.candidates[0].reviews[0].repairFocus}])
+  assert.deepEqual(advisoryEvidence(m),[{reference:digest(advisory.id),focus:m.candidates[0].reviews[0].repairFocus,suggestion:advisory.suggestion}])
   code(m,commits[2])
   submit(m,'review',verdict(m)+'\n**Resolved advisories:** '+JSON.stringify([digest(advisory.id)]))
   assert.equal(m.stage,'delivery')
@@ -334,7 +334,8 @@ test('Private plan replacements retain the test contract while manual handoffs u
   assert.throws(()=>submit(m,'candidate',handoff),/test evidence/)
   const manual=setup()
   manual.plans[0].requiredTests=['node --test']
-  submit(manual,'candidate',handoff)
+  assert.throws(()=>submit(manual,'candidate',handoff),/Passed unit tests/)
+  submit(manual,'candidate',handoff+'\n**Passed unit tests:** ["node --test"]')
   assert.equal(manual.stage,'review')
 })
 
@@ -369,4 +370,125 @@ test('A legacy private workspace prevents manual takeover of the candidate',asyn
   const saved={...store,root,revisions:()=>[1],read:()=>({mission})}
   const handoff=implementation({worktree:'/tmp/worktree'},approved,commits[0])
   assert.throws(()=>changeMission(saved,'record',['candidate',issue+'\n'+handoff],1),/private supervisor/)
+})
+
+test('An operator can abandon optional work only on the exact passing review',()=>{
+  const m=setup()
+  code(m)
+  assess(m,[advisory],'Pass')
+  const candidate=m.candidates[0]
+  const resolution=['**Candidate:** '+candidate.sha,'**Review:** '+candidate.reviews[0].file,
+    '**Repair round:** 1','## Resolution','No safe correction in scope.'].join('\n')
+  for (const stage of ['repair','repair-paused']) {
+    const copy=structuredClone(m)
+    copy.stage=stage
+    assert.throws(()=>submit(copy,'skip-advisory',resolution.replace(candidate.sha,commits[1])))
+    submit(copy,'skip-advisory',resolution)
+    assert.equal(copy.stage,'delivery')
+    assert.equal(copy.round,0)
+    assert.equal(remainingRepairs(copy),2)
+    assert.equal(advisoryEvidence(copy).length,1)
+    assert.throws(()=>submit(copy,'skip-advisory',resolution))
+  }
+  candidate.reviews[0].verdict='Changes requested'
+  assert.throws(()=>submit(m,'skip-advisory',resolution))
+})
+
+test('Private recovery rechecks the live PR and never imports an unverified SHA',()=>{
+  const m=setup()
+  m.privatePlan=true
+  code(m)
+  assess(m,[],'Pass')
+  const pr='https://github.com/example/demo/pull/8'
+  m.stage='delivery-head-changed'
+  m.delivery.push({pr,head:commits[1],changed:true,file:'observation'})
+  const doc=[issue,'**Candidate:** '+commits[0],'**Review:** '+m.candidates[0].reviews[0].file,
+    '**Observation:** observation','**PR:** '+pr,'## Resolution','Restored approved commit.'].join('\n')
+  let saved
+  const db={...store,revisions:()=>[1],read:()=>({mission:structuredClone(m)}),save:(rev,key,value)=>{saved=value;return true}}
+  const resume=changes=>changeMission(db,'record',['resume-delivery',doc],1,false,()=>JSON.stringify({
+    url:pr,state:'OPEN',isCrossRepository:false,headRefName:'workflow/issue-7',headRefOid:commits[0],baseRefName:'main',...changes}))
+  for(const changes of [{headRefOid:commits[1]},{state:'CLOSED'},{isCrossRepository:true},{baseRefName:'other'}])
+    assert.throws(()=>resume(changes),/Restore the reviewed head/)
+  resume({})
+  assert.equal(saved.stage,'delivery')
+  assert.equal(saved.candidates[0].sha,commits[0])
+})
+
+test('Legacy private candidates require independent CI diagnosis and product focus',()=>{
+  const m=setup()
+  code(m)
+  assess(m,[],'Pass')
+  m.privatePlan=true
+  delete m.candidates[0].coder
+  assert.throws(()=>submit(m,'delivery-repair',''),/diagnosis/)
+  observeFailure(m)
+  assert.throws(()=>diagnose(m,'Product',false),/Repair focus/)
+})
+
+test('Catalog ignores stale deployment failures and incomplete failure markers',async()=>{
+  const {verificationStage}=await import('./client-access.mjs')
+  const worker={revision:4,verificationFailed:true,deploymentBlocked:true}
+  assert.equal(verificationStage(worker,5),'merged_pending_verification')
+  assert.equal(verificationStage({...worker,verificationFailed:false},4),'merged_pending_verification')
+  assert.equal(verificationStage(worker,4),'merged_deployment_blocked')
+})
+
+test('Historic CI fingerprints still match only the corresponding failed run',async()=>{
+  const {matchesDeliveryDiagnosis}=await import('./transitions.mjs')
+  const {checkEvidence,deliveryFailureEvidence}=await import('../builder/check-evidence.mjs')
+  const ci={mode:'blocking',checks:['Verify']}
+  const required=[{name:'Verify',bucket:'fail',state:'FAILURE',id:1}]
+  const failure=deliveryFailureEvidence({head:commits[0],checks:[],required,requiredFailure:true,policy:{ci}})
+  const prior={deliveryFailure:failure.id,deliveryRunEvidence:checkEvidence(commits[0],[],required,ci)}
+  assert.equal(matchesDeliveryDiagnosis(prior,failure),true)
+  required[0].id=2
+  assert.equal(matchesDeliveryDiagnosis(prior,deliveryFailureEvidence({head:commits[0],checks:[],required,requiredFailure:true,policy:{ci}})),false)
+})
+
+test('Advisory suggestions are associated with a validated location and redacted for the writer',async()=>{
+  const {repairContext}=await import('./private-role.mjs')
+  const m=setup()
+  code(m)
+  const item={...advisory,suggestion:'Quote the example value shown at /var/private/example',focus:1}
+  assert.throws(()=>assess(m,[{...item,focus:2}],'Pass'),/focus/)
+  assess(m,[item],'Pass')
+  const [fact]=repairContext(m).advisories
+  assert.equal(fact.focus.path,'help.js')
+  assert.match(fact.suggestion,/Quote the example/)
+  assert.doesNotMatch(fact.suggestion,/var\/private/)
+})
+
+test('A private suggestion without actionable context remains advisory',()=>{
+  const m=setup()
+  code(m)
+  assess(m,[{id:'legacy',severity:'non-blocking'}],'Pass')
+  assert.equal(m.stage,'delivery')
+  assert.equal(m.round,0)
+  assert.equal(advisoryEvidence(m).length,1)
+})
+
+test('A later reviewer gets every outstanding source report and its matching reference',async t=>{
+  const {roleInputs}=await import('../builder/mission-role.mjs')
+  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs')
+  const {tmpdir}=await import('node:os')
+  const {join}=await import('node:path')
+  const root=mkdtempSync(join(tmpdir(),'ew-references-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const m=setup()
+  code(m)
+  assess(m,[blocking,advisory])
+  const source=m.candidates[0].reviews[0].file
+  code(m,commits[1])
+  const candidate=m.candidates[1]
+  candidate.reviews.push({file:'older',verdict:'Blocked',issues:[blocking,advisory],carried:[digest(advisory.id)]},
+    {file:'later',verdict:'Blocked',issues:undefined})
+  candidate.requestedBy.file='another'
+  const text=roleInputs(m,{artifact(name){
+    const path=join(root,name)
+    writeFileSync(path,'Body of '+name)
+    return path
+  }})
+  for(const file of [source,'older','later']) assert.ok(text.includes('Body of '+file))
+  for(const id of [blocking.id,advisory.id]) assert.ok(text.includes(digest(id)))
 })

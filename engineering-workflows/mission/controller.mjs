@@ -113,6 +113,8 @@ function change(store, command, payload, previous, remote, gh, options) {
     } else {
       requireInput(mission, 'No saved mission. Use submit first.')
       if (command === 'record') {
+        if (['candidate','repair'].includes(payload[0]) && options?.privateDispatch)
+          field(payload[1],'Coder session')
         if (['candidate','repair'].includes(payload[0]) && !options?.privateDispatch)
           requireInput(!field(payload[1],'Coder session',{optional:true}) && !mission.candidates.at(-1)?.coder,
             'Only the private supervisor can record a private candidate.')

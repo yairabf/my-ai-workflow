@@ -31,6 +31,10 @@ export function field(text, name, {optional = false} = {}) {
 function references(text, artifact, description) {
   const citations = text.match(/[a-z-]+-[a-f0-9]{64}\.md/g) ?? []
   requireInput(citations.includes(artifact), 'Handoff must reference the current ' + description + '.')
+  if (description === 'investigation brief') {
+    requireInput(citations.every((name) => !name.startsWith('brief-') || name === artifact),
+      'Plan evidence must reference only the current investigation brief.')
+  }
   if (description === 'approved plan') {
     const approvedPlans = new Set(citations.filter((name) => name.startsWith('approved-plan-')))
     requireInput(approvedPlans.size === 1, 'Handoff must reference exactly one approved plan.')

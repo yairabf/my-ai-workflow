@@ -36,6 +36,10 @@ function recordRegressionFixture(f, head, outcome = 'Pass') {
 function prepare(f, submitted = false) {
   if (!submitted) f.accept(f.submit, 'preparation')
   f.record('ready', f.setup, 'investigation')
+  return investigate(f)
+}
+
+function investigate(f) {
   f.record('brief', '# Investigation brief\n\n## Mission\n\nCLI help.\n\n## Repository context\n\nmain.\n\n## Verified findings\n\nThe help omits the option.', 'planning')
   f.record('clarification', '# Clarification\n\nHelp must list the option value.', 'planning')
   return [
@@ -65,6 +69,28 @@ function deliver(commit, ci, advisory) {
     '## Evidence\n\nFixture check results.',
   ].join('\n\n')
 }
+
+test('EW-01 requires current investigation evidence and criteria before plan approval', (t) => {
+  const f = fixture(t)
+  f.accept(f.submit, 'preparation')
+  f.record('ready', f.setup, 'investigation')
+  f.reject('brief', '# Brief\n## Mission\nHelp\n## Repository context\nmain\n## Verified findings\n', /Verified findings/)
+  const plan = investigate(f)
+  const current = f.saved('brief')
+  const stale = 'brief-' + 'a'.repeat(64) + '.md'
+  f.reject('plan', plan.replace('Help lists the option.', ''), /Acceptance criteria/)
+  for (const evidence of ['no citation', stale, current + ' and ' + stale]) {
+    f.reject('plan', plan.replace(current, evidence), /investigation brief/)
+  }
+  const first = filename(f.record('plan', plan, 'approval'), 'Pending plan')
+  const revised = plan.replace(current, current + ' and ' + current).replace('Update help.', 'Document the option.')
+  const second = filename(f.record('plan', revised, 'approval'), 'Pending plan')
+  assert.notEqual(first, second)
+  const result = f.raw(['--at', String(f.revision), 'approve', first])
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /current pending plan/)
+  f.accept(['approve', second], 'implementation')
+})
 
 test('recovers the same mission, rejects competing creation, and ignores an interrupted transition', async (t) => {
   const f = fixture(t)

@@ -4,7 +4,7 @@ import { hasTemplatePlaceholders } from '../builder/handoff.mjs'
 import { captureApprovalSettings, effectiveApproval, withApprovalLock, resolvedApprovalProject } from './approval-settings.mjs'
 import { ticketIdentity } from '../builder-project.mjs'
 import { digest, InputError, operatorFile, requireInput } from './store.mjs'
-import { approve, issueUrl, record } from './transitions.mjs'
+import { approve, field, issueUrl, record } from './transitions.mjs'
 
 export function identity(repository, number, projectId) {
   try {
@@ -87,6 +87,8 @@ export function changeMission(store, command, payload, previous, remote = false,
 function change(store, command, payload, previous, remote, gh, options) {
   requireInput(Number.isSafeInteger(previous) && previous >= 0 && previous < Number.MAX_SAFE_INTEGER,
     'Expected a valid revision in --at.', 'invalid_input')
+  const budgetDecision = command === 'record' && payload[0] === 'continue' &&
+    field(payload[1],'Budget decision',{optional:true}) !== undefined
   const request = digest(JSON.stringify([command, ...payload, ...(options?.admission ? [options.admission] : options?.mission ? [previous] : [])]))
   while (true) {
     const revisions = store.revisions()
@@ -95,7 +97,7 @@ function change(store, command, payload, previous, remote, gh, options) {
     const replay = selected.find(revision => revision > previous &&
       (options?.mission || options?.admission || revision === previous + 1) &&
       store.readMetadata(revision).request === request)
-    if (replay) return {revision:replay,replay:true}
+    if (replay && !budgetDecision) return {revision:replay,replay:true}
     if (!options?.admission)
       requireInput(previous === (selected[0] ?? 0), 'State advanced. Run status before trying again.', 'stale_revision')
     const revision = latest + 1
@@ -111,7 +113,7 @@ function change(store, command, payload, previous, remote, gh, options) {
     } else {
       requireInput(mission, 'No saved mission. Use submit first.')
       if (command === 'record') {
-        record(mission, ...payload, options?.mission ? scopedStore(store,mission) : store)
+        record(mission, ...payload, options?.mission ? scopedStore(store,mission) : store, previous)
         if (payload[0] === 'plan') {
           const decision = planDecision(store, mission, remote, gh)
           if (decision.allowed) approve(mission, mission.plans.at(-1).file, store, 'Advance project grant ' + decision.grant)
@@ -129,7 +131,7 @@ function change(store, command, payload, previous, remote, gh, options) {
     options?.beforeSave?.(revision, request)
     if (store.save(revision, request, mission)) return {revision, replay:false}
     if (!options) {
-      if (store.readMetadata(revision).request === request) return {revision,replay:true}
+      if (!budgetDecision && store.readMetadata(revision).request === request) return {revision,replay:true}
       throw new InputError('State advanced. Run status before trying again.', 'stale_revision')
     }
   }

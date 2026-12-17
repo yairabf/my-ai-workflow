@@ -193,9 +193,13 @@ export function currentDeliveryDiagnosis(mission) {
 }
 
 export function freshCoderRequest(mission) {
-  if (mission.stage !== 'repair' || mission.candidates.length < 5) return null
+  if (mission.stage !== 'repair') return null
   const candidate = mission.candidates.at(-1)
   const review = candidate.reviews.at(-1)
+  const decision = mission.notes.at(-1)
+  if (decision?.decision === 'redirect' && decision.repair === review?.file)
+    return {plan:mission.plans.at(-1).approved,candidate:candidate.sha,review:review.file,findings:review.issues}
+  if (mission.candidates.length < 5) return null
   const signature = item => {
     if (item.repairFailure !== 'review') return ''
     return item.reviews.at(-1)?.issues?.filter(issue=>issue.severity === 'blocking')
@@ -579,7 +583,7 @@ function note(mission, kind, text, store, stage, next = stage) {
   mission.stage = next
 }
 
-export function record(mission, kind, text, store) {
+export function record(mission, kind, text, store, revision) {
   matchesTicket(mission, text)
   switch (kind) {
     case 'ready': return ready(mission, text, store)
@@ -685,7 +689,25 @@ export function record(mission, kind, text, store) {
         field(text, 'Resolution')
         return note(mission, kind, text, store, 'regression-blocked', 'regression')
       }
-      const pausedRound = repairPause(mission)?.cause === 'developer-blocker'
+      const pause = repairPause(mission)
+      if (pause?.cause === 'review-budget-exhausted') {
+        const decision = field(text,'Budget decision')
+        requireInput(['extend','reset','redirect'].includes(decision) &&
+          Number.isSafeInteger(revision) && field(text,'Decision revision') === String(revision) &&
+          field(text,'Retained commit') === pause.head && field(text,'Blocker') === pause.blockerFile,
+          'Budget decision must identify the current revision, candidate and blocker.')
+        populatedSection(text,'Resolution')
+        note(mission,kind,text,store,'repair-paused','repair')
+        Object.assign(mission.notes.at(-1),{decision,revision,previousRounds:mission.blockingRounds,
+          previousLimit:mission.blockingLimit ?? 10,round:mission.round+1})
+        if (decision === 'reset') mission.blockingRounds = 0
+        mission.blockingLimit = decision === 'reset' ? 10 : mission.blockingRounds+1
+        mission.reviewRounds++
+        mission.round++
+        delete mission.candidates.at(-1).reviewExhausted
+        return
+      }
+      const pausedRound = pause?.cause === 'developer-blocker'
       note(mission, kind, text, store, 'repair-paused', 'repair')
       if (!pausedRound) mission.round++
       mission.notes.at(-1).round = mission.round

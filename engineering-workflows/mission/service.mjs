@@ -78,7 +78,7 @@ const mergeApproval = {
 const continuation = {
   name:'continue_repair', description:'Authorize one further paused repair after reviewing its outstanding evidence.',
   inputSchema:{type:'object', additionalProperties:false, required:['repository','issue','expectedRevision','head','blockerFile','resolution'],
-    properties:{...tools[1].inputSchema.properties, expectedRevision:{type:'integer'}, head:{type:'string'}, blockerFile:{type:'string'}, resolution:{type:'string'}}},
+    properties:{...tools[1].inputSchema.properties, expectedRevision:{type:'integer'}, head:{type:'string'}, blockerFile:{type:'string'}, resolution:{type:'string'}, budgetDecision:{type:'string',enum:['extend','reset','redirect']}}},
 }
 const advisoryResolution = {
   name:'resolve_advisory', description:'Record an owner disposition for the current blocking advisory evidence, or refresh it.',
@@ -416,7 +416,9 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
       if (blocked.cause === 'review-budget-exhausted' || privatePi(config) || !found.mission.automaticRepairDiagnosis) {
         status.pendingDecision = {kind:'continue_repair', revision:found.revision, ...blocked, diagnosis}
         status.nextAction = diagnosis +
-          ' Human decision required. Inspect the saved evidence before using continue_repair to authorize one more repair.'
+          (blocked.cause === 'review-budget-exhausted'
+            ? ' Use continue_repair with budgetDecision extend, reset or redirect and a resolution.'
+            : ' Human decision required. Inspect the saved evidence before using continue_repair to authorize one more repair.')
       } else if (!needsRepairDiagnosis(found.mission)) {
         status.nextAction = diagnosis + ' Inspect the saved repair evidence.'
       }
@@ -521,7 +523,11 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const blocked = mission && repairPause(mission)
     if (!blocked || mission.number !== key.number || store.revisions()[0] !== previous ||
         blocked.head !== args.head || blocked.blockerFile !== args.blockerFile) throw stale('Refresh the paused repair decision and supply its resolution.')
-    const document = `${issueUrl(mission)}\n\n**Retained commit:** ${args.head}\n**Blocker:** ${blocked.blockerFile}\n\n## Resolution\n\n${args.resolution}`
+    const budget = blocked.cause === 'review-budget-exhausted'
+    if (budget ? !['extend','reset','redirect'].includes(args.budgetDecision) : args.budgetDecision !== undefined)
+      throw invalid('Use extend, reset or redirect only for exhausted review budgets.')
+    const decision = budget ? `**Decision revision:** ${previous}\n**Budget decision:** ${args.budgetDecision}\n` : ''
+    const document = `${issueUrl(mission)}\n\n${decision}**Retained commit:** ${args.head}\n**Blocker:** ${blocked.blockerFile}\n\n## Resolution\n\n${args.resolution}`
     const result = queueMutation(config,writeStore,()=>changeMission(writeStore,'record',['continue',document],previous,true,undefined,mutation))
     return {...result,jobId:jobId(mission)}
   }

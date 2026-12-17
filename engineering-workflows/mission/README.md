@@ -729,3 +729,7 @@ Five consecutive candidates with identical sets of blocking IDs trigger one fres
 ### EW-08 · Pause after ten blocking reviews
 
 Structured private reviews count once per accepted blocking result. The tenth pauses before another repair. Status exposes blockingRounds, blockingLimit, advisoryRounds and the current review blocker. Existing CI, regression and worker attempts retain their own budgets. Legacy unclassified handoffs retain their existing limits.
+
+### EW-09 · Validate review budget decisions
+
+On review exhaustion use continue_repair with expectedRevision, head, blockerFile, resolution and budgetDecision. Extend grants one correction, reset starts another ten-round window, redirect grants one fresh session within approved scope. Supply lowercase extend, reset or redirect. CLI documents require Decision revision, Budget decision, Retained commit and Blocker fields and a Resolution section. Decisions retain the prior count and limit in notes.

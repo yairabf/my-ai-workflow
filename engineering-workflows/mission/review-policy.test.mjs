@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {record,remainingRepairs,freshCoderRequest,repairPause} from './transitions.mjs'
+import {changeMission} from './controller.mjs'
 import {digest} from './store.mjs'
 import {issue,implementation,review,commits} from './fixtures/mission-fixture.mjs'
 
@@ -119,6 +120,34 @@ test('EW-08 the tenth blocking review pauses without charging duplicate reviews 
   assert.throws(()=>code(m))
 })
 
+test('EW-09 budget decisions bind to revision and blocker, preserve history and reject replay',()=>{
+  const original=exhausted()
+  const {head,blockerFile}=repairPause(original)
+  for(const action of ['extend','reset','redirect']) {
+    const m=structuredClone(original)
+    const text=[issue,'**Retained commit:** '+head,'**Blocker:** '+blockerFile,
+      '**Decision revision:** 24','**Budget decision:** '+action,'## Resolution','Try a different parser within scope.'].join('\n')
+    const decide=(doc,revision=24)=>record(m,'continue',doc,store,revision)
+    assert.throws(()=>decide(text,25))
+    for(const value of [head,blockerFile,action]) assert.throws(()=>decide(text.replace(value,'wrong')))
+    const saved=new Map([[24,{mission:structuredClone(m)}]])
+    const persistent={...store,revisions:()=>[...saved.keys()].reverse(),read:key=>structuredClone(saved.get(key)),
+      readMetadata:key=>saved.get(key),save:(revision,request,mission)=>saved.set(revision,{request,mission})}
+    const apply=()=>changeMission(persistent,'record',['continue',text],24)
+    assert.equal(apply().revision,25)
+    assert.throws(apply,/State advanced/)
+    decide(text)
+    assert.equal(m.stage,'repair')
+    assert.equal(m.notes.at(-1).decision,action)
+    assert.equal(m.notes.at(-1).previousRounds,10)
+    assert.equal(remainingRepairs(m),2)
+    assert.equal(Boolean(freshCoderRequest(m)),action==='redirect')
+    assert.throws(()=>decide(text))
+    code(m,digest('resumed'))
+    assess(m,[blocking])
+    assert.equal(m.stage,action==='reset'?'repair':'repair-paused')
+  }
+})
 
 test('EW-08 initial CI failure after a review correction is not a failed CI repair',()=>{
   const m=setup()

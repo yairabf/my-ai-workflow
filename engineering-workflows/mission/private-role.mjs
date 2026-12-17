@@ -1,3 +1,4 @@
+import {pendingAdvisories} from './transitions.mjs'
 import {ExternalRecovery} from './recovery-state.mjs'
 import {parseRegressionEvidence} from './regression.mjs'
 import {execFileSync} from 'node:child_process'
@@ -64,9 +65,15 @@ async function provider(ctx,space,role,prompt,receipt) {
       candidate.round ? space.exec('git diff '+candidate.requestedBy.sha+' HEAD') : undefined) : null
     if (diff?.instructions) prompt+='\n'+diff.instructions
     const classification = role === 'review' && trustedClassification(ctx.mission)
+    if (role === 'review') {
+      const pending = pendingAdvisories(ctx.mission)
+      if (pending.length) {
+        const evidence = ctx.mission.candidates.flatMap(item=>item.reviews).filter(item=>item.repairFocus).at(-1)
+        prompt += '\nRecheck prior advisories against the approved plan and diff. Preserve unresolved references by omission. Include **Resolved advisories:** as a JSON array of reference hashes only for verified fixes. '+JSON.stringify({
+          references:pending.map(item=>digest(item.id)),focus:evidence?.repairFocus})
+      }
+    }
     if (classification) {
-      const prior = candidate.reviews.findLast(review=>review.verdict === 'Pass')
-      if (prior?.issues?.length) prompt += '\nPreserve unresolved advisory findings from the preceding review as evidence only: '+JSON.stringify(prior.issues)
       const receipt = readFileSync(ctx.store.artifact(classification.receipt))
       const verified = provisionDeliveryReceipt(docker,space.name,receipt)
       prompt += '\n\nVerified blocking review receipt '+classification.receipt+'\n'+verified.toString('utf8')

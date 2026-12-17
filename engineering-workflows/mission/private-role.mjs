@@ -172,7 +172,7 @@ export function promptFor(ctx,role,branch,head) {
   if (role==='implement') {
     contract.push(...regressionRepair(ctx))
     if (mission.stage === 'repair') contract.push(repairInputs(ctx))
-    contract.push('Commit and test the approved changes here. The supervisor creates the Markdown handoff from your result. Return only raw JSON {"sha":"full HEAD","tests":["shell command"]} with all verification commands to replay on the clean commit. Do not wrap the JSON in Markdown.')
+    contract.push('Commit and test the approved changes here. The supervisor creates the Markdown handoff from your result. Return only raw JSON {"sha":"full HEAD","tests":["shell command"]} with every Required unit tests command verbatim and all other verification commands to replay on the clean commit. Do not wrap the JSON in Markdown.')
     if (mission.stage === 'repair')
       contract.push('Include verificationJustification in the result for every repair. Explain the effect of all changes on verification, including helper scripts, configuration and assertions. Tie changes to the approved scope and explain how coverage is preserved. State why verification is unaffected when appropriate.')
   } else if (role==='review') {
@@ -290,6 +290,9 @@ function candidate(ctx,space,output,root,head,branch,receipt) {
     tests = retained.concat(requested.filter(command=>!retained.includes(command)))
     receipt.testJustification = verificationJustification
   }
+  const required = ctx.mission.plans.at(-1).requiredTests ?? []
+  requireInput(Array.isArray(tests) && required.every(command=>tests.includes(command)),
+    'Include every required unit test from the approved plan.')
   receipt.operation='validate clean candidate and ancestry'
   const pack=space.exportCandidate(sha,head,branch)
   const results=verify(ctx,pack,sha,branch,tests,receipt)
@@ -328,7 +331,7 @@ function candidatePayload({mission,approval},root,branch,sha,results,receipt) {
   const previous=mission.candidates.at(-1)
   const document=[issueUrl(mission),'**Target:** '+mission.repository,'**Approved plan:** '+approval.approved,
     '**Branch:** '+branch,'**Worktree:** '+root,'**Candidate commit:** '+sha,
-    '## Verification',JSON.stringify(results)]
+    '**Coder session:** '+receipt.owner,'## Verification',JSON.stringify(results)]
   if (receipt?.repairPaths)
     document.push('**Repair paths:** '+JSON.stringify(receipt.repairPaths),
       '## Verification justification',receipt.testJustification)

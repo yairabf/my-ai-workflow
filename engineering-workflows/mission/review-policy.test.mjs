@@ -1,0 +1,37 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {record} from './transitions.mjs'
+import {digest} from './store.mjs'
+import {issue,implementation,review,commits} from './fixtures/mission-fixture.mjs'
+
+const approved='approved-plan-'+digest('plan')+'.md'
+const store={saveArtifact:(kind,text)=>kind+'-'+digest(text)+'.md'}
+const check={command:'node --test',commandDigest:digest('node --test'),outputDigest:digest('passed'),exit:0}
+function setup() {
+  return {repository:'example/demo',number:7,stage:'implementation',plans:[{approved}],ready:{base:'main',checkout:'/tmp/base'},
+    candidates:[],delivery:[],notes:[],round:0,failedRepairs:0}
+}
+function submit(m,kind,text) {
+  record(m,kind,issue+'\n'+text,store)
+}
+function code(m,sha=commits[0],tests=[{...check,sha}]) {
+  const prior=m.candidates.at(-1)
+  const repair=m.stage==='repair'
+  const details=repair?'## Repair details\n'+prior.sha+' '+prior.reviews.at(-1).file:''
+  const handoff=implementation({worktree:'/tmp/worktree'},approved,sha,details)
+    .replace('## Verification','**Coder session:** coder\n## Verification')
+    .replace('node cli.mjs --help returned the option.',JSON.stringify(tests))
+  submit(m,repair?'repair':'candidate',handoff)
+}
+
+test('EW-03 reject absent, failed, tampered and stale private test results',()=>{
+  const m=setup()
+  for(const tests of [[],null,[{...check,sha:commits[1]}],...[{exit:1},{command:'true'},{outputDigest:''}].map(change=>[{...check,sha:commits[0],...change}])])
+    assert.throws(()=>code(m,commits[0],tests),/test evidence/)
+  m.plans[0].requiredTests=['npm test']
+  assert.throws(()=>code(m),/test evidence/)
+  m.plans[0].requiredTests=['node --test']
+  assert.equal(m.candidates.length,0)
+  code(m)
+  assert.equal(m.stage,'review')
+})

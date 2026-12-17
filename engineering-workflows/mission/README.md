@@ -705,3 +705,7 @@ through verification of the actual merged commit.
 ### EW-02 · Bound missing plan retries
 
 A planning worker that returns without advancing the revision counts as a failed attempt. The existing worker limit is three attempts per revision, with a ten-second delay. After exhaustion, inspect the diagnostics and use retry_mission with the current revision and failure ID. A retry authorizes another attempt at planning. Implementation still requires approval. Run the EW-02 service test for the A1 exhaustion case.
+
+### EW-03 · Bind private test results to the candidate
+
+The supervisor replays the submitted verification commands on a clean candidate and retains earlier commands on repair. Private handoffs identify the coder session and require a nonempty result array with the exact SHA, command digest, output digest and zero exit per command. Reviewers check command coverage against the plan. Existing manual Markdown handoffs remain supported.

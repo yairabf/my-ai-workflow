@@ -7,7 +7,7 @@ import { ready as deliveryReady } from '../.agents/skills/workflow-pr/scripts/de
 import { parseVerificationChecks } from '../builder/verification.mjs'
 import { lstatSync, realpathSync, readFileSync } from 'node:fs'
 import { isAbsolute, resolve, join } from 'node:path'
-import { containsPath, InputError, operatorFile, requireInput } from './store.mjs'
+import { digest, containsPath, InputError, operatorFile, requireInput } from './store.mjs'
 
 const shaPattern = /^[a-f0-9]{40}$|^[a-f0-9]{64}$/i
 
@@ -129,10 +129,17 @@ function plan(mission, text, store) {
     'A submitted plan must have one Pending decision.')
   requireInput(!/^\*\*(?:Approval authority|Approved revision):\*\*/m.test(text),
     'A submitted plan may not contain approval authority or an approved revision.')
+  const raw = field(text,'Required unit tests',{optional:true})
+  let requiredTests
+  if (raw !== undefined) {
+    try { requiredTests = JSON.parse(raw) } catch { /* rejected below */ }
+    requireInput(Array.isArray(requiredTests) && requiredTests.every(command =>
+      typeof command === 'string' && command.trim()),'Expected required unit test commands.')
+  }
   const file = store.saveArtifact('plan', text)
   requireInput(mission.stage === 'planning' || mission.plans.at(-1)?.file !== file,
     'This is already the current plan revision. Run status.')
-  mission.plans.push({ file })
+  mission.plans.push({ file, ...(requiredTests && {requiredTests}) })
   mission.stage = 'approval'
 }
 
@@ -243,6 +250,17 @@ function candidate(mission, text, store, repair) {
     requireInput(!mission.candidates.some((record) => record.sha === commit), 'Submit a new candidate SHA.')
   }
   const verification = populatedSection(text, 'Verification')
+  const coder = field(text,'Coder session',{optional:true})
+  const required = mission.plans.at(-1).requiredTests ?? []
+  if (coder || previous?.coder || required.length) {
+    let tests
+    try { tests = JSON.parse(verification.split('\n')[0]) } catch { /* rejected below */ }
+    requireInput(coder && Array.isArray(tests) && tests.length && tests.every(test =>
+      test?.sha === commit && test.exit === 0 && typeof test.command === 'string' && test.command.trim() &&
+      test.commandDigest === digest(test.command) && /^[a-f0-9]{64}$/.test(test.outputDigest)) &&
+      required.every(command=>tests.some(test=>test.command === command)),
+      'Expected passing test evidence for the exact candidate.')
+  }
   const target = field(text, 'Target').toLowerCase()
   requireInput(target === mission.repository || target === 'https://github.com/' + mission.repository,
     'Candidate target must identify the mission repository.')
@@ -277,7 +295,7 @@ function candidate(mission, text, store, repair) {
   requireInput(paths === undefined || repair && Array.isArray(repairPaths) && repairPaths.every(path=>typeof path === 'string' && path),
     'Invalid changed repair paths.')
   if (repairPaths || verificationChanges.length) populatedSection(text,'Verification justification')
-  mission.candidates.push({ ...(repairPaths && {repairPaths}), ...(verificationChanges.length && {verificationChanges}), sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
+  mission.candidates.push({ ...(coder && {coder}), ...(repairPaths && {repairPaths}), ...(verificationChanges.length && {verificationChanges}), sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
   mission.stage = 'review'
 }
 

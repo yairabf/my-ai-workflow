@@ -393,7 +393,7 @@ test('private handoff verifies a documentation commit and gives fresh reviewer i
     assert.match(space.exec('git diff '+base+' HEAD'),/Example/)
     assert.throws(()=>space.exec('touch README.md'))
     returned=true
-    return issue+'\n**Test evidence:** '+mission.candidates[0].evidence+'\n'+review(approved,sha,'Changes requested - add usage to README.md').replace(commits[4],base)+
+    return issue+'\n**Review findings:** [{"id":"missing-usage","severity":"blocking"}]\n**Test evidence:** '+mission.candidates[0].evidence+'\n'+review(approved,sha,'Changes requested - add usage to README.md').replace(commits[4],base)+
       '\n- **Repair focus:** {"criterion":1,"step":1,"reproduction":"inspection","path":"README.md","line":2,"observed":"omits output","expected":"produces output"}'
   }),error=>error===wait && error.resumeFrom===reviewer)
   const verdict=await runPrivateRole({...ctx,owner:randomUUID(),resumeFrom:reviewer,revision:2},
@@ -437,7 +437,7 @@ test('private handoff verifies a documentation commit and gives fresh reviewer i
     assert.match(prompt,/vitest\.config\.mjs/)
     assert.equal(space.exec('git rev-parse HEAD'),current.sha)
     assert.match(space.exec('git diff '+base+' HEAD'),/Usage/)
-    return passingReview+'\n**Test evidence:** '+current.evidence+'\n**Verification changes:** Approved'
+    return passingReview+'\n**Review findings:** []\n**Test evidence:** '+current.evidence+'\n**Verification changes:** Approved'
   })
   record(mission,...pass,store)
   assert.equal(mission.stage,'delivery')

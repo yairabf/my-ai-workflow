@@ -720,15 +720,17 @@ for (const [dockerImage,deploy] of [[null,false],[null,true],[process.env.EW_PRI
     assert.equal(creates,1)
 
     if (dockerImage) return
-    for (const scenario of ['repair','exhaust','clear']) await t.test('AT-12 private supervisor '+{
+    for (const scenario of ['repair','exhaust','clear','limit']) await t.test('AT-12 private supervisor '+{
       repair:'reuses the reservation after a CI rerun and publishes one fix',
       exhaust:'exhausts two rounds across CI and regression',
+      limit:'propagates a confirmed zero CI budget and pauses before writing',
       clear:'adopts passing evidence after reservation without starting a writer',
     }[scenario],async trial=>{
       const exhaust = scenario === 'exhaust'
       target.review = 'skip'
       target.ci.mode = 'blocking'
-      saveDeliverySettings(checkout,target)
+      const confirmed = saveDeliverySettings(checkout,scenario === 'limit'
+        ? {...target,ci:{...target.ci,repairLimit:0}} : target)
       git('checkout','--detach',sha)
       liveHead = sha
       ref = sha+'\trefs/heads/'+publicBranch
@@ -764,7 +766,7 @@ for (const [dockerImage,deploy] of [[null,false],[null,true],[process.env.EW_PRI
       let replacementBlocks = scenario === 'repair' ? 2 : 0
       let privateClock = Date.now()
       trial.mock.method(Date,'now',()=>privateClock)
-      const runSettings = {...ctx.settings,settings:target}
+      const runSettings = {...ctx.settings,settings:confirmed}
       const testConfig = {...config,state:repairState}
       const remote = (bin,args,options)=>{
         const result = execute(bin,args,options)
@@ -841,6 +843,13 @@ for (const [dockerImage,deploy] of [[null,false],[null,true],[process.env.EW_PRI
       }
       const beforePushes = pushes
       await pollRepair('review')
+      if (scenario === 'limit') {
+        const paused = (await pollRepair('repair-paused')).mission
+        assert.equal(paused.delivery.at(-1).ciRepairLimit,0)
+        assert.equal(paused.candidates.at(-1).ciBlocked,true)
+        assert.equal(writes.length,0)
+        return
+      }
       let blockedReview
       if (scenario === 'clear') {
         const blocked = await pollRepair('review-blocked')

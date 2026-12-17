@@ -193,7 +193,7 @@ export function currentDeliveryDiagnosis(mission) {
 }
 
 export function freshCoderRequest(mission) {
-  if (mission.stage !== 'repair' || mission.candidates.length < 5) return null
+  if (!['repair','repair-paused'].includes(mission.stage) || mission.candidates.length < 5) return null
   const candidate = mission.candidates.at(-1)
   const review = candidate.reviews.at(-1)
   const signature = item => {
@@ -286,10 +286,10 @@ function candidate(mission, text, store, repair) {
   }
   const verification = populatedSection(text, 'Verification')
   const coder = field(text,'Coder session',{optional:true})
-  if (freshCoderRequest(mission) && previous.coder)
-    requireInput(coder !== previous.coder,'Stalled review requires a fresh coder session.')
+  if (freshCoderRequest(mission))
+    requireInput(coder && !mission.candidates.some(item=>item.coder === coder),'Stalled review requires a fresh coder session.')
   const required = mission.plans.at(-1).requiredTests ?? []
-  if (coder || previous?.coder || required.length) {
+  if (coder || previous?.coder) {
     let tests
     try { tests = JSON.parse(verification.split('\n')[0]) } catch { /* rejected below */ }
     requireInput(coder && Array.isArray(tests) && tests.length && tests.every(test =>
@@ -332,7 +332,7 @@ function candidate(mission, text, store, repair) {
   requireInput(paths === undefined || repair && Array.isArray(repairPaths) && repairPaths.every(path=>typeof path === 'string' && path),
     'Invalid changed repair paths.')
   if (repairPaths || verificationChanges.length) populatedSection(text,'Verification justification')
-  const reviewCorrection = repair && (previous.repairFailure === 'advisory' ||
+  const reviewCorrection = repair && (!previous.round || previous.reviewCorrection) && (previous.repairFailure === 'advisory' ||
     previous.repairFailure === 'review' && previous.reviews.at(-1)?.issues && !trustedClassification(mission))
   mission.candidates.push({ ...(reviewCorrection && {reviewCorrection:true}), ...(coder && {coder}), ...(repairPaths && {repairPaths}), ...(verificationChanges.length && {verificationChanges}), sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
   mission.stage = 'review'
@@ -687,6 +687,10 @@ export function record(mission, kind, text, store) {
       }
       const pausedRound = repairPause(mission)?.cause === 'developer-blocker'
       note(mission, kind, text, store, 'repair-paused', 'repair')
+      if (mission.candidates.at(-1).reviewExhausted) {
+        mission.reviewRounds = (mission.reviewRounds ?? 0) + 1
+        delete mission.candidates.at(-1).reviewExhausted
+      }
       if (!pausedRound) mission.round++
       mission.notes.at(-1).round = mission.round
       return

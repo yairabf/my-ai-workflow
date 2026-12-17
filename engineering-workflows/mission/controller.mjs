@@ -4,7 +4,7 @@ import { hasTemplatePlaceholders } from '../builder/handoff.mjs'
 import { captureApprovalSettings, effectiveApproval, withApprovalLock, resolvedApprovalProject } from './approval-settings.mjs'
 import { ticketIdentity } from '../builder-project.mjs'
 import { digest, InputError, operatorFile, requireInput } from './store.mjs'
-import { approve, issueUrl, record } from './transitions.mjs'
+import { approve, field, issueUrl, record } from './transitions.mjs'
 
 export function identity(repository, number, projectId) {
   try {
@@ -111,6 +111,12 @@ function change(store, command, payload, previous, remote, gh, options) {
     } else {
       requireInput(mission, 'No saved mission. Use submit first.')
       if (command === 'record') {
+        if (['candidate','repair'].includes(payload[0]) && !options?.privateDispatch)
+          requireInput(!field(payload[1],'Coder session',{optional:true}) && !mission.candidates.at(-1)?.coder,
+            'Only the private supervisor can record a private candidate.')
+        if (payload[0] === 'review' && !options?.privateDispatch)
+          requireInput(!mission.candidates.at(-1)?.coder && !field(payload[1],'Reviewer session',{optional:true}),
+            'Only the private supervisor can record a private review.')
         record(mission, ...payload, options?.mission ? scopedStore(store,mission) : store)
         if (payload[0] === 'plan') {
           const decision = planDecision(store, mission, remote, gh)

@@ -269,7 +269,7 @@ function candidate(mission, text, store, repair) {
   const manualCoder = !coder && field(text,'Manual coder',{optional:true})
   if (freshCoderRequest(mission)) {
     const identity = coder || manualCoder
-    requireInput(identity && !mission.candidates.some(item=>item.coder === identity || item.manualCoder === identity),
+    requireInput(identity && identity !== previous.coder && identity !== previous.manualCoder,
       'Stalled review requires a fresh coder session. Identify a new manual writer with **Manual coder:**.')
   }
   const required = mission.plans.at(-1).requiredTests ?? []

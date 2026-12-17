@@ -229,6 +229,14 @@ test('EW-12 CI reservations are independent, deduplicated and capped by policy',
   diagnose(zero,'Product')
   assert.equal(zero.stage,'repair-paused')
   assert.equal(zero.round,1)
+  submit(zero,'continue','## Resolution\nAuthorize one repair.')
+  zero.repairRefresh={round:zero.round,head:commits[1]}
+  zero.candidates.at(-1).reviews.pop()
+  observeFailure(zero,'refreshed')
+  zero.delivery.at(-1).ciRepairLimit=0
+  diagnose(zero,'Product')
+  assert.equal(zero.stage,'repair')
+  assert.equal(zero.ciRepairRuns.length,0)
   fail('first')
   assert.equal(m.stage,'repair')
   assert.equal(m.ciRepairRuns.length,1)

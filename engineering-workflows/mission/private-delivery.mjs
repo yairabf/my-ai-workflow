@@ -310,7 +310,7 @@ export async function runPrivateDelivery(ctx, summarize, execute = execFileSync,
       liveBase,pr:result.pr,checks:result.checks,required:result.required,
       hostPolicyDigest:result.hostPolicyDigest,advisory:result.advisory,
       advisoryEvidence:result.advisoryEvidence,review:mission.candidates.at(-1).reviews.at(-1).file,
-      outcome:result.outcome,reason:result.reason,failure:result.failure,evidence:store.saveArtifact('delivery-observation',result.document)},
+      outcome:result.outcome,reason:result.reason,ciRepairLimit:settings.settings.ci.repairLimit,failure:result.failure,evidence:store.saveArtifact('delivery-observation',result.document)},
     (file,save)=>summarize(file,result,save))
     authorize()
     verifyRemote()

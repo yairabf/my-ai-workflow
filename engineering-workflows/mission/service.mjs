@@ -78,7 +78,7 @@ const mergeApproval = {
 const continuation = {
   name:'continue_repair', description:'Authorize one further paused repair after reviewing its outstanding evidence.',
   inputSchema:{type:'object', additionalProperties:false, required:['repository','issue','expectedRevision','head','blockerFile','resolution'],
-    properties:{...tools[1].inputSchema.properties, expectedRevision:{type:'integer'}, head:{type:'string'}, blockerFile:{type:'string'}, resolution:{type:'string'}}},
+    properties:{...tools[1].inputSchema.properties, expectedRevision:{type:'integer'}, head:{type:'string'}, blockerFile:{type:'string'}, resolution:{type:'string'}, budgetDecision:{type:'string',enum:['extend','reset','redirect']}}},
 }
 const advisoryResolution = {
   name:'resolve_advisory', description:'Record an owner disposition for the current blocking advisory evidence, or refresh it.',
@@ -162,7 +162,7 @@ function validCheckpointFields(data) {
     optional('failureId',value=>typeof value==='string' && /^[a-zA-Z0-9_-]+$/.test(value)) &&
     optional('failures',nonnegativeInteger) && optional('nextAttempt',nonnegativeInteger) &&
     ['startedAt','finishedAt'].every(field=>optional(field,checkpointTime)) &&
-    ['roleBlocked','deliveryRefreshBlocked','verificationFailed','externalBlocked'].every(field=>optional(field,value=>typeof value==='boolean')) &&
+    ['roleBlocked','deliveryRefreshBlocked','verificationFailed','deploymentBlocked','externalBlocked'].every(field=>optional(field,value=>typeof value==='boolean')) &&
     optional('externalOperation',value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value)) &&
     optional('preparationBlocker',value=>typeof value==='string') &&
     (!data.owner || (data.startedAt && !data.finishedAt && !data.failureId && !data.roleBlocked)) &&
@@ -409,13 +409,17 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     if (blocked) {
       const diagnosis = ({
         'developer-blocker':'The developer reported a repair blocker.',
+        'ci-budget-exhausted':'CI run already reserved or automatic CI repair limit reached.',
+        'review-budget-exhausted':'Blocking review limit reached.',
         'repair-budget-exhausted':'Automatic repair budget exhausted.',
         'delivery-classification':'Independent review confirmed blocking PR findings.',
       })[blocked.cause] ?? 'Repair is paused.'
-      if (privatePi(config) || !found.mission.automaticRepairDiagnosis) {
+      if (blocked.cause === 'review-budget-exhausted' || privatePi(config) || !found.mission.automaticRepairDiagnosis) {
         status.pendingDecision = {kind:'continue_repair', revision:found.revision, ...blocked, diagnosis}
         status.nextAction = diagnosis +
-          ' Human decision required. Inspect the saved evidence before using continue_repair to authorize one more repair.'
+          (blocked.cause === 'review-budget-exhausted'
+            ? ' Use continue_repair with budgetDecision extend, reset or redirect and a resolution.'
+            : ' Human decision required. Inspect the saved evidence before using continue_repair to authorize one more repair.')
       } else if (!needsRepairDiagnosis(found.mission)) {
         status.nextAction = diagnosis + ' Inspect the saved repair evidence.'
       }
@@ -443,12 +447,15 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
         status.mergeReceipt = merged.receipt
         status.verification.failure = diagnostic.verificationFailure ?? null
         status.mergeCommit = merged.merge.mergeCommit
-        status.verification.postMerge = status.completion ? 'verified' :
-          diagnostic.revision === found.revision && diagnostic.verificationFailed ?
-            'merged_verification_failed' : 'merged_pending_verification'
+        status.verification.postMerge = 'merged_pending_verification'
+        if (status.completion) status.verification.postMerge = 'verified'
+        else if (diagnostic.revision === found.revision && diagnostic.verificationFailed)
+          status.verification.postMerge = diagnostic.deploymentBlocked ? 'merged_deployment_blocked' : 'merged_verification_failed'
         if (!status.completion) {
           status.stage = status.verification.postMerge
-          status.nextAction = 'Verify the complete regression recipe on '+status.mergeCommit+'.'
+          status.nextAction = status.stage === 'merged_deployment_blocked'
+            ? 'Verify the deployment and health check on '+status.mergeCommit+'.'
+            : 'Verify the complete regression recipe on '+status.mergeCommit+'.'
         } else status.nextAction = 'Verified merge '+status.mergeCommit+'.'
       }
     }
@@ -520,7 +527,11 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const blocked = mission && repairPause(mission)
     if (!blocked || mission.number !== key.number || store.revisions()[0] !== previous ||
         blocked.head !== args.head || blocked.blockerFile !== args.blockerFile) throw stale('Refresh the paused repair decision and supply its resolution.')
-    const document = `${issueUrl(mission)}\n\n**Retained commit:** ${args.head}\n**Blocker:** ${blocked.blockerFile}\n\n## Resolution\n\n${args.resolution}`
+    const budget = blocked.cause === 'review-budget-exhausted'
+    if (budget ? !['extend','reset','redirect'].includes(args.budgetDecision) : args.budgetDecision !== undefined)
+      throw invalid('Use extend, reset or redirect only for exhausted review budgets.')
+    const decision = budget ? `**Decision revision:** ${previous}\n**Budget decision:** ${args.budgetDecision}\n` : ''
+    const document = `${issueUrl(mission)}\n\n${decision}**Retained commit:** ${args.head}\n**Blocker:** ${blocked.blockerFile}\n\n## Resolution\n\n${args.resolution}`
     const result = queueMutation(config,writeStore,()=>changeMission(writeStore,'record',['continue',document],previous,true,undefined,mutation))
     return {...result,jobId:jobId(mission)}
   }
@@ -776,6 +787,8 @@ function tickMission(config,{store:sharedStore,mission,revision},execute,dispatc
   function advanced(resultRevision) {
     // A decision may have advanced this mission since the worker saved its result.
     const observed = claim ? sharedStore.read(resultRevision ?? revision) : latest()
+    if (run.stage === "planning" && observed.revision === revision)
+      return failed(Object.assign(new Error("Planning finished without a plan or clarification. Check planner output before retrying."),{missingPlan:true}))
     const delay = privatePi(config) && privateDeliveryStage(observed.mission.stage) && observed.mission.delivery.at(-1)?.receipt
       ? 60000 : 10000
     if (!ownsCheckpoint()) return
@@ -796,11 +809,12 @@ function tickMission(config,{store:sharedStore,mission,revision},execute,dispatc
     const observed=latest()
     const failure=join(config.state,'failure-'+observed.revision+'.md')
     const failureRecord = {...finishedClaimFields,finishedAt:new Date().toISOString(),revision:observed.revision,stage:observed.mission.stage,failures:(observed.revision===revision?failures:0)+1,
-      failureId:randomUUID(),error:existsSync(failure)?readFileSync(failure,'utf8'):String(error.stderr || error.message).trim().slice(-2500),nextAttempt:Date.now()+10000}
+      failureId:randomUUID(),error:!error.missingPlan && existsSync(failure)?readFileSync(failure,'utf8'):String(error.stderr || error.message).trim().slice(-2500),nextAttempt:Date.now()+10000}
     if (isDirectPi(config)) {
       if (privatePi(config) && postPlan) {
         if (mergeState(store,mission)?.merge) {
           failureRecord.verificationFailed = true
+          if (error.deploymentBlocked) failureRecord.deploymentBlocked = true
           failureRecord.verificationFailure = error.verificationFailure
         }
         failureRecord.error = error.privateAction ?? 'Check the private handoff and current mission revision.'
@@ -833,7 +847,7 @@ function tickMission(config,{store:sharedStore,mission,revision},execute,dispatc
     return operation.then(payload => {
       if (!owns()) return
       const result = payload && changeMission(sharedStore,'record',payload,revision,true,
-        (...args) => registeredGh(config,...args),claim ? {mission} : undefined)
+        (...args) => registeredGh(config,...args),{...(claim && {mission}),privateDispatch:privatePi(config)})
       advanced(result?.revision)
     }).catch(error => {
       if (owns()) failed(error)

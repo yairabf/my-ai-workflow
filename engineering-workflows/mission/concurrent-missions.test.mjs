@@ -741,13 +741,13 @@ test('EW-13 two ready PRs refresh their destination inside the merge guard',asyn
         head:{sha:currentHead ?? head,ref:branch,repo:{id:config.projectId}},
         base:{sha:liveBase,ref:'main',repo:{id:config.projectId}}})
     }
-    const run = (pause=false)=>mergeAfterRefresh(ctx,async callback=>{
+    const run = (pause=false,supplied=authorityFor(ctx,summary) ?? authority)=>mergeAfterRefresh(ctx,async callback=>{
       liveBase = destination
       observations.push([issue,liveBase])
       if (pause) await gate.promise
       return callback({identity:{repository:config.repository,projectId:config.projectId,issue,start:issue,branch,baseBranch:'main'},
         liveBase,gh,authorize:()=>({allow_squash_merge:true})})
-    },summary,authorityFor(ctx,summary) ?? authority,file)
+    },summary,supplied,file)
     return {run,confirm:()=>{
       assert.equal(authorityFor(ctx,summary),null)
       approveMerge(ctx.store,mission,issue,{...summary,expectedRevision:issue},true)
@@ -772,11 +772,12 @@ test('EW-13 two ready PRs refresh their destination inside the merge guard',asyn
   currentHead = null
   saveApprovalSettings(store,config.repository,{plan:false,merge:false},config.projectId)
   await assert.rejects(second.run(),/Merge authority changed/)
+  await assert.rejects(second.run(false,null),/Merge authority changed/)
   assert.deepEqual(writes,[1])
   second.confirm()
   await second.run()
   assert.deepEqual(writes,[1,2])
-  assert.deepEqual(observations,[[1,'d'.repeat(40)],...Array.from({length:4},()=>[2,'a'.repeat(40)])])
+  assert.deepEqual(observations,[[1,'d'.repeat(40)],...Array.from({length:5},()=>[2,'a'.repeat(40)])])
   assert.deepEqual([...content],['base','intervening edit','edit 1','edit 2'])
 })
 

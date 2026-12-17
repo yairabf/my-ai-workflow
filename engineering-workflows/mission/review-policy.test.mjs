@@ -40,7 +40,7 @@ function verdict(m,outcome='Pass',extra='') {
   const candidate=m.candidates.at(-1)
   const details=candidate.round?'## Repair review\n'+candidate.file+' '+candidate.requestedBy.file:''
   return review(approved,candidate.sha,outcome+' - inspection',details)+
-    '\n**Reviewer session:** reviewer\n**Test evidence:** '+candidate.evidence+'\n'+extra
+    '\n**Reviewer session:** reviewer\n**Test evidence:** '+candidate.evidence+'\n'+(extra || '**Review findings:** []')
 }
 
 test('EW-04 review binds distinct session, plan, candidate and checks',()=>{

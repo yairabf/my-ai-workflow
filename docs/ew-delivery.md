@@ -19,6 +19,8 @@ By default, completion verifies the squash tree and reruns regression. Projects 
 }
 ```
 
+The trusted app must set the check run `external_id` to `deployment:<deployment ID>:status:<successful status ID>` using GitHub numeric IDs. Start the check strictly after the status timestamp. Equal timestamps cannot establish order.
+
 Save the full settings through Initiate and confirm delivery again before resuming. The registered GitHub account needs read access to deployments and check runs. The legacy builder refuses deployment-required merges. The supervisor observes evidence and never launches a deployment.
 
 The merge intent records the policy. After tree verification and regression, the latest deployment for the environment must target the squash SHA and have a successful latest status. The configured app must report a single successful check on that SHA that started after deployment succeeded. The supervisor rechecks the deployment before recording the check and deployment IDs. An unavailable GitHub service follows normal external-read recovery. Missing or unhealthy evidence leaves the mission merged with completion pending. Resolve the failed deployment or check and retry verification with the current failure ID. Keep the original merge receipt.

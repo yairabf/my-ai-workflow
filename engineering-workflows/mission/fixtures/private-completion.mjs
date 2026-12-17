@@ -78,7 +78,7 @@ export async function exerciseCompletion({ctx,execute,git,upstream,url}) {
     if (bin==='gh' && args[1]?.includes('/deployments/8/statuses?'))
       return JSON.stringify([{id:10,state:'success',created_at:'2026-12-13T01:01:00Z'}])
     if (bin==='gh' && args[1]?.startsWith('repos/'+repository+'/commits/'+mergeCommit+'/check-runs?'))
-      return JSON.stringify({total_count:1,check_runs:[{id:11,app:{id:9},name:'Probe',head_sha:mergeCommit,
+      return JSON.stringify({total_count:1,check_runs:[{id:11,external_id:'deployment:8:status:10',app:{id:9},name:'Probe',head_sha:mergeCommit,
         status:'completed',conclusion:healthy?'success':'failure',started_at:'2026-12-13T01:02:00Z',completed_at:'2026-12-13T01:03:00Z'}]})
     if (bin==='gh' && args[1]==='repos/'+repository) {
       const repo = JSON.parse(execute(bin,args,options))

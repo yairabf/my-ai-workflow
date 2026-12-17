@@ -165,7 +165,7 @@ function requestMerge(ctx,current,summary,authority,handoff) {
 }
 
 function reconcile(ctx,intent,execute=execFileSync) {
-  const gh = (...args)=>execute('gh',args,{encoding:'utf8',env:publicationEnvironment(),
+  const gh = (...args)=>execute('gh',[...args,'--hostname','github.com'],{encoding:'utf8',env:publicationEnvironment(),
     timeout:120000,stdio:['ignore','pipe','pipe']})
   confirmMerge(ctx,intent,gh)
   return null
@@ -230,7 +230,8 @@ export function deploymentEvidence(merge,read) {
   requireInput(result.total_count === 1 && result.check_runs?.length === 1 &&
     Number.isSafeInteger(check?.id) && check.head_sha === sha && check.app?.id === appId &&
     check.name === healthCheck && check.status === 'completed' && check.conclusion === 'success' &&
-    Date.parse(check.started_at) >= Date.parse(deployed.deployedAt) &&
+    check.external_id === 'deployment:'+deployed.deploymentId+':status:'+deployed.statusId &&
+    Date.parse(check.started_at) > Date.parse(deployed.deployedAt) &&
     Date.parse(check.completed_at) >= Date.parse(check.started_at),'Waiting for a passing post-deployment health check.')
   requireInput(isDeepStrictEqual(latest(),deployed),'Deployment changed during verification.')
   return {...policy,...deployed,sha,checkId:check.id,checkedAt:check.completed_at}
@@ -266,7 +267,7 @@ async function verifyMerged(ctx,state,regress,execute) {
     if (policy.mode === 'deployment-required') {
       deploymentBlocked = true
       reason = 'Confirm deployment to '+policy.environment+' and a passing '+policy.healthCheck+' check for '+merge.mergeCommit+'.'
-      attempt.deployment = deploymentEvidence(merge,path=>JSON.parse((execute ?? execFileSync)('gh',['api',path],
+      attempt.deployment = deploymentEvidence(merge,path=>JSON.parse((execute ?? execFileSync)('gh',['api',path,'--hostname','github.com'],
         {encoding:'utf8',env:publicationEnvironment(),timeout:120000,stdio:['ignore','pipe','pipe']})))
       deploymentBlocked = false
       guard()

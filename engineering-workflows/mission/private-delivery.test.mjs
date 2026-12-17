@@ -992,7 +992,7 @@ test('EW-14 require the latest successful deployment and a subsequent trusted he
   const merge={repository:'example/demo',projectId:101,mergeCommit:sha,mergedAt:'2026-01-01T01:00:00Z',completion:policy}
   const deployment={id:8,environment:'production',sha,created_at:'2026-01-01T01:01:00Z'}
   const status={id:10,state:'success',created_at:'2026-01-01T01:02:00Z'}
-  const check={id:11,name:policy.healthCheck,app:{id:9},status:'completed',conclusion:'success',head_sha:sha,
+  const check={id:11,external_id:'deployment:8:status:10',name:policy.healthCheck,app:{id:9},status:'completed',conclusion:'success',head_sha:sha,
     started_at:'2026-01-01T01:03:00Z',completed_at:'2026-01-01T01:04:00Z'}
   const run=(changes={})=>{
     const replies=[{id:101},[deployment],[status],{total_count:1,check_runs:[check]},[deployment],[status]]
@@ -1005,6 +1005,6 @@ test('EW-14 require the latest successful deployment and a subsequent trusted he
     {2:[{...status,state:'pending'}]},{2:[{...status,environment:'staging'}]},{4:[{...deployment,id:42}]},{5:[{...status,state:'failure'}]}])
     assert.throws(()=>run(changes))
   for(const change of [{app:{id:1}},{head_sha:'other'},{name:'Verify'},{conclusion:'failure'},{status:'queued'},
-    {started_at:merge.mergedAt},{completed_at:null}])
+    {external_id:'deployment:9:status:10'},{started_at:status.created_at},{started_at:merge.mergedAt},{completed_at:null}])
     assert.throws(()=>run({3:{total_count:1,check_runs:[{...check,...change}]}}))
 })

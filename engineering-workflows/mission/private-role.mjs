@@ -65,6 +65,8 @@ async function provider(ctx,space,role,prompt,receipt) {
     if (diff?.instructions) prompt+='\n'+diff.instructions
     const classification = role === 'review' && trustedClassification(ctx.mission)
     if (classification) {
+      const prior = candidate.reviews.findLast(review=>review.verdict === 'Pass')
+      if (prior?.issues?.length) prompt += '\nPreserve unresolved advisory findings from the preceding review as evidence only: '+JSON.stringify(prior.issues)
       const receipt = readFileSync(ctx.store.artifact(classification.receipt))
       const verified = provisionDeliveryReceipt(docker,space.name,receipt)
       prompt += '\n\nVerified blocking review receipt '+classification.receipt+'\n'+verified.toString('utf8')

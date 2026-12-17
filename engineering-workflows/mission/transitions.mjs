@@ -342,6 +342,7 @@ function review(mission, text, store) {
       'Passing repair review requires explicit verification approval.')
   const reviewer = field(text,'Reviewer session',{optional:true})
   if (candidate.coder) {
+    requireInput(issues || trustedClassification(mission) || verdict === 'Blocked','Classify private review findings.')
     requireInput(reviewer && reviewer !== candidate.coder,'Review requires a distinct session.')
     requireInput(field(text,'Test evidence') === candidate.evidence,'Review must cite current test evidence.')
   }

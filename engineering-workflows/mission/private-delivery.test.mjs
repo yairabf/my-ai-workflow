@@ -111,9 +111,9 @@ test('required policy reconciliation retains configured and unreported host requ
     /Classic branch protection unavailable/)
 })
 
-for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
+for (const [dockerImage,deploy] of [[null,false],[null,true],[process.env.EW_PRIVATE_TEST_IMAGE,false]]) {
   test(dockerImage ? 'Docker delivery role receives a verified candidate after lost publication responses' :
-    'delivery reconciles lost responses with one branch and PR',{skip:dockerImage === undefined},async t=>{
+    deploy ? 'EW-14 merged deployment blocker recovers without another merge' : 'delivery reconciles lost responses with one branch and PR',{skip:dockerImage === undefined},async t=>{
     const root = mkdtempSync(join(tmpdir(),'ew-delivery-fixture-'))
     t.after(()=>rmSync(root,{recursive:true,force:true}))
     const checkout = join(root,'repo')
@@ -136,6 +136,9 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     const privateBranch = 'mission/101-25-1'
     const target = {remote:'origin',host:'github.com',repository,account:'fixture',connection:'cli',
       base:'main',ci:{mode:'blocking',checks:['Verify']},review:'skip'}
+    assert.throws(()=>saveDeliverySettings(checkout,{...target,completion:{mode:'deployment-required'}}),/completion mode/)
+    assert.equal(saveDeliverySettings(checkout,{...target,completion:{mode:'merge-only'}}).completion.mode,'merge-only')
+    if (deploy) target.completion={mode:'deployment-required',environment:'production',healthCheck:'Probe',appId:9}
     assert.throws(()=>saveDeliverySettings(checkout,{...target,ci:{...target.ci,repairLimit:-1}}),/Invalid delivery/)
     assert.equal(saveDeliverySettings(checkout,{...target,ci:{...target.ci,repairLimit:0}}).ci.repairLimit,0)
     saveDeliverySettings(checkout,target)
@@ -578,6 +581,7 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     liveHead = sha
     assert.deepEqual(await dispatch(),['regression','fixture'])
     if (!dockerImage) await exerciseCompletion({ctx,execute,git,upstream,url})
+    if (deploy) return
     const observationsBeforeNonBlocking = hostObservations
     target.ci.mode = 'non-blocking'
     saveDeliverySettings(checkout,target)
@@ -978,3 +982,27 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     })
   })
 }
+
+test('EW-14 require the latest successful deployment and a subsequent trusted health check',async()=>{
+  const {deploymentEvidence}=await import('./private-completion.mjs')
+  const sha='b'.repeat(40)
+  const policy={mode:'deployment-required',environment:'production',healthCheck:'Probe /ready',appId:9}
+  const merge={repository:'example/demo',projectId:101,mergeCommit:sha,mergedAt:'2026-01-01T01:00:00Z',completion:policy}
+  const deployment={id:8,environment:'production',sha,created_at:'2026-01-01T01:01:00Z'}
+  const status={id:10,state:'success',created_at:'2026-01-01T01:02:00Z'}
+  const check={id:11,name:policy.healthCheck,app:{id:9},status:'completed',conclusion:'success',head_sha:sha,
+    started_at:'2026-01-01T01:03:00Z',completed_at:'2026-01-01T01:04:00Z'}
+  const run=(changes={})=>{
+    const replies=[{id:101},[deployment],[status],{total_count:1,check_runs:[check]},[deployment],[status]]
+    Object.assign(replies,changes)
+    return deploymentEvidence(merge,()=>replies.shift())
+  }
+  assert.equal(deploymentEvidence({...merge,completion:{mode:'merge-only'}},()=>assert.fail('unexpected read')),undefined)
+  assert.equal(run().checkId,11)
+  for(const changes of [{0:{id:102}},{1:[]},{1:[{...deployment,sha:'other'}]},{1:[{...deployment,environment:'test'}]},
+    {2:[{...status,state:'pending'}]},{2:[{...status,environment:'staging'}]},{4:[{...deployment,id:42}]},{5:[{...status,state:'failure'}]}])
+    assert.throws(()=>run(changes))
+  for(const change of [{app:{id:1}},{head_sha:'other'},{name:'Verify'},{conclusion:'failure'},{status:'queued'},
+    {started_at:merge.mergedAt},{completed_at:null}])
+    assert.throws(()=>run({3:{total_count:1,check_runs:[{...check,...change}]}}))
+})

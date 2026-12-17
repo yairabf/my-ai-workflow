@@ -749,3 +749,7 @@ Private delivery captures the optional nonnegative integer ci.repairLimit from c
 ### EW-13 · Validate merge authority against the complete reviewed summary
 
 The merge guard compares the supplied summary with the current project policy, exact reviewed SHA, delivery, verification and regression evidence. A revoked grant requires a fresh exact-head human decision. A stale head or altered summary invalidates both paths.
+
+### EW-14 · Gate completion on configured deployment health
+
+Private completion always verifies the merged tree and post-merge regression. The optional completion policy defaults to merge-only. With deployment-required, the merged commit must match the latest successful deployment to the configured environment. A subsequent successful check must match the configured GitHub App, check name and merge SHA. Missing or failed health evidence leaves merged_deployment_blocked. Retry verification on the saved merge receipt without issuing a second merge.

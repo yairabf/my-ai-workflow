@@ -134,5 +134,5 @@ function checkRepairObservation(ctx,execute,candidate,observation) {
 export function privateStageFailure(error,action) {
   if (error instanceof ExternalRecovery || error.code==='pi_expired') return error
   return Object.assign(new Error(error.privateAction ?? action),{roleBlocked:true,resumeFrom:error.resumeFrom,
-    verificationFailure:error.verificationFailure,privateAction:error.privateAction ?? action})
+    deploymentBlocked:error.deploymentBlocked,verificationFailure:error.verificationFailure,privateAction:error.privateAction ?? action})
 }

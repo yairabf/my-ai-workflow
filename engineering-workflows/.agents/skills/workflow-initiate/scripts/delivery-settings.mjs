@@ -74,7 +74,17 @@ function validate(value) {
   if (['mcp','skill'].includes(connection) &&
       (typeof connectionRef !== 'string' || !/^[\w./ -]+$/.test(connectionRef)))
     throw new Error('Provide the nonsecret MCP name or installed skill path.')
-  return {remote,host,repository,account,connection,...(['mcp','skill'].includes(connection) ? {connectionRef} : {}),base,ci:{mode:ci.mode,checks:ci.checks,...(ci.repairLimit !== undefined && {repairLimit:ci.repairLimit})},review}
+  const completion = value.completion
+  if (completion !== undefined) {
+    const {mode,environment,healthCheck,appId} = completion ?? {}
+    const required = mode === 'deployment-required'
+    if ((!required && mode !== 'merge-only') ||
+        Object.keys(completion).some(key=>!(required ? ['mode','environment','healthCheck','appId'] : ['mode']).includes(key)) ||
+        required && (connection !== 'cli' || !Number.isSafeInteger(appId) || appId < 1 ||
+          ![environment,healthCheck].every(name=>typeof name === 'string' && name.trim() && name === name.trim())))
+      throw new Error('Confirm completion mode, deployment environment, health check and GitHub App ID.')
+  }
+  return {remote,host,repository,account,connection,...(['mcp','skill'].includes(connection) ? {connectionRef} : {}),base,ci:{mode:ci.mode,checks:ci.checks,...(ci.repairLimit !== undefined && {repairLimit:ci.repairLimit})},review,...(completion && {completion})}
 }
 
 export function deliveryEligibility(mission, policy) {

@@ -128,7 +128,7 @@ function catalog(store,config) {
     if (m.stage === 'delivered' && config.adapter === 'direct-docker-pi-private' &&
         mergeState(store,m)?.merge && !completion(store,m)) {
       const worker = checkpoint && readWorkerCheckpoint(config,store,job).data
-      record.stage = worker?.verificationFailed ? 'merged_verification_failed' : 'merged_pending_verification'
+      record.stage = worker?.deploymentBlocked ? 'merged_deployment_blocked' : worker?.verificationFailed ? 'merged_verification_failed' : 'merged_pending_verification'
     }
     records.push(record)
     byStart.set(first,record)

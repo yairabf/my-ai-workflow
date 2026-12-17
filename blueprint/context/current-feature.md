@@ -15,6 +15,8 @@
 
 [EW-02 through EW-10](../../docs/ew-planning-review.md) add the A1 retry and A2 review cases. Features 38–46 are staged on separate branches pending review. The historical comparison for Feature 37 remains open.
 
+[EW-11 through EW-14](../../docs/ew-delivery.md) cover Milestone C delivery policies and offline cases. Features 47–50 are staged for review.
+
 ## Verification
 
 Run `node --test --test-name-pattern EW-01 engineering-workflows/mission/mission-controller.test.mjs`

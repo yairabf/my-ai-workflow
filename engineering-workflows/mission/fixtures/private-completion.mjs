@@ -68,7 +68,18 @@ export async function exerciseCompletion({ctx,execute,git,upstream,url}) {
   const path = join(store.root,'job-101-25-1.json')
   let writes = 0, attempts = 0, mergeCommit, conflict = false, race = false
   let squashAllowed = true
+  const deploy=ctx.settings.settings.completion?.mode === 'deployment-required'
+  let healthy=false
   const remote = (bin,args,options)=>{
+    if (bin==='gh' && args[1]?.includes('/deployments?')) {
+      assert.ok(deploy)
+      return JSON.stringify([{id:8,environment:'production',sha:mergeCommit,created_at:'2026-12-13T01:00:00Z'}])
+    }
+    if (bin==='gh' && args[1]?.includes('/deployments/8/statuses?'))
+      return JSON.stringify([{id:10,state:'success',created_at:'2026-12-13T01:01:00Z'}])
+    if (bin==='gh' && args[1]?.startsWith('repos/'+repository+'/commits/'+mergeCommit+'/check-runs?'))
+      return JSON.stringify({total_count:1,check_runs:[{id:11,app:{id:9},name:'Probe',head_sha:mergeCommit,
+        status:'completed',conclusion:healthy?'success':'failure',started_at:'2026-12-13T01:02:00Z',completed_at:'2026-12-13T01:03:00Z'}]})
     if (bin==='gh' && args[1]==='repos/'+repository) {
       const repo = JSON.parse(execute(bin,args,options))
       return JSON.stringify({...repo,allow_squash_merge:squashAllowed})
@@ -190,6 +201,15 @@ export async function exerciseCompletion({ctx,execute,git,upstream,url}) {
   assert.equal(failed.mergeReceipt,pending.mergeReceipt)
   assert.equal(failed.completion,null)
   retry(failed)
+  if (deploy) {
+    const blocked=await step()
+    assert.equal(blocked.stage,'merged_deployment_blocked',JSON.stringify(blocked.worker))
+    assert.equal(blocked.completion,null)
+    assert.equal(blocked.mergeCommit,mergeCommit)
+    assert.equal(writes,1)
+    healthy=true
+    retry(blocked)
+  }
   const verified = await step()
   assert.equal(verified.verification.postMerge,'verified',JSON.stringify(verified.worker))
   assert.equal(verified.completion.head,head)
@@ -199,7 +219,8 @@ export async function exerciseCompletion({ctx,execute,git,upstream,url}) {
   const {execution} = JSON.parse(verified.completion.markdown)
   const artifact = clientCall(config,false,'get_mission_artifact',{missionId:verified.missionId,artifactId:execution})
   assert.equal(JSON.parse(artifact.markdown).execution.cleaned,true)
-  assert.equal(attempts,2)
+  if (deploy) assert.equal(JSON.parse(verified.completion.markdown).deployment.checkId,11)
+  assert.equal(attempts,deploy?3:2)
   assert.equal(writes,1)
   saveRecipe(checkout,original.recipe.recipe)
   git('checkout','--detach',upstream)

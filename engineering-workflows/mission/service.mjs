@@ -162,7 +162,7 @@ function validCheckpointFields(data) {
     optional('failureId',value=>typeof value==='string' && /^[a-zA-Z0-9_-]+$/.test(value)) &&
     optional('failures',nonnegativeInteger) && optional('nextAttempt',nonnegativeInteger) &&
     ['startedAt','finishedAt'].every(field=>optional(field,checkpointTime)) &&
-    ['roleBlocked','deliveryRefreshBlocked','verificationFailed','externalBlocked'].every(field=>optional(field,value=>typeof value==='boolean')) &&
+    ['roleBlocked','deliveryRefreshBlocked','verificationFailed','deploymentBlocked','externalBlocked'].every(field=>optional(field,value=>typeof value==='boolean')) &&
     optional('externalOperation',value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value)) &&
     optional('preparationBlocker',value=>typeof value==='string') &&
     (!data.owner || (data.startedAt && !data.finishedAt && !data.failureId && !data.roleBlocked)) &&
@@ -449,7 +449,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
         status.mergeCommit = merged.merge.mergeCommit
         status.verification.postMerge = status.completion ? 'verified' :
           diagnostic.revision === found.revision && diagnostic.verificationFailed ?
-            'merged_verification_failed' : 'merged_pending_verification'
+            (diagnostic.deploymentBlocked ? 'merged_deployment_blocked' : 'merged_verification_failed') : 'merged_pending_verification'
         if (!status.completion) {
           status.stage = status.verification.postMerge
           status.nextAction = 'Verify the complete regression recipe on '+status.mergeCommit+'.'
@@ -811,6 +811,7 @@ function tickMission(config,{store:sharedStore,mission,revision},execute,dispatc
       if (privatePi(config) && postPlan) {
         if (mergeState(store,mission)?.merge) {
           failureRecord.verificationFailed = true
+          if (error.deploymentBlocked) failureRecord.deploymentBlocked = true
           failureRecord.verificationFailure = error.verificationFailure
         }
         failureRecord.error = error.privateAction ?? 'Check the private handoff and current mission revision.'

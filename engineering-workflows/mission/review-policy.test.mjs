@@ -62,6 +62,14 @@ function assess(m,items,outcome='Changes requested') {
   submit(m,'review',verdict(m,outcome,'**Review findings:** '+JSON.stringify(items)+'\n**Repair focus:** '+JSON.stringify(focus)))
 }
 
+test('Blocked review retains confirmed blockers until evidence becomes available',()=>{
+  const m=setup()
+  code(m)
+  submit(m,'review',verdict(m,'Blocked','**Review findings:** '+JSON.stringify([blocking])))
+  assert.equal(m.stage,'review-blocked')
+  assert.deepEqual(m.candidates[0].reviews[0].issues,[blocking])
+})
+
 test('EW-05 mixed findings block approval and preserve advisories',()=>{
   const m=setup()
   code(m)
@@ -236,7 +244,7 @@ test('EW-12 CI reservations are independent, deduplicated and capped by policy',
   zero.delivery.at(-1).ciRepairLimit=0
   diagnose(zero,'Product')
   assert.equal(zero.stage,'repair')
-  assert.equal(zero.ciRepairRuns.length,0)
+  assert.deepEqual(zero.ciRepairRuns,[{round:zero.round,run:digest('refreshed')}])
   fail('first')
   assert.equal(m.stage,'repair')
   assert.equal(m.ciRepairRuns.length,1)

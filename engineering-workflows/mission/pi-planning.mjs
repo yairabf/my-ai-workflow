@@ -85,7 +85,7 @@ export async function planStage(config, mission, store, owner, revision, cleanup
     'Return the completed Markdown document or BLOCKED with the reason. Inspect /workspace read-only. Base '+base,
     'Use the exact template headings and labels. Return only Markdown, without a surrounding code fence.',
     investigating ? 'Under ## Verified findings start each finding with "- **Finding:** " followed by "  - **Evidence:** ". Include the full base SHA in Repository context.'
-      : 'Include **Required unit tests:** with a JSON array of exact shell commands under Verification. Use [] only when no unit tests apply. Under ## Mission and evidence cite the exact brief filename. In ## Human approval include one line exactly "**Decision:** Pending".',
+      : 'Include **Required unit tests:** with a JSON array of exact shell commands under Verification. The checkout is read-only at /workspace and networking is disabled. Use temporary paths for output and caches. Use [] only when no unit tests apply. Under ## Mission and evidence cite the exact brief filename. In ## Human approval include one line exactly "**Decision:** Pending".',
     'For every verified finding, write exactly one Evidence line. After **Evidence:** use exactly file `path` lines 1-3 (substitute real repository-relative path and lines), or observation N, exit X, output "exact excerpt" using an Observation number returned by your tool. Put all explanation in Finding or Planning impact.',
     'Verified GitHub issue snapshot (live at preparation):\n'+issue,readFileSync(store.artifact(mission.file),'utf8'),mission.brief ?? '',brief].join('\n\n')
   const planned = owner && 'planning-'+mission.startedRevision+'-'+revision+'.json'

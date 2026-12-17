@@ -252,10 +252,10 @@ function candidate(mission, text, store, repair) {
   const verification = populatedSection(text, 'Verification')
   const coder = field(text,'Coder session',{optional:true})
   const required = mission.plans.at(-1).requiredTests ?? []
-  if (coder || previous?.coder) {
+  if (coder || previous?.coder || required.length) {
     let tests
     try { tests = JSON.parse(verification.split('\n')[0]) } catch { /* rejected below */ }
-    requireInput(coder && Array.isArray(tests) && tests.length && tests.every(test =>
+    requireInput((coder || !previous?.coder && !mission.privatePlan) && Array.isArray(tests) && tests.length && tests.every(test =>
       test?.sha === commit && test.exit === 0 && typeof test.command === 'string' && test.command.trim() &&
       test.commandDigest === digest(test.command) && /^[a-f0-9]{64}$/.test(test.outputDigest)) &&
       required.every(command=>tests.some(test=>test.command === command)),
@@ -309,7 +309,7 @@ function reviewFindings(text,verdict) {
     ['blocking','non-blocking'].includes(item.severity)) &&
     new Set(items.map(item=>item.id)).size === items.length,'Invalid review findings.')
   const blocking = items.some(item=>item.severity === 'blocking')
-  requireInput(blocking === (verdict === 'Changes requested'),
+  requireInput(verdict === 'Blocked' || blocking === (verdict === 'Changes requested'),
     'Review findings must match the verdict. Blocking findings require changes.')
   return items.map(({id,severity})=>({id,severity}))
 }
@@ -318,7 +318,7 @@ export function pendingAdvisories(mission) {
   for (const candidate of mission.candidates.slice().reverse()) {
     const prior = candidate.reviews.findLast(item=>item.issues)
     if (prior) return prior.issues.filter(item=>item.severity === 'non-blocking')
-    if (!candidate.round) break
+    // Replacements and changed PR heads may also have round zero.
   }
   return []
 }
@@ -353,7 +353,7 @@ function review(mission, text, store) {
       'Resolution must cite an outstanding advisory reference.')
     const retained = pending.filter(item=>!resolved.includes(digest(item.id)) &&
       !issues?.some(current=>current.id === item.id))
-    if (retained.length) issues = [...(issues ?? []),...retained]
+    if (retained.length || resolved.length) issues = [...(issues ?? []),...retained]
   }
   if (verdict !== 'Blocked') {
     populatedSection(text, 'Acceptance criteria')

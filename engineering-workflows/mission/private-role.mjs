@@ -1,8 +1,9 @@
 import {pendingAdvisories} from './transitions.mjs'
+import {randomUUID} from 'node:crypto'
 import {ExternalRecovery} from './recovery-state.mjs'
 import {parseRegressionEvidence} from './regression.mjs'
 import {execFileSync} from 'node:child_process'
-import {existsSync,mkdirSync,readFileSync,readdirSync,realpathSync} from 'node:fs'
+import {existsSync,mkdirSync,renameSync,readFileSync,readdirSync,realpathSync} from 'node:fs'
 import {join} from 'node:path'
 import {roleInputs} from '../builder/mission-role.mjs'
 import {roleSession} from '../builder/role-session.mjs'
@@ -476,6 +477,12 @@ export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspa
       record(structuredClone(mission),...payload,store)
       return payload
     }
+    if (role === 'review' && mission.candidates.at(-1).coder &&
+        (!field(document,'Reviewer session',{optional:true}) || !field(document,'Test evidence',{optional:true}))) {
+      // The old report cannot attest to a comparison the reviewer never performed.
+      renameSync(saved,saved+'.superseded-'+randomUUID())
+      return runPrivateRole({...ctx,resumeFrom:undefined},launch,createWorkspace)
+    }
     return [kind,document]
   }
   const previous=mission.candidates.at(-1)
@@ -506,6 +513,11 @@ export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspa
       'The saved role output does not match the interrupted workspace.')
     ctx.guard()
     if (!write) snapshot(root,head)
+    if (role === 'review' && previous.coder && !field(output,'Test evidence',{optional:true})) {
+      teardown(space,receipt,true)
+      renameSync(pending,pending+'.superseded-'+randomUUID())
+      return runPrivateRole({...ctx,resumeFrom:undefined},launch,createWorkspace)
+    }
     const payload=rolePayload(ctx,space,output,root,head,branch,receipt)
     publishRoleResult(ctx,root,receipt,payload)
     teardown(space,receipt,true)

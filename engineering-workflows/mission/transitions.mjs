@@ -193,11 +193,11 @@ export function currentDeliveryDiagnosis(mission) {
 }
 
 export function freshCoderRequest(mission) {
-  if (mission.stage !== 'repair') return null
+  if (!['repair','repair-paused'].includes(mission.stage)) return null
   const candidate = mission.candidates.at(-1)
   const review = candidate.reviews.at(-1)
-  const decision = mission.notes.at(-1)
-  if (decision?.decision === 'redirect' && decision.repair === review?.file)
+  const decision = mission.notes.findLast(note=>note.decision && note.round === mission.round)
+  if (decision?.decision === 'redirect' && candidate.reviews.some(item=>item.file === decision.repair))
     return {plan:mission.plans.at(-1).approved,candidate:candidate.sha,review:review.file,findings:review.issues}
   if (mission.candidates.length < 5) return null
   const signature = item => {
@@ -277,7 +277,7 @@ export function needsRepairDiagnosis(mission) {
 
 function candidate(mission, text, store, repair) {
   const previous = mission.candidates.at(-1)
-  const replacing = ['review', 'review-blocked'].includes(mission.stage)
+  const replacing = !mission.repairRefresh && ['review', 'review-blocked'].includes(mission.stage)
   const stages = repair ? ['repair'] : ['implementation', 'delivery', 'delivery-head-changed', 'delivered']
   if (replacing && repair === Boolean(previous.round)) stages.push('review', 'review-blocked')
   atStage(mission, repair ? 'repair' : 'candidate', ...stages)
@@ -290,10 +290,10 @@ function candidate(mission, text, store, repair) {
   }
   const verification = populatedSection(text, 'Verification')
   const coder = field(text,'Coder session',{optional:true})
-  if (freshCoderRequest(mission) && previous.coder)
-    requireInput(coder !== previous.coder,'Stalled review requires a fresh coder session.')
+  if (freshCoderRequest(mission))
+    requireInput(coder && !mission.candidates.some(item=>item.coder === coder),'Stalled review requires a fresh coder session.')
   const required = mission.plans.at(-1).requiredTests ?? []
-  if (coder || previous?.coder || required.length) {
+  if (coder || previous?.coder) {
     let tests
     try { tests = JSON.parse(verification.split('\n')[0]) } catch { /* rejected below */ }
     requireInput(coder && Array.isArray(tests) && tests.length && tests.every(test =>
@@ -336,8 +336,8 @@ function candidate(mission, text, store, repair) {
   requireInput(paths === undefined || repair && Array.isArray(repairPaths) && repairPaths.every(path=>typeof path === 'string' && path),
     'Invalid changed repair paths.')
   if (repairPaths || verificationChanges.length) populatedSection(text,'Verification justification')
-  const reviewCorrection = repair && (replacing ? previous.reviewCorrection : previous.repairFailure === 'advisory' ||
-    previous.repairFailure === 'review' && previous.reviews.at(-1)?.issues && !trustedClassification(mission))
+  const reviewCorrection = repair && (replacing ? previous.reviewCorrection : (!previous.round || previous.reviewCorrection) && (previous.repairFailure === 'advisory' ||
+    previous.repairFailure === 'review' && previous.reviews.at(-1)?.issues && !trustedClassification(mission)))
   mission.candidates.push({ ...(reviewCorrection && {reviewCorrection:true}), ...(coder && {coder}), ...(repairPaths && {repairPaths}), ...(verificationChanges.length && {verificationChanges}), sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
   mission.stage = 'review'
 }

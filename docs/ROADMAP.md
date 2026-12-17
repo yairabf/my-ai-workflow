@@ -1,6 +1,6 @@
 # Engineering Workflows roadmap
 
-Use the [1.3.9 handoff](ew-1.3.9-handoff.md) for host integration. The EW-01 historical comparison remains open. This repository owns reusable workflow behavior. Keep standalone use independent of FlowRail and keep Docker provisioning, host credentials and remote monitoring in the host.
+Use the [1.3.9 handoff](ew-1.3.9-handoff.md) for host integration. The EW-01 historical comparison is complete; see the [historical baseline audit](ew-1.3.9-handoff.md#historical-baseline-audit--17-december-2026). EW-01–14 have repository-level verification evidence; Feature 36 remains the live integrated acceptance gate. This repository owns reusable workflow behavior. Keep standalone use independent of FlowRail and keep Docker provisioning, host credentials and remote monitoring in the host.
 
 ## Product milestones and ownership
 

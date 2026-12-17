@@ -27,7 +27,7 @@ In a separate host checkout with the proposed pin, pass that directory to the lo
 node --input-type=module -e 'import {loadPack} from "./src/workflow-pack.mjs"; console.log(Object.keys(await loadPack(process.argv[1])))' "$pack"
 ```
 
-A temporary copy of the loader with only the three pin values changed loaded all six required functions. The host repository and its pin remain unchanged.
+A temporary copy of the loader with only the three pin values changed loaded all six required functions. At the time of this handoff, the host repository and its pin remained unchanged. FlowRail subsequently added a separately tested 1.3.9 integration branch; host main retains 1.3.7.
 
 ## Evidence and replay
 
@@ -52,4 +52,18 @@ Keep the previous runtime and mission store together. Snapshot the store before 
 
 Keep active missions on their original compatible runtime. If compatibility is uncertain, stop dispatch and preserve the store and receipts. Reconcile external effects before restoring a snapshot. Restore the previous pin only with compatible state. Never replay a merge from an older snapshot.
 
-The historical host pin references `e1081dde38439c9174d3c1c69ba94f8f286088c0` with pack digest `a1da20410fcc7a3a4ae54c6326b91d108aa5d69d1f77203cc033e68853f7da96`. GitHub could not resolve that commit. Public npm 1.3.7 identifies source `aee46a15e79676894aa95f25a45ed794618cbcba`. EW-01 still needs the original operator pack verified against the historical digest before comparing mixed current and stale brief citations.
+The historical host pin references `e1081dde38439c9174d3c1c69ba94f8f286088c0` with pack digest `a1da20410fcc7a3a4ae54c6326b91d108aa5d69d1f77203cc033e68853f7da96`. GitHub could not resolve that commit. Public npm 1.3.7 identifies source `aee46a15e79676894aa95f25a45ed794618cbcba`. The remote historical source revision remains unavailable, but the exact historical pack is now verified locally.
+
+## Historical baseline audit · 17 December 2026
+
+The local historical source pack was independently verified against the exact FlowRail SHA-256 pin. The same six cases reproduced rejection of empty investigation findings, missing citations, stale-only citations and empty criteria on both versions; only 1.3.7 accepted mixed current/stale citations. 1.3.9 rejects the mixed case and accepts the valid current-brief plan. The candidate/current source code is identical (the later main commits changed documentation only).
+
+| Artifact handoff | Historical 1.3.7 | Candidate 1.3.9 |
+| --- | --- | --- |
+| Empty investigation findings | Rejected | Rejected |
+| Missing or stale-only brief | Rejected | Rejected |
+| Current plus stale brief | Accepted | Rejected |
+| Missing acceptance criteria | Rejected | Rejected |
+| Current brief and populated criteria | Accepted | Accepted |
+
+The pinned-source comparison ran against disposable EW stores, and the current EW-01 native regression verifies stale plan approval rejection. 33 selected EW tests passed, zero failed/skipped; the exact current `.github/scripts/engineering-verify` script also passed on an isolated Git snapshot of the verified source pack. The archive-based audit is not a live Windows, provider, or production acceptance run. EW-01 can be checked off; Feature 36 stays open. See the [FlowRail A1 comparison](https://github.com/yairabf/FlowRail/blob/04e0ed90fcf323755903d462906d6e76ad7c12a4/docs/ew-1.3.9-integration.md) and [A2 integration](https://github.com/yairabf/FlowRail/blob/04e0ed90fcf323755903d462906d6e76ad7c12a4/docs/ew-1.3.9-a2.md).

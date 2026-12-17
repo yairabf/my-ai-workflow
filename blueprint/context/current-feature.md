@@ -1,6 +1,6 @@
 # Feature 37 · EW-01 · Validate investigation and plan artifacts
 
-**Status** Released in [1.3.9](../../docs/ew-1.3.9-handoff.md). Historical comparison pending.
+**Status** Released in [1.3.9](../../docs/ew-1.3.9-handoff.md). Historical comparison complete; repository task verified. Feature 36 remains open.
 
 ## Scope and acceptance criteria
 
@@ -24,5 +24,4 @@ for the offline A1 planning case. Run the full controller suite and
 
 At `ee1f2bf`, the controller accepted mixed current and stale brief citations.
 The regression test reproduced this before the fix. The historical package at
-`e1081dd` was unavailable from the remote. The baseline package digest differed
-from the recorded pin, so the historical result remains unverified.
+`e1081dd` remains unavailable from the remote, but the locally retained operator pack matched the exact historical digest. The six-case comparison confirmed that 1.3.7 accepted mixed current and stale brief citations, while 1.3.9 rejects them. Both reject missing/stale-only citations and empty required sections. The 33 selected EW tests and the current `engineering-verify` script passed on the verified source snapshot. See the [historical baseline audit](../../docs/ew-1.3.9-handoff.md#historical-baseline-audit--17-december-2026).

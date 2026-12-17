@@ -324,6 +324,11 @@ function review(mission, text, store) {
   if (verdict === 'Pass' && (candidate.repairPaths || candidate.verificationChanges?.length))
     requireInput(field(text,'Verification changes') === 'Approved',
       'Passing repair review requires explicit verification approval.')
+  const reviewer = field(text,'Reviewer session',{optional:true})
+  if (candidate.coder) {
+    requireInput(reviewer && reviewer !== candidate.coder,'Review requires a distinct session.')
+    requireInput(field(text,'Test evidence') === candidate.evidence,'Review must cite current test evidence.')
+  }
   const file = store.saveArtifact('review', text)
   requireInput(verdict === 'Blocked' || !candidate.reviews.some((review) => review.file === file),
     'This review was already saved. Run status.')
@@ -347,7 +352,7 @@ function review(mission, text, store) {
   }
   const repairFocus = verdict === 'Changes requested'
     ? parseRepairFocus(text,false,{optional:true}) : undefined
-  candidate.reviews.push({ file, verdict, ...(repairFocus && {repairFocus}), ...(failure && {deliveryFailure:failure.id,failureClassification,
+  candidate.reviews.push({ file, verdict, ...(reviewer && {reviewer}), ...(repairFocus && {repairFocus}), ...(failure && {deliveryFailure:failure.id,failureClassification,
     ...(failure.runEvidence && {deliveryRunEvidence:failure.runEvidence})}),
     ...(summaries.length ? {classification:observation.advisoryEvidence,
       ...(failure?.blockingEvidence && {blockingClassification:failure.blockingEvidence})} : {}),

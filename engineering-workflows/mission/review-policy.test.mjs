@@ -35,3 +35,20 @@ test('EW-03 reject absent, failed, tampered and stale private test results',()=>
   code(m)
   assert.equal(m.stage,'review')
 })
+
+function verdict(m,outcome='Pass',extra='') {
+  const candidate=m.candidates.at(-1)
+  const details=candidate.round?'## Repair review\n'+candidate.file+' '+candidate.requestedBy.file:''
+  return review(approved,candidate.sha,outcome+' - inspection',details)+
+    '\n**Reviewer session:** reviewer\n**Test evidence:** '+candidate.evidence+'\n'+extra
+}
+
+test('EW-04 review binds distinct session, plan, candidate and checks',()=>{
+  const m=setup()
+  code(m)
+  const text=verdict(m)
+  for(const value of ['reviewer',approved,commits[0],m.candidates[0].evidence])
+    assert.throws(()=>submit(m,'review',text.replace(value,value==='reviewer'?'coder':'wrong')))
+  submit(m,'review',text)
+  assert.equal(m.stage,'delivery')
+})

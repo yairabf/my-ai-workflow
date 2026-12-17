@@ -709,3 +709,7 @@ A planning worker that returns without advancing the revision counts as a failed
 ### EW-03 · Bind private test results to the candidate
 
 The supervisor replays the submitted verification commands on a clean candidate and retains earlier commands on repair. Private handoffs identify the coder session and require a nonempty result array with the exact SHA, command digest, output digest and zero exit per command. Reviewers check command coverage against the plan. Existing manual Markdown handoffs remain supported.
+
+### EW-04 · Verify independent private review
+
+The supervisor stamps the reviewer session from the role receipt. The reviewer must cite the exact checks artifact for the candidate and compare coverage with the approved plan. A coder cannot review their own handoff in the same session. The controller retains the session on the review.

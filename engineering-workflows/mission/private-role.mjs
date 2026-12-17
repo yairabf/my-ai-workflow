@@ -186,6 +186,9 @@ export function promptFor(ctx,role,branch,head) {
       '**Target and base:** '+mission.repository,'**Base branch:** '+mission.ready.base,
       '**Base commit:** '+base,'**Candidate:** '+head,
       'Use **Verdict:** Pass - reason, Changes requested - reason, or Blocked - reason. Use ## Repair review for revised candidates.')
+    if (mission.candidates.at(-1).coder) contract.push(
+      'Compare every required test in the approved plan against the saved results for this SHA. Reject missing coverage. Cite the checks on their own line:',
+      '**Test evidence:** '+mission.candidates.at(-1).evidence)
     contract.push('For Changes requested, include **Repair focus:** followed by JSON {"criterion":1,"step":1,"reproduction":"inspection","path":"src/cli.mjs","line":24,"observed":"rejects input","expected":"accepts input"}. Use the exact tracked source location on the reviewed candidate, and use one-based criterion and failing step positions.',
       'For distinct corrections, return a JSON array of these objects. Use inspection for a defect demonstrated by reading the candidate. Use approved-verification for a reproduced failure. Select observed and expected behaviors from '+repairBehaviors.join(', ')+'. Keep raw logs, credentials and host paths out of this field.')
     const classification = trustedClassification(mission)
@@ -320,6 +323,8 @@ function rolePayload(ctx,space,output,root,head,branch,receipt) {
   if (receipt.role==='implement') return candidate(ctx,space,output,root,head,branch,receipt)
   requireInput(field(output,'Candidate')===head,'Review subject differs.')
   if (receipt.role==='review') {
+    requireInput(receipt.owner !== ctx.mission.candidates.at(-1).coder,'Review requires a distinct session.')
+    output += '\n**Reviewer session:** '+receipt.owner
     requireInput(field(output,'Base commit')===ctx.base,'Review base differs.')
     if (receipt.repairFocusRequired && requestsChanges(output))
       parseRepairFocus(output,receipt.repairFocusLocationRequired === true)

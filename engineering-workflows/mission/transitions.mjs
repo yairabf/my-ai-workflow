@@ -391,14 +391,13 @@ function review(mission, text, store) {
   }
   const repairFocus = verdict === 'Changes requested' || issues?.length
     ? parseRepairFocus(text,false,{optional:true}) : undefined
-  if (verdict === 'Pass' && issues?.length && !trustedClassification(mission) &&
-      (mission.advisoryRounds ?? 0) < 2) parseRepairFocus(text,true)
+  const actionable = repairFocus && [repairFocus].flat().every(item=>item.path)
   candidate.reviews.push({ file, verdict, ...(issues && {issues}), ...(reviewer && {reviewer}), ...(repairFocus && {repairFocus}), ...(failure && {deliveryFailure:failure.id,failureClassification,
     ...(failure.runEvidence && {deliveryRunEvidence:failure.runEvidence})}),
     ...(summaries.length ? {classification:observation.advisoryEvidence,
       ...(failure?.blockingEvidence && {blockingClassification:failure.blockingEvidence})} : {}),
     ...(findings.length ? {findings, observation: mission.delivery.at(-1).file} : {}) })
-  if (verdict === 'Pass' && issues?.length && !trustedClassification(mission) &&
+  if (verdict === 'Pass' && actionable && issues?.length && !trustedClassification(mission) &&
       (mission.advisoryRounds ?? 0) < 2) {
     mission.advisoryRounds = (mission.advisoryRounds ?? 0) + 1
     mission.reviewRounds = (mission.reviewRounds ?? 0) + 1

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {record,remainingRepairs} from './transitions.mjs'
+import {record,remainingRepairs,freshCoderRequest} from './transitions.mjs'
 import {digest} from './store.mjs'
 import {issue,implementation,review,commits} from './fixtures/mission-fixture.mjs'
 
@@ -80,4 +80,21 @@ test('EW-06 two advisory corrections preserve the third advisory without consumi
   }
   assert.equal(m.round,2)
   assert.deepEqual(m.candidates.at(-1).reviews[0].issues,[advisory])
+})
+
+test('EW-07 request a fresh session only after five unchanged blocking sets',()=>{
+  const m=setup()
+  for(let i=0;i<5;i++) {
+    code(m,commits[i])
+    assess(m,[blocking])
+    if(m.stage==='repair-paused') submit(m,'continue','## Resolution\nContinue inspection.')
+    if(i<4) assert.equal(freshCoderRequest(m),null)
+    else {
+      assert.deepEqual(freshCoderRequest(m),{plan:approved,candidate:commits[i],
+        review:m.candidates[i].reviews[0].file,findings:[blocking]})
+      const progress=structuredClone(m)
+      progress.candidates[3].reviews[0].issues.push({...blocking,id:'resolved'})
+      assert.equal(freshCoderRequest(progress),null)
+    }
+  }
 })

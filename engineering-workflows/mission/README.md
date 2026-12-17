@@ -721,3 +721,7 @@ Use **Review findings:** with a JSON array of unique stable IDs and severities, 
 ### EW-06 · Bound advisory corrections
 
 A passing review with non-blocking suggestions requests at most two correction rounds. Keep stable descriptive IDs for the repair session. The third passing review retains unresolved suggestions and advances to delivery. The review history remains available on earlier candidates. CI and worker retries have separate budgets.
+
+### EW-07 · Request a fresh coder after repeated blocking findings
+
+Five consecutive candidates with identical sets of blocking IDs trigger one freshCoder request in repair status and private handoff. The request includes the approved plan, candidate, review and findings. A changed blocking set starts a new streak. A fresh session must have a different owner from the previous coder.

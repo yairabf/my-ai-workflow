@@ -4,7 +4,7 @@ import { changeMission, findMission, identity } from './controller.mjs'
 import { InputError, normalizeMarkdown, openStore } from './store.mjs'
 import { join } from 'node:path'
 import { nextAction } from './status.mjs'
-import { currentDeliveryDiagnosis, remainingRepairs, repairPause } from './transitions.mjs'
+import { freshCoderRequest, currentDeliveryDiagnosis, remainingRepairs, repairPause } from './transitions.mjs'
 
 const pack = realpathSync(fileURLToPath(new URL('../../', import.meta.url)))
 const ticket = {
@@ -77,6 +77,7 @@ export function statusFor(store,{mission,revision},current,scope) {
     planFile: plan?.file ?? null,
     approvedPlan: plan?.approved ?? null,
     repair: {
+      freshCoder: freshCoderRequest(mission),
       number: mission.round ?? 0,
       remainingAutomaticAttempts: remainingRepairs(mission),
       classification,

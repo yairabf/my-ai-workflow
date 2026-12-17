@@ -192,6 +192,21 @@ export function currentDeliveryDiagnosis(mission) {
   return {failure:delivery.failure, classification:diagnosed ? review.failureClassification : 'Ambiguous'}
 }
 
+export function freshCoderRequest(mission) {
+  if (mission.stage !== 'repair' || mission.candidates.length < 5) return null
+  const candidate = mission.candidates.at(-1)
+  const review = candidate.reviews.at(-1)
+  const signature = item => {
+    if (item.repairFailure !== 'review') return ''
+    return item.reviews.at(-1)?.issues?.filter(issue=>issue.severity === 'blocking')
+      .map(issue=>issue.id).sort().join(',') ?? ''
+  }
+  const current = signature(candidate)
+  if (!current || !mission.candidates.slice(-5).every(item=>signature(item) === current) ||
+      mission.candidates.length > 5 && signature(mission.candidates.at(-6)) === current) return null
+  return {plan:mission.plans.at(-1).approved,candidate:candidate.sha,review:review.file,findings:review.issues}
+}
+
 export const remainingRepairs = mission => Math.max(0, 2 - (mission.round ?? 0) + (mission.reviewRounds ?? 0))
 
 function requestRepair(mission, candidate, source) {
@@ -251,6 +266,8 @@ function candidate(mission, text, store, repair) {
   }
   const verification = populatedSection(text, 'Verification')
   const coder = field(text,'Coder session',{optional:true})
+  if (freshCoderRequest(mission) && previous.coder)
+    requireInput(coder !== previous.coder,'Stalled review requires a fresh coder session.')
   const required = mission.plans.at(-1).requiredTests ?? []
   if (coder || previous?.coder || required.length) {
     let tests

@@ -7,7 +7,7 @@ import {roleInputs} from '../builder/mission-role.mjs'
 import {roleSession} from '../builder/role-session.mjs'
 import {sourceRoot} from '../install.mjs'
 import {issueUrl} from '../builder-project.mjs'
-import {currentDeliveryDiagnosis,field,observedBlockingFindings,parseRepairFocus,populatedSection,repairBehaviors,repairEvidence,record,remainingRepairs,trustedClassification} from './transitions.mjs'
+import {freshCoderRequest,currentDeliveryDiagnosis,field,observedBlockingFindings,parseRepairFocus,populatedSection,repairBehaviors,repairEvidence,record,remainingRepairs,trustedClassification} from './transitions.mjs'
 import {providerOptions} from './pi-runtime.mjs'
 import {stageProvider} from './pi-planning.mjs'
 import {basePack,workspace,docker,checkpoint,snapshot} from './private-workspace.mjs'
@@ -129,6 +129,7 @@ export function repairContext(mission) {
     repair:mission.round, remainingAutomaticRepairs:remainingRepairs(mission), candidate:current.sha,
     failureSource:current.repairFailure,
     reviewFindings:review?.issues,
+    freshCoder:freshCoderRequest(mission),
     failedChecks:checks.map((check,index)=>({step:index+1,
       ...(configured.has(check.name) && {name:check.name}),
       results:check.results.filter(result=>results.has(result))})),
@@ -460,6 +461,8 @@ export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspa
   }
   const previous=mission.candidates.at(-1)
   const head=previous?.sha ?? base
+  if (write && freshCoderRequest(mission))
+    requireInput(owner !== previous.coder,'Stalled review requires a fresh coder session.')
   const verified=write && recoveredCandidate(ctx,root,head,branch)
   if (verified) {
     publishRoleResult(ctx,root,verified.saved,verified.payload)

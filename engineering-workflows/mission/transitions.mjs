@@ -211,7 +211,7 @@ export const remainingRepairs = mission => Math.max(0, 2 - (mission.round ?? 0) 
 
 function requestRepair(mission, candidate, source) {
   candidate.repairFailure = source
-  if (candidate.round && !candidate.failedRepair) {
+  if (candidate.round && !candidate.advisoryCorrection && !candidate.failedRepair) {
     candidate.failedRepair = true
     mission.failedRepairs++
   }
@@ -269,7 +269,7 @@ function candidate(mission, text, store, repair) {
   if (freshCoderRequest(mission) && previous.coder)
     requireInput(coder !== previous.coder,'Stalled review requires a fresh coder session.')
   const required = mission.plans.at(-1).requiredTests ?? []
-  if (coder || previous?.coder || required.length) {
+  if (coder || previous?.coder) {
     let tests
     try { tests = JSON.parse(verification.split('\n')[0]) } catch { /* rejected below */ }
     requireInput(coder && Array.isArray(tests) && tests.length && tests.every(test =>
@@ -312,7 +312,8 @@ function candidate(mission, text, store, repair) {
   requireInput(paths === undefined || repair && Array.isArray(repairPaths) && repairPaths.every(path=>typeof path === 'string' && path),
     'Invalid changed repair paths.')
   if (repairPaths || verificationChanges.length) populatedSection(text,'Verification justification')
-  mission.candidates.push({ ...(coder && {coder}), ...(repairPaths && {repairPaths}), ...(verificationChanges.length && {verificationChanges}), sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
+  const advisoryCorrection = repair && (replacing ? previous.advisoryCorrection : previous.repairFailure === 'advisory')
+  mission.candidates.push({ ...(advisoryCorrection && {advisoryCorrection:true}), ...(coder && {coder}), ...(repairPaths && {repairPaths}), ...(verificationChanges.length && {verificationChanges}), sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
   mission.stage = 'review'
 }
 
@@ -359,6 +360,7 @@ function review(mission, text, store) {
       'Passing repair review requires explicit verification approval.')
   const reviewer = field(text,'Reviewer session',{optional:true})
   if (candidate.coder) {
+    requireInput(issues || trustedClassification(mission) || verdict === 'Blocked','Classify private review findings.')
     requireInput(reviewer && reviewer !== candidate.coder,'Review requires a distinct session.')
     requireInput(field(text,'Test evidence') === candidate.evidence,'Review must cite current test evidence.')
   }

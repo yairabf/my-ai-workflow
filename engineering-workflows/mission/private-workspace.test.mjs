@@ -81,7 +81,7 @@ test('repair handoffs provide scope evidence without forwarding raw diagnoses',t
   writeFileSync(join(thermo,'SKILL.md'),'Fixture review')
   const base = 'a'.repeat(40), head = 'b'.repeat(40), revised = 'c'.repeat(40)
   const plan = '## Acceptance criteria\n1. Print the approved flag.'
-  const diagnosis = '## Thermo review and required changes\nRestore flag handling. postgres://fixture:synthetic-secret@localhost /var/run/docker.sock'
+  const diagnosis = '**Repair summary:** Restore flag handling.\n## Thermo review and required changes\nprivate-narrative-marker postgres://fixture:synthetic-secret@localhost /var/run/docker.sock'
   const justification = 'Preserve the flag assertion for acceptance criterion 1.'
   const continuation = [
     'Unrelated retained state fixture-outside-resolution',
@@ -113,7 +113,7 @@ test('repair handoffs provide scope evidence without forwarding raw diagnoses',t
   assert.match(writer,/Print the approved flag/)
   assert.ok(writer.includes(JSON.stringify(focus)))
   assert.match(writer,/Use fixtures\/flags\.json to reproduce the alias/)
-  assert.doesNotMatch(writer,/synthetic-secret|postgres:|docker\.sock|fixture-(?:outside-resolution|password|bearer-token|private-key|stale-resolution)|private\.json/)
+  assert.doesNotMatch(writer,/private-narrative-marker|synthetic-secret|postgres:|docker\.sock|fixture-(?:outside-resolution|password|bearer-token|private-key|stale-resolution)|private\.json/)
   mission.round = 2
   assert.doesNotMatch(promptFor(ctx,'implement','mission/fixture',head),/Use fixtures\/flags\.json/)
   mission.round = 1

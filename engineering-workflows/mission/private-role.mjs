@@ -207,6 +207,8 @@ export function promptFor(ctx,role,branch,head) {
       '**Target and base:** '+mission.repository,'**Base branch:** '+mission.ready.base,
       '**Base commit:** '+base,'**Candidate:** '+head,
       'Use **Verdict:** Pass - reason, Changes requested - reason, or Blocked - reason. Use ## Repair review for revised candidates.')
+    if (!mission.candidates.at(-1).coder && !mission.candidates.at(-1).manualCoder)
+      contract.push('For a structured pass or change request identify the verified writer with **Reviewed manual coder:**. If unknown, return Blocked.')
     if (mission.candidates.at(-1).coder) contract.push(
       'Compare every required test in the approved plan against the saved results for this SHA. Reject missing coverage. Cite the checks on their own line:',
       '**Test evidence:** '+mission.candidates.at(-1).evidence)

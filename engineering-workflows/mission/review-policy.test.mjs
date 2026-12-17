@@ -574,3 +574,37 @@ test('Legacy advisory without an index keeps its original review location',()=>{
   m.candidates[1].reviews[0].repairFocus.path='other.js'
   assert.deepEqual(advisoryEvidence(m),evidence)
 })
+
+test('Legacy private reviews compare the identified writer to the supervisor session',()=>{
+  const m=setup()
+  code(m)
+  m.privatePlan=true
+  delete m.candidates[0].coder
+  assert.throws(()=>assess(m,[blocking]),/Reviewed manual coder/)
+  assert.throws(()=>submit(m,'review',verdict(m)+'\n**Reviewed manual coder:** reviewer'),/distinct session/)
+})
+
+test('Changed manual PR heads defer writer identification until review',()=>{
+  const m=setup()
+  code(m)
+  assess(m,[],'Pass')
+  delete m.candidates[0].coder
+  m.candidates[0].manualCoder='original'
+  m.stage='delivery-head-changed'
+  m.delivery.push({head:commits[1],changed:true,file:'observation'})
+  submit(m,'candidate',implementation({worktree:'/tmp/worktree'},approved,commits[1],''))
+  const text=verdict(m).replace('**Reviewer session:** reviewer','**Manual reviewer:** peer')
+  assert.throws(()=>submit(m,'review',text),/Reviewed manual coder/)
+  submit(m,'review',text+'\n**Reviewed manual coder:** new-writer')
+  assert.equal(m.stage,'delivery')
+})
+
+test('Partial updates cannot mix evidence across advisory reports',()=>{
+  for (const change of [{focus:1},{suggestion:'Different correction'}]) {
+    const m=setup()
+    code(m)
+    assess(m,[blocking,advisory])
+    code(m,commits[1])
+    assert.throws(()=>assess(m,[{id:advisory.id,severity:advisory.severity,...change}],'Pass'),/together/)
+  }
+})

@@ -357,7 +357,8 @@ function candidate(mission, text, store, repair) {
   const verification = populatedSection(text, 'Verification')
   const coder = field(text,'Coder session',{optional:true})
   const manualCoder = !coder && field(text,'Manual coder',{optional:true})
-  if (!coder && mission.candidates.some(item=>item.manualCoder))
+  // A fetched PR head has no trusted writer yet. Require identification at review.
+  if (!coder && mission.stage !== 'delivery-head-changed' && mission.candidates.some(item=>item.manualCoder))
     requireInput(manualCoder,'Continue identifying the manual writer with **Manual coder:**.')
   const requireFresh = !replacing && freshCoderRequest(mission)
   const excludedCoder = replacing ? previous.excludedCoder : requireFresh &&
@@ -491,10 +492,11 @@ function review(mission, text, store) {
   const match = /^(Pass|Changes requested|Blocked)\s+[—-]\s+(\S.*)$/.exec(verdictLine)
   requireInput(match, 'Expected a review verdict of Pass, Changes requested, or Blocked followed by the reason.')
   const [, verdict] = match
-  if (!candidate.coder && !mission.privatePlan && verdict !== 'Blocked' && field(text,'Review findings',{optional:true}) && !candidate.manualCoder) {
-    const writer = field(text,'Reviewed manual coder',{optional:true})
+  let writer = candidate.coder || candidate.manualCoder
+  if (!writer && verdict !== 'Blocked' &&
+      (field(text,'Review findings',{optional:true}) || mission.candidates.some(item=>item.manualCoder))) {
+    writer = field(text,'Reviewed manual coder',{optional:true})
     requireInput(writer,'Identify the preceding writer with **Reviewed manual coder:** before structured manual review.')
-    candidate.manualCoder = writer
   }
   let issues = reviewFindings(text,verdict)
   if (candidate.coder && !trustedClassification(mission) && verdict !== 'Blocked')
@@ -524,8 +526,10 @@ function review(mission, text, store) {
       if (current.severity !== 'non-blocking' || resolved.includes(digest(current.id))) continue
       const prior = pending.find(item=>item.id === current.id)
       if (!prior) continue
-      if (!current.suggestion && prior.suggestion) current.suggestion = prior.suggestion
-      if (!current.focus) {
+      if (current.suggestion || current.focus) {
+        requireInput(current.suggestion && current.focus,'Update repeated advisory suggestion and focus together.')
+      } else {
+        if (prior.suggestion) current.suggestion = prior.suggestion
         if (prior.focus) current.focus = prior.focus
         carried.push(digest(current.id))
       }
@@ -542,8 +546,7 @@ function review(mission, text, store) {
   if (verdict === 'Pass' && (candidate.repairPaths || candidate.verificationChanges?.length))
     requireInput(field(text,'Verification changes') === 'Approved',
       'Passing repair review requires explicit verification approval.')
-  const reviewer = field(text,candidate.manualCoder ? 'Manual reviewer' : 'Reviewer session',{optional:true})
-  const writer = candidate.coder || candidate.manualCoder
+  const reviewer = field(text,!candidate.coder && !mission.privatePlan ? 'Manual reviewer' : 'Reviewer session',{optional:true})
   if (writer) requireInput(reviewer && reviewer !== writer,'Review requires a distinct session.')
   if (candidate.coder) {
     requireInput(field(text,'Test evidence') === candidate.evidence,'Review must cite current test evidence.')
@@ -576,6 +579,7 @@ function review(mission, text, store) {
   requireInput(!issues?.some(item=>item.focus && !carried.includes(digest(item.id)) &&
     (!repairFocus || item.focus > [repairFocus].flat().length)), 'Finding focus must identify a repair focus entry.')
   const actionable = repairFocus && [repairFocus].flat().every(item=>item.path)
+  if (writer && !candidate.coder) candidate.manualCoder = writer
   candidate.reviews.push({ file, verdict, ...(escalated.length && {escalated}), ...(carried.length && {carried}), ...(issues && {issues}), ...(reviewer && {reviewer}), ...(repairFocus && {repairFocus}), ...(failure && {deliveryFailure:failure.id,failureClassification,
     ...(failure.runEvidence && {deliveryRunEvidence:failure.runEvidence})}),
     ...(summaries.length ? {classification:observation.advisoryEvidence,

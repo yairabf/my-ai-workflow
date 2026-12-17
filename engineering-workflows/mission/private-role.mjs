@@ -454,6 +454,21 @@ export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspa
       docker(['volume','rm',prior.volume])
     }
     ctx.guard()
+    if (write && !field(document,'Coder session',{optional:true})) {
+      // Older supervised handoffs predate the session field. Rebuild only
+      // from the matching private checkpoint and validate all test digests.
+      const sha = field(document,'Candidate commit')
+      const checkpoint = JSON.parse(readFileSync(join(root,sha+'.json'),'utf8'))
+      requireInput(prior.owner && checkpoint.owner === prior.owner && checkpoint.sha === sha &&
+        checkpoint.revision === revision && checkpoint.branch === branch && checkpoint.base === base &&
+        checkpoint.revokedAt && checkpoint.approval?.digest === approval.digest &&
+        checkpoint.executionId === settings.executionId && checkpoint.deliveryId === settings.deliveryId,
+        'Saved candidate checkpoint does not match the completed writer.')
+      const payload = candidatePayload(ctx,root,branch,sha,checkpoint.results,checkpoint)
+      requireInput(payload[0] === kind,'Saved candidate role changed.')
+      record(structuredClone(mission),...payload,store)
+      return payload
+    }
     return [kind,document]
   }
   const previous=mission.candidates.at(-1)

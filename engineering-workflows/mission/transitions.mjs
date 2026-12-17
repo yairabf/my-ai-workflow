@@ -290,8 +290,12 @@ function candidate(mission, text, store, repair) {
   }
   const verification = populatedSection(text, 'Verification')
   const coder = field(text,'Coder session',{optional:true})
-  if (freshCoderRequest(mission))
-    requireInput(coder && !mission.candidates.some(item=>item.coder === coder),'Stalled review requires a fresh coder session.')
+  const manualCoder = !coder && field(text,'Manual coder',{optional:true})
+  if (freshCoderRequest(mission)) {
+    const identity = coder || manualCoder
+    requireInput(identity && !mission.candidates.some(item=>item.coder === identity || item.manualCoder === identity),
+      'Stalled review requires a fresh coder session. Identify a new manual writer with **Manual coder:**.')
+  }
   const required = mission.plans.at(-1).requiredTests ?? []
   if (coder || previous?.coder) {
     let tests
@@ -338,7 +342,7 @@ function candidate(mission, text, store, repair) {
   if (repairPaths || verificationChanges.length) populatedSection(text,'Verification justification')
   const reviewCorrection = repair && (!previous.round || previous.reviewCorrection) && (previous.repairFailure === 'advisory' ||
     previous.repairFailure === 'review' && previous.reviews.at(-1)?.issues && !trustedClassification(mission))
-  mission.candidates.push({ ...(reviewCorrection && {reviewCorrection:true}), ...(coder && {coder}), ...(repairPaths && {repairPaths}), ...(verificationChanges.length && {verificationChanges}), sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
+  mission.candidates.push({ ...(reviewCorrection && {reviewCorrection:true}), ...(coder && {coder}), ...(manualCoder && {manualCoder}), ...(repairPaths && {repairPaths}), ...(verificationChanges.length && {verificationChanges}), sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
   mission.stage = 'review'
 }
 
@@ -375,7 +379,13 @@ function review(mission, text, store) {
   const match = /^(Pass|Changes requested|Blocked)\s+[—-]\s+(\S.*)$/.exec(verdictLine)
   requireInput(match, 'Expected a review verdict of Pass, Changes requested, or Blocked followed by the reason.')
   const [, verdict] = match
-  const issues = reviewFindings(text,verdict)
+  let issues = reviewFindings(text,verdict)
+  if (trustedClassification(mission) && verdict === 'Pass') {
+    const prior = candidate.reviews.findLast(item=>item.verdict === 'Pass')
+    const retained = prior?.issues?.filter(item=>item.severity === 'non-blocking' &&
+      !issues?.some(current=>current.id === item.id))
+    if (retained?.length) issues = [...(issues ?? []),...retained]
+  }
   if (verdict !== 'Blocked') {
     populatedSection(text, 'Acceptance criteria')
     populatedSection(text, 'Thermo review and required changes')

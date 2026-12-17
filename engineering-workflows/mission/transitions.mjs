@@ -221,6 +221,12 @@ function requestRepair(mission, candidate, source) {
   }
   if (source === 'review' && candidate.reviews.at(-1).issues && !trustedClassification(mission)) {
     const refresh = mission.repairRefresh?.head === candidate.sha && mission.repairRefresh
+    if (refresh && mission.notes.some(note=>note.decision && note.candidate === candidate.sha && note.round === mission.round)) {
+      // An operator authorized one writer. Refreshing its focus is not a new candidate.
+      delete mission.repairRefresh
+      mission.stage = 'repair'
+      return
+    }
     mission.blockingRounds = (mission.blockingRounds ?? 0) + 1
     if (refresh) {
       delete mission.repairRefresh
@@ -301,14 +307,15 @@ function candidate(mission, text, store, repair) {
     requireInput(manualCoder,'Continue identifying the manual writer with **Manual coder:**.')
   if (freshCoderRequest(mission)) {
     const identity = coder || manualCoder
-    requireInput(identity && (previous.coder || previous.manualCoder) && identity !== previous.coder && identity !== previous.manualCoder,
-      'Stalled review requires a fresh coder session. Identify a new manual writer with **Manual coder:**.')
+    const prior = previous.coder || previous.manualCoder || field(text,'Previous manual coder',{optional:true})
+    requireInput(identity && prior && identity !== prior,
+      'Stalled review requires a fresh coder session. Use **Manual coder:** and identify a missing legacy owner with **Previous manual coder:**.')
   }
   const required = mission.plans.at(-1).requiredTests ?? []
-  if (coder || previous?.coder) {
+  if (coder || previous?.coder || required.length) {
     let tests
     try { tests = JSON.parse(verification.split('\n')[0]) } catch { /* rejected below */ }
-    requireInput(coder && Array.isArray(tests) && tests.length && tests.every(test =>
+    requireInput((coder || !previous?.coder && !mission.privatePlan) && Array.isArray(tests) && tests.length && tests.every(test =>
       test?.sha === commit && test.exit === 0 && typeof test.command === 'string' && test.command.trim() &&
       test.commandDigest === digest(test.command) && /^[a-f0-9]{64}$/.test(test.outputDigest)) &&
       required.every(command=>tests.some(test=>test.command === command)),
@@ -367,7 +374,7 @@ function reviewFindings(text,verdict) {
     ['blocking','non-blocking'].includes(item.severity)) &&
     new Set(items.map(item=>item.id)).size === items.length,'Invalid review findings.')
   const blocking = items.some(item=>item.severity === 'blocking')
-  requireInput(blocking === (verdict === 'Changes requested'),
+  requireInput(verdict === 'Blocked' || blocking === (verdict === 'Changes requested'),
     'Review findings must match the verdict. Blocking findings require changes.')
   return items.map(({id,severity})=>({id,severity}))
 }
@@ -376,7 +383,7 @@ export function pendingAdvisories(mission) {
   for (const candidate of mission.candidates.slice().reverse()) {
     const prior = candidate.reviews.findLast(item=>item.issues)
     if (prior) return prior.issues.filter(item=>item.severity === 'non-blocking')
-    if (!candidate.round) break
+    // Replacements and changed PR heads may also have round zero.
   }
   return []
 }
@@ -399,7 +406,7 @@ function review(mission, text, store) {
   const match = /^(Pass|Changes requested|Blocked)\s+[—-]\s+(\S.*)$/.exec(verdictLine)
   requireInput(match, 'Expected a review verdict of Pass, Changes requested, or Blocked followed by the reason.')
   const [, verdict] = match
-  if (!candidate.coder && field(text,'Review findings',{optional:true}) && !candidate.manualCoder) {
+  if (!candidate.coder && verdict === 'Changes requested' && field(text,'Review findings',{optional:true}) && !candidate.manualCoder) {
     const writer = field(text,'Reviewed manual coder',{optional:true})
     requireInput(writer,'Identify the preceding writer with **Reviewed manual coder:** before structured manual review.')
     candidate.manualCoder = writer
@@ -416,7 +423,7 @@ function review(mission, text, store) {
       'Resolution must cite an outstanding advisory reference.')
     const retained = pending.filter(item=>!resolved.includes(digest(item.id)) &&
       !issues?.some(current=>current.id === item.id))
-    if (retained.length) issues = [...(issues ?? []),...retained]
+    if (retained.length || resolved.length) issues = [...(issues ?? []),...retained]
   }
   if (verdict !== 'Blocked') {
     populatedSection(text, 'Acceptance criteria')
@@ -454,8 +461,7 @@ function review(mission, text, store) {
   if (candidate.coder && failureClassification === 'Product') parseRepairFocus(text,true)
   const repairFocus = verdict === 'Changes requested' || issues?.length
     ? parseRepairFocus(text,false,{optional:true}) : undefined
-  if (verdict === 'Pass' && issues?.length && !trustedClassification(mission) &&
-      (mission.advisoryRounds ?? 0) < 2) parseRepairFocus(text,true)
+  const actionable = repairFocus && [repairFocus].flat().every(item=>item.path)
   candidate.reviews.push({ file, verdict, ...(issues && {issues}), ...(reviewer && {reviewer}), ...(repairFocus && {repairFocus}), ...(failure && {deliveryFailure:failure.id,failureClassification,
     ...(failure.runEvidence && {deliveryRunEvidence:failure.runEvidence})}),
     ...(summaries.length ? {classification:observation.advisoryEvidence,
@@ -467,7 +473,7 @@ function review(mission, text, store) {
     delete mission.repairRefresh
     mission.round--
   }
-  if (verdict === 'Pass' && issues?.length && !trustedClassification(mission) &&
+  if (verdict === 'Pass' && actionable && issues?.length && !trustedClassification(mission) &&
       (mission.advisoryRounds ?? 0) < 2) {
     mission.advisoryRounds = (mission.advisoryRounds ?? 0) + 1
     mission.reviewRounds = (mission.reviewRounds ?? 0) + 1

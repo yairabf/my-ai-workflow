@@ -1,8 +1,9 @@
 import {pendingAdvisories} from './transitions.mjs'
+import {randomUUID} from 'node:crypto'
 import {ExternalRecovery} from './recovery-state.mjs'
 import {parseRegressionEvidence} from './regression.mjs'
 import {execFileSync} from 'node:child_process'
-import {existsSync,mkdirSync,readFileSync,readdirSync,realpathSync} from 'node:fs'
+import {existsSync,mkdirSync,renameSync,readFileSync,readdirSync,realpathSync} from 'node:fs'
 import {join} from 'node:path'
 import {roleInputs} from '../builder/mission-role.mjs'
 import {roleSession} from '../builder/role-session.mjs'
@@ -207,7 +208,7 @@ export function promptFor(ctx,role,branch,head) {
     if (mission.candidates.at(-1).coder) contract.push(
       'Compare every required test in the approved plan against the saved results for this SHA. Reject missing coverage. Cite the checks on their own line:',
       '**Test evidence:** '+mission.candidates.at(-1).evidence)
-    contract.push(((mission.advisoryRounds ?? 0) < 2 ? 'For Changes requested or any advisory corrections' : 'Only for Changes requested')+', include **Repair focus:** followed by JSON {"criterion":1,"step":1,"reproduction":"inspection","path":"src/cli.mjs","line":24,"observed":"rejects input","expected":"accepts input"}. Use the exact tracked source location on the reviewed candidate, and use one-based criterion and failing step positions.',
+    contract.push(((mission.advisoryRounds ?? 0) < 2 ? 'For Changes requested or actionable optional corrections (omit focus for other advisories)' : 'Only for Changes requested')+', include **Repair focus:** followed by JSON {"criterion":1,"step":1,"reproduction":"inspection","path":"src/cli.mjs","line":24,"observed":"rejects input","expected":"accepts input"}. Use the exact tracked source location on the reviewed candidate, and use one-based criterion and failing step positions.',
       'For distinct corrections, return a JSON array of these objects. Use inspection for a defect demonstrated by reading the candidate. Use approved-verification for a reproduced failure. Select observed and expected behaviors from '+repairBehaviors.join(', ')+'. Keep raw logs, credentials and host paths out of this field.')
     if (!trustedClassification(mission)) contract.push(
       'Include **Review findings:** followed by a JSON array of {"id":"descriptive-stable-slug","severity":"blocking"} or non-blocking entries. Use [] for none. Reuse IDs for unresolved issues, describe each in the review and request changes only for blocking findings.')
@@ -485,6 +486,12 @@ export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspa
       record(structuredClone(mission),...payload,store)
       return payload
     }
+    if (role === 'review' && mission.candidates.at(-1).coder &&
+        (!field(document,'Reviewer session',{optional:true}) || !field(document,'Test evidence',{optional:true}))) {
+      // The old report cannot attest to a comparison the reviewer never performed.
+      renameSync(saved,saved+'.superseded-'+randomUUID())
+      return runPrivateRole({...ctx,resumeFrom:undefined},launch,createWorkspace)
+    }
     return [kind,document]
   }
   const previous=mission.candidates.at(-1)
@@ -517,6 +524,11 @@ export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspa
       'The saved role output does not match the interrupted workspace.')
     ctx.guard()
     if (!write) snapshot(root,head)
+    if (role === 'review' && previous.coder && !field(output,'Test evidence',{optional:true})) {
+      teardown(space,receipt,true)
+      renameSync(pending,pending+'.superseded-'+randomUUID())
+      return runPrivateRole({...ctx,resumeFrom:undefined},launch,createWorkspace)
+    }
     const payload=rolePayload(ctx,space,output,root,head,branch,receipt)
     publishRoleResult(ctx,root,receipt,payload)
     teardown(space,receipt,true)

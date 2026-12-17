@@ -105,7 +105,8 @@ function regressionRepair(ctx) {
 function repairContinuation(mission) {
   const candidate = mission.candidates.at(-1)
   const current = mission.notes.findLast(note=>note.kind === 'continue' && note.candidate === candidate.sha &&
-    note.repair === repairEvidence(candidate))
+    (note.repair === repairEvidence(candidate) || note.decision && note.round === mission.round &&
+      candidate.reviews.some(review=>review.file === note.repair)))
   return current && (current.round === undefined || current.round === mission.round) ? current : undefined
 }
 

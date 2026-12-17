@@ -221,6 +221,12 @@ function requestRepair(mission, candidate, source) {
   }
   if (source === 'review' && candidate.reviews.at(-1).issues && !trustedClassification(mission)) {
     const refresh = mission.repairRefresh?.head === candidate.sha && mission.repairRefresh
+    if (refresh && mission.notes.some(note=>note.decision && note.candidate === candidate.sha && note.round === mission.round)) {
+      // An operator authorized one writer. Refreshing its focus is not a new candidate.
+      delete mission.repairRefresh
+      mission.stage = 'repair'
+      return
+    }
     mission.blockingRounds = (mission.blockingRounds ?? 0) + 1
     if (refresh) {
       delete mission.repairRefresh

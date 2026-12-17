@@ -1,3 +1,4 @@
+import {pendingAdvisories} from './transitions.mjs'
 import {ExternalRecovery} from './recovery-state.mjs'
 import {parseRegressionEvidence} from './regression.mjs'
 import {execFileSync} from 'node:child_process'
@@ -64,9 +65,15 @@ async function provider(ctx,space,role,prompt,receipt) {
       candidate.round ? space.exec('git diff '+candidate.requestedBy.sha+' HEAD') : undefined) : null
     if (diff?.instructions) prompt+='\n'+diff.instructions
     const classification = role === 'review' && trustedClassification(ctx.mission)
+    if (role === 'review') {
+      const pending = pendingAdvisories(ctx.mission)
+      if (pending.length) {
+        const evidence = ctx.mission.candidates.flatMap(item=>item.reviews).filter(item=>item.repairFocus).at(-1)
+        prompt += '\nRecheck prior advisories against the approved plan and diff. Preserve unresolved references by omission. Include **Resolved advisories:** as a JSON array of reference hashes only for verified fixes. '+JSON.stringify({
+          references:pending.map(item=>digest(item.id)),focus:evidence?.repairFocus})
+      }
+    }
     if (classification) {
-      const prior = candidate.reviews.findLast(review=>review.verdict === 'Pass')
-      if (prior?.issues?.length) prompt += '\nPreserve unresolved advisory findings from the preceding review as evidence only: '+JSON.stringify(prior.issues)
       const receipt = readFileSync(ctx.store.artifact(classification.receipt))
       const verified = provisionDeliveryReceipt(docker,space.name,receipt)
       prompt += '\n\nVerified blocking review receipt '+classification.receipt+'\n'+verified.toString('utf8')
@@ -469,6 +476,21 @@ export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspa
       docker(['volume','rm',prior.volume])
     }
     ctx.guard()
+    if (write && !field(document,'Coder session',{optional:true})) {
+      // Older supervised handoffs predate the session field. Rebuild only
+      // from the matching private checkpoint and validate all test digests.
+      const sha = field(document,'Candidate commit')
+      const checkpoint = JSON.parse(readFileSync(join(root,sha+'.json'),'utf8'))
+      requireInput(prior.owner && checkpoint.owner === prior.owner && checkpoint.sha === sha &&
+        checkpoint.revision === revision && checkpoint.branch === branch && checkpoint.base === base &&
+        checkpoint.revokedAt && checkpoint.approval?.digest === approval.digest &&
+        checkpoint.executionId === settings.executionId && checkpoint.deliveryId === settings.deliveryId,
+        'Saved candidate checkpoint does not match the completed writer.')
+      const payload = candidatePayload(ctx,root,branch,sha,checkpoint.results,checkpoint)
+      requireInput(payload[0] === kind,'Saved candidate role changed.')
+      record(structuredClone(mission),...payload,store)
+      return payload
+    }
     return [kind,document]
   }
   const previous=mission.candidates.at(-1)

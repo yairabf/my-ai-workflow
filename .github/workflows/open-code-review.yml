@@ -71,9 +71,16 @@ jobs:
         if: steps.pr.outputs.number != ''
         shell: bash
         env:
+          TOKEN_BUDGET: ${{ vars.OCR_MAX_TOKENS_BUDGET || '400000' }}
           OCR_LLM_AUTH_TOKEN: ${{ secrets.OCR_LLM_AUTH_TOKEN }}
         run: |
           if [[ -n "$OCR_LLM_AUTH_TOKEN" ]]; then
+            # The pinned CLI treats zero as unlimited. Keep every run bounded.
+            if [[ ! "$TOKEN_BUDGET" =~ ^[1-9][0-9]{0,8}$ ]]; then
+              echo '::error::OCR_MAX_TOKENS_BUDGET must be a positive integer of up to nine digits.'
+              exit 1
+            fi
+            echo "budget=$TOKEN_BUDGET" >> "$GITHUB_OUTPUT"
             echo 'ready=true' >> "$GITHUB_OUTPUT"
           else
             echo '::notice::OpenCodeReview skipped because OCR_LLM_AUTH_TOKEN is missing.'
@@ -92,9 +99,9 @@ jobs:
           llm_auth_token: ${{ secrets.OCR_LLM_AUTH_TOKEN }}
           llm_model: ${{ vars.OCR_LLM_MODEL || 'gpt-6.1-terra' }}
           llm_protocol: ${{ vars.OCR_LLM_PROTOCOL || 'openai-responses' }}
-          llm_extra_body: ${{ (vars.OCR_LLM_PROTOCOL || 'openai-responses') == 'openai-responses' && '{"reasoning":{"effort":"high"}}' || '' }}
-          effort: high
-          max_tokens_budget: ${{ steps.pr.outputs.number == '14' && steps.pr.outputs.head == '6dad3f34a9dd792a593b12cec2130aba962f255f' && '1500000' || '200000' }}
+          llm_extra_body: ${{ (vars.OCR_LLM_PROTOCOL || 'openai-responses') == 'openai-responses' && '{"reasoning":{"effort":"medium"}}' || '' }}
+          effort: medium
+          max_tokens_budget: ${{ steps.configuration.outputs.budget }}
           review_concurrency: '2'
           review_task_timeout: '12'
           upload_artifacts: 'false'
@@ -121,6 +128,24 @@ jobs:
             *) echo '::error::Review summary URL does not identify this PR.'; exit 1 ;;
           esac
           printf 'OpenCodeReview summary: %s\n' "$OCR_SUMMARY_URL" >> "$GITHUB_STEP_SUMMARY"
+          comment_id=${OCR_SUMMARY_URL##*#issuecomment-}
+          if [[ ! "$comment_id" =~ ^[0-9]+$ ]]; then
+            echo '::error::Expected a GitHub issue comment URL.'
+            exit 1
+          fi
+          summary=$(gh api "repos/$GITHUB_REPOSITORY/issues/comments/$comment_id" --jq '.body')
+          if [[ "$summary" != '<!-- ocr-summary -->'* ]]; then
+            echo '::error::Cannot verify the OpenCodeReview summary.'
+            exit 1
+          fi
+          # v1.14.2 can exit successfully after reviewing only part of the diff.
+          if [[ "$summary" == *token_budget_reached* || "$summary" == *'grace round did not complete'* ]]; then
+            echo '::error::Incomplete OpenCodeReview coverage. Inspect the summary before adjusting OCR_MAX_TOKENS_BUDGET.'
+            echo 'Budget exhausted before completion. No review receipt issued.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          elif [[ "$summary" == *review_limit_reached* ]]; then
+            echo '::warning::Review reached its limit. Check the summary for grace round details.'
+          fi
           printf '<!-- ew-ocr:v1 %s %s %s -->\nOpenCodeReview summary: %s' \
             "$PR_HEAD" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$OCR_SUMMARY_URL" |
             gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file -

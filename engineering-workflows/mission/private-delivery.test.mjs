@@ -146,6 +146,7 @@ for (const [dockerImage,deploy] of [[null,false],[null,true],[process.env.EW_PRI
     saveDeliverySettings(checkout,target)
     if (deploy) {
       const {completion,...legacy}=target
+      assert.throws(()=>saveDeliverySettings(checkout,{...legacy,connection:'manual'}),/completion mode/)
       assert.deepEqual(saveDeliverySettings(checkout,legacy).completion,completion)
       assert.equal(saveDeliverySettings(checkout,{...legacy,completion:{mode:'merge-only'}}).completion.mode,'merge-only')
       saveDeliverySettings(checkout,target)
@@ -1042,9 +1043,12 @@ test('EW-14 require the latest successful deployment and a subsequent trusted he
   }
   assert.equal(deploymentEvidence({...merge,completion:{mode:'merge-only'}},()=>assert.fail('unexpected read')),undefined)
   assert.equal(run().checkId,11)
-  const previous = {...deployment,id:7,sha:'a'.repeat(40)}
-  const rollback = [{id:101},[deployment,previous],[status],[{...status,id:12,created_at:check.completed_at}]]
-  assert.throws(()=>deploymentEvidence(merge,()=>rollback.shift()),/Another deployment/)
+  const previous = {...deployment,id:7,node_id:'old',sha:'a'.repeat(40)}
+  const rollback = [{id:101},[deployment,previous,{...previous,id:6,node_id:'older'}],[status]]
+  assert.throws(()=>deploymentEvidence(merge,()=>rollback.shift(),ids=>{
+    assert.deepEqual(ids,['old','older'])
+    return ids.map(id=>({id,latestStatus:{state:'SUCCESS',createdAt:check.completed_at}}))
+  }),/Another deployment/)
   assert.throws(()=>run({6:{total_count:1,check_runs:[{...check,id:13}]}}),/Health check changed/)
   assert.throws(()=>run({6:{total_count:1,check_runs:[{...check,conclusion:'failure'}]}}),/passing post-deployment/)
   const older = {...check,id:12,external_id:'deployment:7:status:9'}

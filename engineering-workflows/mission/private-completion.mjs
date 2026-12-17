@@ -204,7 +204,7 @@ function executionArtifact(store,session) {
     outcome:session.outcome,file:session.file,startedAt:session.startedAt,finishedAt:session.finishedAt}))
 }
 
-export function deploymentEvidence(merge,read) {
+export function deploymentEvidence(merge,read,readStatuses) {
   const policy = merge.completion
   if (!policy || policy.mode === 'merge-only') return
   const repo = 'repos/'+merge.repository
@@ -230,10 +230,16 @@ export function deploymentEvidence(merge,read) {
         requireInput(Number.isSafeInteger(other?.id) && !seen.has(other.id) && other.environment === environment,
           'Deployment history changed during verification.')
         seen.add(other.id)
-        if (other.id === deployment.id) continue
-        const [prior] = read(repo+'/deployments/'+other.id+'/statuses?per_page=1')
-        if (!prior || prior.state === 'inactive') continue
-        requireInput(Date.parse(prior.created_at) < Date.parse(status.created_at),
+      }
+      const ids = deployments.filter(other=>other.id !== deployment.id).map(other=>other.node_id)
+      requireInput(ids.every(id=>typeof id === 'string' && id.length),'Missing deployment identity.')
+      const nodes = ids.length ? readStatuses(ids) : []
+      requireInput(Array.isArray(nodes) && nodes.length === ids.length &&
+        nodes.every((node,index)=>node?.id === ids[index] && Object.hasOwn(node,'latestStatus')),
+        'Incomplete deployment status history.')
+      for (const {latestStatus:prior} of nodes) {
+        if (prior === null || prior.state === 'INACTIVE') continue
+        requireInput(Date.parse(prior.createdAt) < Date.parse(status.created_at),
           'Another deployment has newer or ambiguous activity. Confirm the active deployment.')
       }
       if (deployments.length < 100) break
@@ -321,8 +327,14 @@ async function verifyMerged(ctx,state,regress,execute) {
       else requireInput(publish(store.root,key+'.json',JSON.stringify(evidence)),'Refresh the verified regression receipt.')
       deploymentBlocked = true
       reason = 'Confirm deployment to '+policy.environment+' and a passing '+policy.healthCheck+' check for '+merge.mergeCommit+'.'
-      attempt.deployment = deploymentEvidence(merge,path=>JSON.parse((execute ?? execFileSync)('gh',['api',path,'--hostname','github.com'],
-        {encoding:'utf8',env:publicationEnvironment(),timeout:120000,stdio:['ignore','pipe','pipe']})))
+      const request = (args,input)=>JSON.parse((execute ?? execFileSync)('gh',['api',...args,'--hostname','github.com'],
+        {encoding:'utf8',env:publicationEnvironment(),timeout:120000,stdio:['pipe','pipe','pipe'],input}))
+      attempt.deployment = deploymentEvidence(merge,path=>request([path]),ids=>{
+        const query = 'query($ids:[ID!]!){nodes(ids:$ids){id ... on Deployment{latestStatus{state createdAt}}}}'
+        const response = request(['graphql','--input','-'],JSON.stringify({query,variables:{ids}}))
+        requireInput(!response.errors,'Could not verify deployment history.')
+        return response.data?.nodes
+      })
       deploymentBlocked = false
       guard()
     }

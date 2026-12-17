@@ -448,7 +448,7 @@ function reviewFindings(text,verdict) {
 export function pendingAdvisories(mission) {
   for (const candidate of mission.candidates.slice().reverse()) {
     const prior = candidate.reviews.findLast(item=>item.issues)
-    if (prior) return prior.issues.filter(item=>item.severity === 'non-blocking')
+    if (prior) return prior.issues.filter(item=>item.severity === 'non-blocking').concat(prior.escalated ?? [])
     // Replacements and changed PR heads may also have round zero.
   }
   return []
@@ -466,7 +466,7 @@ export function unresolvedBlockers(candidate) {
 export function advisoryEvidence(mission) {
   const reviews = mission.candidates.flatMap(candidate=>candidate.reviews)
   return pendingAdvisories(mission).map(({id,suggestion,focus})=>{
-    const source = reviews.findLast(review=>review.repairFocus && review.issues?.some(item=>item.id === id) &&
+    const source = reviews.findLast(review=>review.repairFocus && review.issues?.some(item=>item.id === id && item.severity === 'non-blocking') &&
       !review.carried?.includes(digest(id)))
     return {reference:digest(id),focus:focus ? [source?.repairFocus].flat()[focus-1] : source?.repairFocus,
       ...(suggestion && {suggestion})}
@@ -510,13 +510,15 @@ function review(mission, text, store) {
       'Reconcile outstanding blockers with current findings or verified resolutions.')
   }
   const pending = pendingAdvisories(mission)
-  let carried = []
+  let carried = [], escalated = []
   const rawResolved = field(text,'Resolved advisories',{optional:true})
   if (pending.length || rawResolved) {
     let resolved
     try { resolved = JSON.parse(rawResolved ?? '[]') } catch { /* validated below */ }
     requireInput(Array.isArray(resolved) && resolved.every(ref=>pending.some(item=>digest(item.id) === ref)),
       'Resolution must cite an outstanding advisory reference.')
+    escalated = pending.filter(item=>!resolved.includes(digest(item.id)) &&
+      issues?.some(current=>current.id === item.id && current.severity === 'blocking'))
     const retained = pending.filter(item=>!resolved.includes(digest(item.id)) &&
       !issues?.some(current=>current.id === item.id))
     carried = retained.map(item=>digest(item.id))
@@ -562,7 +564,7 @@ function review(mission, text, store) {
   requireInput(!issues?.some(item=>item.focus && !carried.includes(digest(item.id)) &&
     (!repairFocus || item.focus > [repairFocus].flat().length)), 'Finding focus must identify a repair focus entry.')
   const actionable = repairFocus && [repairFocus].flat().every(item=>item.path)
-  candidate.reviews.push({ file, verdict, ...(carried.length && {carried}), ...(issues && {issues}), ...(reviewer && {reviewer}), ...(repairFocus && {repairFocus}), ...(failure && {deliveryFailure:failure.id,failureClassification,
+  candidate.reviews.push({ file, verdict, ...(escalated.length && {escalated}), ...(carried.length && {carried}), ...(issues && {issues}), ...(reviewer && {reviewer}), ...(repairFocus && {repairFocus}), ...(failure && {deliveryFailure:failure.id,failureClassification,
     ...(failure.runEvidence && {deliveryRunEvidence:failure.runEvidence})}),
     ...(summaries.length ? {classification:observation.advisoryEvidence,
       ...(failure?.blockingEvidence && {blockingClassification:failure.blockingEvidence})} : {}),
@@ -579,7 +581,9 @@ function review(mission, text, store) {
   // Legacy advice without enough context stays visible but cannot force a writer.
   const actionableAdvice = issues?.some(item=>item.severity === 'non-blocking' &&
     (!candidate.coder && !mission.privatePlan || item.suggestion && item.focus))
-  if (verdict === 'Pass' && actionable && actionableAdvice && !trustedClassification(mission) &&
+  const priorFocus = verdict === 'Pass' && carried.length && advisoryEvidence(mission).some(item=>
+    carried.includes(item.reference) && item.suggestion && item.focus?.path)
+  if (verdict === 'Pass' && (actionable || priorFocus) && actionableAdvice && !trustedClassification(mission) &&
       (mission.advisoryRounds ?? 0) < 2) {
     mission.advisoryRounds = (mission.advisoryRounds ?? 0) + 1
     mission.reviewRounds = (mission.reviewRounds ?? 0) + 1

@@ -1,6 +1,6 @@
 # Build Plan
 
-**Current parallel track** · [EW tasks](#parallel-build-track) · [Roadmap](../docs/ROADMAP.md) · [Companion plan](https://github.com/yairabf/FlowRail/blob/main/blueprint/build-plan.md#parallel-build-track). See the [1.3.9 handoff](../docs/ew-1.3.9-handoff.md). EW-01 still needs the historical pack. Feature 36 remains the integrated acceptance gate.
+**Current parallel track** · [EW tasks](#parallel-build-track) · [Roadmap](../docs/ROADMAP.md) · [Companion plan](https://github.com/yairabf/FlowRail/blob/main/blueprint/build-plan.md#parallel-build-track). See the [1.3.9 handoff](../docs/ew-1.3.9-handoff.md). EW-01 historical comparison completed; all EW-01–14 now have repository-level evidence. Feature 36 remains the integrated acceptance gate.
 
 ## First milestone — Initiation, investigation, and planning
 
@@ -61,7 +61,9 @@
 
 Own policy, mission transitions and test cases. Keep standalone commands working. Run `bash .github/scripts/engineering-verify` and affected mission tests. Check off rows only with evidence. These are gap checks and implementation tasks, including behavior already present in part.
 
-- [ ] 37. **EW-01 · Validate investigation and plan artifacts** (Phase 2) — Current controller verified. Historical pin pending. Exercise the pinned controller and current branch. Accept versioned plans with criteria and reject missing or stale evidence. Leave engineering quality to the reviewer.
+**17 December 2026 audit:** all 14 EW rows have repository-level verification evidence. The verified 1.3.9 source pack passed the 33 selected regression tests and `engineering-verify` on a disposable local Git snapshot. This does not establish FlowRail integration or live Windows qualification; Feature 36 remains open.
+
+- [x] 37. **EW-01 · Validate investigation and plan artifacts** (Phase 2) — Historical pin and current controller compared; [A1 evidence](../docs/ew-1.3.9-handoff.md#historical-baseline-audit--17-december-2026). Exercise the pinned controller and current branch. Accept versioned plans with criteria and reject missing or stale evidence. Leave engineering quality to the reviewer.
 - [x] 38. **EW-02 · Handle missing plans** (Phase 2) — After EW-01, test retry, bounded exhaustion and explicit recovery without advancing to implementation. Document the retry setting before changing defaults.
 - [x] 39. **EW-03 · Require coder test evidence** (Phase 2) — Bind unit test results to the candidate. Missing or failed required tests prevent a successful handoff.
 - [x] 40. **EW-04 · Verify independent review** (Phase 2) — After EW-03, require a distinct reviewer to compare the exact plan, SHA and tests. Reject mismatched evidence.

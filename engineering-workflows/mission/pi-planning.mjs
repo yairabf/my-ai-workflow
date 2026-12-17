@@ -1,7 +1,7 @@
 import {githubReadExecutor,runExternalRead} from './recovery-state.mjs'
 import {execFileSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
-import {existsSync,readFileSync} from 'node:fs'
+import {existsSync,readFileSync,renameSync} from 'node:fs'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {checkPlanningEvidence} from './planning-evidence.mjs'
@@ -100,6 +100,13 @@ export async function planStage(config, mission, store, owner, revision, cleanup
       ['brief','plan'].includes(saved.kind) &&
       planningHandoff(investigating,base,mission.brief,document,url)===saved.kind,
       'The saved planning result does not match the current mission.')
+    try {
+      record(structuredClone(mission),saved.kind,document,store)
+    } catch (error) {
+      // Keep the evidence but allow a new planning session on explicit retry.
+      if (owns()) renameSync(join(store.root,planned),join(store.root,planned+'.rejected-'+randomUUID()))
+      throw error
+    }
     return [saved.kind,document]
   }
   const session = owner ?? randomUUID()

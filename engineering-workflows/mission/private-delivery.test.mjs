@@ -793,7 +793,8 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
               '## Acceptance criteria','Preserve the expected CLI output.',
               '## Thermo review and required changes','Reviewed the replacement commit.',
               '## Repair review',candidate.file+' '+candidate.requestedBy.file].join('\n')
-          return ['review',report]
+          return ['review',candidate.coder ? [report,'**Reviewer session:** '+owner,
+            '**Test evidence:** '+candidate.evidence,'**Review findings:** []'].join('\n') : report]
         }
         assert.equal(activeMission.stage,'repair')
         writes.push({sha:candidate.sha,round:activeMission.round,owner})
@@ -809,7 +810,9 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
           '**Approved plan:** '+approval.approved,'**Target:** '+repository,
           '**Branch:** '+privateBranch,'**Worktree:** '+candidate.worktree,
           '**Repair paths:** ["candidate"]',
-          '## Verification','Trusted fixture verification.',
+          '**Coder session:** '+owner,
+          '## Verification',JSON.stringify([{sha:next,command:'git show HEAD:candidate',exit:0,
+            commandDigest:digest('git show HEAD:candidate'),outputDigest:digest(git('show','HEAD:candidate'))}]),
           '## Verification justification','The approved checks are unchanged.',
           '## Repair details',candidate.sha+' '+repairEvidence(candidate)].join('\n')]
       }

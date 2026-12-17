@@ -1,7 +1,6 @@
 # Feature 37 · EW-01 · Validate investigation and plan artifacts
 
-**Branch** `feature/ew-01`
-**Status** Implementation under review. Historical comparison pending.
+**Status** Released in [1.3.9](../../docs/ew-1.3.9-handoff.md). Historical comparison pending.
 
 ## Scope and acceptance criteria
 
@@ -11,11 +10,11 @@
 - Preserve revision history and allow approval only for the latest pending plan.
 - Leave engineering quality to independent review and retry policy to EW-02.
 
-## Follow-up work in review
+## Released work
 
-[EW-02 through EW-10](../../docs/ew-planning-review.md) add the A1 retry and A2 review cases. Features 38–46 are staged on separate branches pending review. The historical comparison for Feature 37 remains open.
-
-[EW-11 through EW-14](../../docs/ew-delivery.md) cover Milestone C delivery policies and offline cases. Features 47–50 are staged for review.
+[EW-02 through EW-10](../../docs/ew-planning-review.md) cover planning and review.
+[EW-11 through EW-14](../../docs/ew-delivery.md) cover delivery.
+Features 38–50 passed repository tests. Feature 36 requires Windows host qualification.
 
 ## Verification
 

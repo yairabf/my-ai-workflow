@@ -1,6 +1,6 @@
 # Build Plan
 
-**Current parallel track** · [EW tasks](#parallel-build-track) · [Roadmap](../docs/ROADMAP.md) · [Companion plan](https://github.com/yairabf/FlowRail/blob/main/blueprint/build-plan.md#parallel-build-track). Start with Feature 37 (EW-01). Feature 36 remains the integrated acceptance gate.
+**Current parallel track** · [EW tasks](#parallel-build-track) · [Roadmap](../docs/ROADMAP.md) · [Companion plan](https://github.com/yairabf/FlowRail/blob/main/blueprint/build-plan.md#parallel-build-track). See the [1.3.9 handoff](../docs/ew-1.3.9-handoff.md). EW-01 still needs the historical pack. Feature 36 remains the integrated acceptance gate.
 
 ## First milestone — Initiation, investigation, and planning
 
@@ -61,20 +61,20 @@
 
 Own policy, mission transitions and test cases. Keep standalone commands working. Run `bash .github/scripts/engineering-verify` and affected mission tests. Check off rows only with evidence. These are gap checks and implementation tasks, including behavior already present in part.
 
-- [ ] 37. **EW-01 · Validate investigation and plan artifacts** (Phase 2) — Start now. Exercise the pinned controller and current branch. Accept versioned plans with criteria and reject missing or stale evidence. Leave engineering quality to the reviewer.
-- [ ] 38. **EW-02 · Handle missing plans** (Phase 2) — After EW-01, test retry, bounded exhaustion and explicit recovery without advancing to implementation. Document the retry setting before changing defaults.
-- [ ] 39. **EW-03 · Require coder test evidence** (Phase 2) — Bind unit test results to the candidate. Missing or failed required tests prevent a successful handoff.
-- [ ] 40. **EW-04 · Verify independent review** (Phase 2) — After EW-03, require a distinct reviewer to compare the exact plan, SHA and tests. Reject mismatched evidence.
-- [ ] 41. **EW-05 · Classify findings** (Phase 2) — After EW-04, test blocking, non-blocking and mixed findings. Blocking items prevent approval. Preserve findings and define how legacy records are read.
-- [ ] 42. **EW-06 · Bound non-blocking corrections** (Phase 2) — After EW-05, allow at most two non-blocking correction cycles. Preserve remaining advisories and avoid an unbounded loop.
-- [ ] 43. **EW-07 · Request a fresh coder on a stall** (Phase 2) — After EW-05, compare repeated ineffective findings around blocking round five. Emit a fresh-session request with plan, candidate and findings. Test productive progress separately.
-- [ ] 44. **EW-08 · Bound blocking review** (Phase 2) — After EW-06–07, test rounds 9 and 10 and duplicate results. Ten unresolved blocking cycles yield a recoverable blocker. Keep CI and worker failure counters separate.
-- [ ] 45. **EW-09 · Validate budget decisions** (Phase 2) — After EW-08, exercise extension, reset and redirection. Bind decisions to the current blocker and revision. Reject replay and retain history.
-- [ ] 46. **EW-10 · Expire stale approvals** (Phase 2) — After EW-04, invalidate approval on a changed plan or candidate. Require fresh review for a revised SHA. Deliver A2 cases with EW-09.
-- [ ] 47. **EW-11 · Classify CI failures** (Phase 5) — Reuse Feature 35. Distinguish product defects, infrastructure faults and uncertain evidence. Only verified code findings request code edits.
-- [ ] 48. **EW-12 · Separate CI repair accounting** (Phase 5) — After EW-11, prove that a CI repair does not consume review budget. Deduplicate run evidence and test configured exhaustion without inventing a default.
-- [ ] 49. **EW-13 · Apply project merge policy** (Phase 5) — Test explicit approval and authorized automatic merge against the reviewed green head. Invalidate stale decisions on head change.
-- [ ] 50. **EW-14 · Define completion after merge** (Phase 5) — After EW-13, test configured merge-only and deployment-required completion. Report merged but deployment-blocked separately. Require relevant health evidence before completion.
+- [ ] 37. **EW-01 · Validate investigation and plan artifacts** (Phase 2) — Current controller verified. Historical pin pending. Exercise the pinned controller and current branch. Accept versioned plans with criteria and reject missing or stale evidence. Leave engineering quality to the reviewer.
+- [x] 38. **EW-02 · Handle missing plans** (Phase 2) — After EW-01, test retry, bounded exhaustion and explicit recovery without advancing to implementation. Document the retry setting before changing defaults.
+- [x] 39. **EW-03 · Require coder test evidence** (Phase 2) — Bind unit test results to the candidate. Missing or failed required tests prevent a successful handoff.
+- [x] 40. **EW-04 · Verify independent review** (Phase 2) — After EW-03, require a distinct reviewer to compare the exact plan, SHA and tests. Reject mismatched evidence.
+- [x] 41. **EW-05 · Classify findings** (Phase 2) — After EW-04, test blocking, non-blocking and mixed findings. Blocking items prevent approval. Preserve findings and define how legacy records are read.
+- [x] 42. **EW-06 · Bound non-blocking corrections** (Phase 2) — After EW-05, allow at most two non-blocking correction cycles. Preserve remaining advisories and avoid an unbounded loop.
+- [x] 43. **EW-07 · Request a fresh coder on a stall** (Phase 2) — After EW-05, compare repeated ineffective findings around blocking round five. Emit a fresh-session request with plan, candidate and findings. Test productive progress separately.
+- [x] 44. **EW-08 · Bound blocking review** (Phase 2) — After EW-06–07, test rounds 9 and 10 and duplicate results. Ten unresolved blocking cycles yield a recoverable blocker. Keep CI and worker failure counters separate.
+- [x] 45. **EW-09 · Validate budget decisions** (Phase 2) — After EW-08, exercise extension, reset and redirection. Bind decisions to the current blocker and revision. Reject replay and retain history.
+- [x] 46. **EW-10 · Expire stale approvals** (Phase 2) — After EW-04, invalidate approval on a changed plan or candidate. Require fresh review for a revised SHA. Deliver A2 cases with EW-09.
+- [x] 47. **EW-11 · Classify CI failures** (Phase 5) — Reuse Feature 35. Distinguish product defects, infrastructure faults and uncertain evidence. Only verified code findings request code edits.
+- [x] 48. **EW-12 · Separate CI repair accounting** (Phase 5) — After EW-11, prove that a CI repair does not consume review budget. Deduplicate run evidence and test configured exhaustion without inventing a default.
+- [x] 49. **EW-13 · Apply project merge policy** (Phase 5) — Test explicit approval and authorized automatic merge against the reviewed green head. Invalidate stale decisions on head change.
+- [x] 50. **EW-14 · Define completion after merge** (Phase 5) — After EW-13, test configured merge-only and deployment-required completion. Report merged but deployment-blocked separately. Require relevant health evidence before completion.
 
 ### Parallel development and integration
 

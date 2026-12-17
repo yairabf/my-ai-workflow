@@ -1,6 +1,6 @@
 # Engineering Workflows roadmap
 
-Start [Feature 37 · EW-01](../blueprint/build-plan.md#parallel-build-track) while the FlowRail team runs FR-01. This repository owns reusable workflow behavior. Keep standalone use independent of FlowRail and keep Docker provisioning, host credentials and remote monitoring in the host.
+Use the [1.3.9 handoff](ew-1.3.9-handoff.md) for host integration. The EW-01 historical comparison remains open. This repository owns reusable workflow behavior. Keep standalone use independent of FlowRail and keep Docker provisioning, host credentials and remote monitoring in the host.
 
 ## Product milestones and ownership
 

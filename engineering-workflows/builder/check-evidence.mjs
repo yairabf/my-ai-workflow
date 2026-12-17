@@ -32,7 +32,11 @@ export function deliveryFailureEvidence({head,checks,required,policy,requiredFai
   // separate run digest limits a verdict to the concrete failed CI runs.
   return {id:digest(JSON.stringify([head,failed,blockingEvidence,failed.length ? hostPolicyDigest : null])),
     checks:failed, blockingEvidence,
-    ...(failed.length && {runEvidence:checkEvidence(head,failedRollup,failedRequired,policy?.ci)})}
+    ...(failed.length && {
+      runEvidence:checkEvidence(head,failedRollup,failedRequired),
+      ...(policy?.ci && {legacyRunEvidence:checkEvidence(head,failedRollup,failedRequired,
+        {mode:policy.ci.mode,checks:policy.ci.checks})}),
+    })}
 }
 
 // gh pr checks uses exit 1 for failures and 8 for pending checks, even

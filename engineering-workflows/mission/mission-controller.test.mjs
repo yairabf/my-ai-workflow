@@ -36,6 +36,10 @@ function recordRegressionFixture(f, head, outcome = 'Pass') {
 function prepare(f, submitted = false) {
   if (!submitted) f.accept(f.submit, 'preparation')
   f.record('ready', f.setup, 'investigation')
+  return investigate(f)
+}
+
+function investigate(f) {
   f.record('brief', '# Investigation brief\n\n## Mission\n\nCLI help.\n\n## Repository context\n\nmain.\n\n## Verified findings\n\nThe help omits the option.', 'planning')
   f.record('clarification', '# Clarification\n\nHelp must list the option value.', 'planning')
   return [
@@ -65,6 +69,28 @@ function deliver(commit, ci, advisory) {
     '## Evidence\n\nFixture check results.',
   ].join('\n\n')
 }
+
+test('EW-01 requires current investigation evidence and criteria before plan approval', (t) => {
+  const f = fixture(t)
+  f.accept(f.submit, 'preparation')
+  f.record('ready', f.setup, 'investigation')
+  f.reject('brief', '# Brief\n## Mission\nHelp\n## Repository context\nmain\n## Verified findings\n', /Verified findings/)
+  const plan = investigate(f)
+  const current = f.saved('brief')
+  const stale = 'brief-' + 'a'.repeat(64) + '.md'
+  f.reject('plan', plan.replace('Help lists the option.', ''), /Acceptance criteria/)
+  for (const evidence of ['no citation', stale, current + ' and ' + stale]) {
+    f.reject('plan', plan.replace(current, evidence), /investigation brief/)
+  }
+  const first = filename(f.record('plan', plan, 'approval'), 'Pending plan')
+  const revised = plan.replace(current, current + ' and ' + current).replace('Update help.', 'Document the option.')
+  const second = filename(f.record('plan', revised, 'approval'), 'Pending plan')
+  assert.notEqual(first, second)
+  const result = f.raw(['--at', String(f.revision), 'approve', first])
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /current pending plan/)
+  f.accept(['approve', second], 'implementation')
+})
 
 test('recovers the same mission, rejects competing creation, and ignores an interrupted transition', async (t) => {
   const f = fixture(t)
@@ -124,7 +150,7 @@ test('implementation approval binds saved plan bytes and the human decision revi
   assert.throws(() => implementationApproval(store, f.revision, mission), /handoff was changed/)
 })
 
-test('requires approval of the current revision and fresh review when the PR head changes', (t) => {
+test('EW-10 requires approval of the current revision and fresh review when the PR head changes', (t) => {
   const f = fixture(t)
   const statusTool = tools.find(tool => tool.name === 'mission_status')
   const status = (args = {}) => callTool(f.state, statusTool, args)
@@ -144,6 +170,7 @@ test('requires approval of the current revision and fresh review when the PR hea
   const firstApproval = f.saved('approved-plan')
   const revised = filename(f.record('plan', plan.replace('Update help.', 'Update help and its example.'), 'approval'), 'Pending plan')
   assert.match(f.raw(['--at', String(f.revision), 'approve', pending]).stderr, /current pending plan/)
+  assert.equal(status().approvedPlan, null)
   assert.equal(status().pendingPlan, readFileSync(join(f.state, revised), 'utf8'))
   const approved = filename(f.accept(['approve', revised], 'implementation'), 'Approved plan')
   assert.equal(status().pendingPlan, null)
@@ -180,6 +207,8 @@ test('requires approval of the current revision and fresh review when the PR hea
   f.record('head-changed', deliver(commits[2], 'Pending', 'Pending'), 'delivery-head-changed')
   f.reject('candidate', implementation(f, approved, commits[1]), /newly reported PR head/)
   f.record('candidate', implementation(f, approved, commits[2]), 'review')
+  f.reject('delivery', deliver(commits[2], 'Passed', 'Resolved'), /during review/)
+  f.reject('review', review(approved, commits[0], 'Pass — fixture passed'), /exact current candidate SHA/)
   f.record('review', review(approved, commits[2], 'Pass — reviewed the new head'), 'delivery')
   f.reject('delivery', deliver(commits[0], 'Passed', 'Resolved'), /superseded candidate SHA/)
   f.record('delivery', deliver(commits[2], 'Passed', 'Resolved'), 'regression')

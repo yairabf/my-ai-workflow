@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util'
 import {ExternalRecovery} from './recovery-state.mjs'
 import {field} from './transitions.mjs'
 import {currentRegression} from './regression.mjs'
@@ -70,7 +71,7 @@ async function withMergeGuard({store,mission},effect) {
 export function authorityFor(ctx,summary) {
   const {mission,store,revision} = ctx
   requireInput(summary && store.revisions()[0] === revision &&
-    mergeSummary(mission,revision,true)?.evidenceId === summary.evidenceId,'Refresh the current merge evidence.')
+    isDeepStrictEqual(mergeSummary(mission,revision,true),summary),'Refresh the current merge evidence.')
   const manual = savedMergeApproval(store,mission,summary)
   if (manual) return {kind:'Human exact-head decision',approvedAt:manual.approvedAt}
   const automatic = effectiveApproval(store,mission,'merge')
@@ -148,8 +149,9 @@ function requestMerge(ctx,current,summary,authority,handoff) {
     requireInput(current.authorize().allow_squash_merge === true,
       'Confirm the registered repository permits squash merges before retrying.')
     guard()
-    requireInput(JSON.stringify(authorityFor(ctx,summary)) === JSON.stringify(authority),'Merge authority changed.')
+    requireInput(authority && isDeepStrictEqual(authorityFor(ctx,summary),authority),'Merge authority changed.')
     const intent = {...identity,...summary,authority,handoff,endpoint,liveBase,account:settings.settings.account,
+      completion:settings.settings.completion ?? {mode:'merge-only'},
       method:settings.mergeMethod,requestedAt:new Date().toISOString()}
     requireInput(publish(store.root,journal(mission)+'.json',JSON.stringify(intent)),'Reconcile the existing merge request.')
     try {
@@ -163,7 +165,7 @@ function requestMerge(ctx,current,summary,authority,handoff) {
 }
 
 function reconcile(ctx,intent,execute=execFileSync) {
-  const gh = (...args)=>execute('gh',args,{encoding:'utf8',env:publicationEnvironment(),
+  const gh = (...args)=>execute('gh',[...args,'--hostname','github.com'],{encoding:'utf8',env:publicationEnvironment(),
     timeout:120000,stdio:['ignore','pipe','pipe']})
   confirmMerge(ctx,intent,gh)
   return null
@@ -202,22 +204,110 @@ function executionArtifact(store,session) {
     outcome:session.outcome,file:session.file,startedAt:session.startedAt,finishedAt:session.finishedAt}))
 }
 
+export function deploymentEvidence(merge,read) {
+  const policy = merge.completion
+  if (!policy || policy.mode === 'merge-only') return
+  const repo = 'repos/'+merge.repository
+  const sha = merge.mergeCommit
+  const {environment,healthCheck,appId} = policy
+  requireInput(policy.mode === 'deployment-required' && read(repo).id === merge.projectId,
+    'Confirm the deployment repository.')
+  const latest = () => {
+    const endpoint = repo+'/deployments?environment='+encodeURIComponent(environment)+'&per_page=100'
+    let deployments = read(endpoint)
+    const [deployment] = deployments
+    requireInput(Number.isSafeInteger(deployment?.id) && deployment.sha === sha &&
+      deployment.environment === environment && Date.parse(deployment.created_at) >= Date.parse(merge.mergedAt),
+      'Waiting for deployment of the merged commit.')
+    const [status] = read(repo+'/deployments/'+deployment.id+'/statuses?per_page=1')
+    requireInput(Number.isSafeInteger(status?.id) && status.state === 'success' &&
+      (status.environment === undefined || status.environment === environment) &&
+      Date.parse(status.created_at) >= Date.parse(deployment.created_at),'Waiting for successful deployment.')
+    // A rollback can reactivate an older deployment without deactivating this one.
+    const seen = new Set()
+    for (let page=1; ; page++) {
+      for (const other of deployments) {
+        requireInput(Number.isSafeInteger(other?.id) && !seen.has(other.id) && other.environment === environment,
+          'Deployment history changed during verification.')
+        seen.add(other.id)
+        if (other.id === deployment.id) continue
+        const [prior] = read(repo+'/deployments/'+other.id+'/statuses?per_page=1')
+        if (!prior || prior.state === 'inactive') continue
+        requireInput(Date.parse(prior.created_at) < Date.parse(status.created_at),
+          'Another deployment has newer or ambiguous activity. Confirm the active deployment.')
+      }
+      if (deployments.length < 100) break
+      deployments = read(endpoint+'&page='+(page+1))
+    }
+    return {deploymentId:deployment.id,statusId:status.id,deployedAt:status.created_at}
+  }
+  const deployed = latest()
+  const endpoint = repo+'/commits/'+sha+'/check-runs?filter=latest&app_id='+appId+
+    '&check_name='+encodeURIComponent(healthCheck)+'&per_page=100'
+  const externalId = 'deployment:'+deployed.deploymentId+':status:'+deployed.statusId
+  function latestHealth() {
+    const seen = new Set()
+    const matches = []
+    let total
+    for (let page=1; ; page++) {
+      const result = read(endpoint+'&page='+page)
+      total ??= result.total_count
+      requireInput(Number.isSafeInteger(total) && total >= 0 && result.total_count === total &&
+        Array.isArray(result.check_runs) && result.check_runs.length === Math.min(100,total-seen.size),
+        'Health check results changed during verification.')
+      for (const run of result.check_runs) {
+        requireInput(Number.isSafeInteger(run?.id) && !seen.has(run.id),'Invalid or duplicate health check.')
+        seen.add(run.id)
+        if (run.external_id === externalId && run.name === healthCheck && run.app?.id === appId && run.head_sha === sha)
+          matches.push(run)
+      }
+      if (seen.size === total) break
+    }
+    requireInput(matches.every(run=>Number.isFinite(Date.parse(run.started_at))),'Waiting for health checks to start.')
+    matches.sort((a,b)=>Date.parse(b.started_at)-Date.parse(a.started_at))
+    const [check,next] = matches
+    requireInput((!next || Date.parse(check.started_at) > Date.parse(next.started_at)) &&
+      Number.isSafeInteger(check?.id) && check.head_sha === sha && check.app?.id === appId &&
+      check.name === healthCheck && check.status === 'completed' && check.conclusion === 'success' &&
+      Date.parse(check.started_at) >= Date.parse(deployed.deployedAt) &&
+      Date.parse(check.completed_at) >= Date.parse(check.started_at),'Waiting for a passing post-deployment health check.')
+    return {checkId:check.id,checkedAt:check.completed_at}
+  }
+  const health = latestHealth()
+  requireInput(isDeepStrictEqual(latest(),deployed),'Deployment changed during verification.')
+  requireInput(isDeepStrictEqual(latestHealth(),health),'Health check changed during verification.')
+  return {...policy,...deployed,sha,...health}
+}
+
 async function verifyMerged(ctx,state,regress,execute) {
   const {store,mission,owner,settings,guard} = ctx
   const {merge,receipt} = state
   const attempt = {mergeReceipt:receipt,head:merge.head,mergeCommit:merge.mergeCommit,
     session:owner,recipe:settings.recipe?.revision,startedAt:new Date().toISOString()}
+  let deploymentBlocked = false
   let reason = 'Confirm the current delivery settings and regression recipe in Initiate.'
   try {
     requireInput(settings.deliveryConfirmed && settings.recipe?.recipe,reason)
     guard()
-    reason = 'Verify the actual squash parent and merged tree.'
-    const {parent,packBytes} = integratedPack(ctx,merge,execute)
-    attempt.parent = parent
-    reason = 'Check post-merge regression results and cleanup.'
-    const result = await regress(ctx,packBytes,merge.mergeCommit,true)
-    const sessionId = result?.[1] && field(result[1],'Session')
-    if (sessionId && ctx.cleanupOwners?.includes(sessionId)) attempt.session = sessionId
+    const policy = merge.completion ?? {mode:'merge-only'}
+    reason = 'Restore the completion policy recorded at merge.'
+    requireInput(isDeepStrictEqual(settings.settings.completion ?? {mode:'merge-only'},policy),reason)
+    const key = journal(mission)+'-regression-'+digest(JSON.stringify([receipt,merge.mergeCommit,attempt.recipe,settings.executionId]))
+    const cached = policy.mode === 'deployment-required' && stored(store,key)
+    if (cached) {
+      reason = 'Restore the passing post-merge regression receipt.'
+      requireInput(cached.receipt === receipt && /^[a-f0-9-]{36}$/.test(cached.session),reason)
+      attempt.parent = cached.parent
+      attempt.session = cached.session
+    } else {
+      reason = 'Verify the actual squash parent and merged tree.'
+      const {parent,packBytes} = integratedPack(ctx,merge,execute)
+      attempt.parent = parent
+      reason = 'Check post-merge regression results and cleanup.'
+      const result = await regress(ctx,packBytes,merge.mergeCommit,true)
+      const sessionId = result?.[1] && field(result[1],'Session')
+      if (sessionId && ctx.cleanupOwners?.includes(sessionId)) attempt.session = sessionId
+    }
     const session = stored(store,'session-'+attempt.session)
     requireInput(session?.merged && session.execution.head === merge.mergeCommit && session.execution.cleaned &&
       session.recipe === attempt.recipe && session.outcome === 'Pass','Post-merge verification did not pass.')
@@ -225,6 +315,17 @@ async function verifyMerged(ctx,state,regress,execute) {
     requireInput(settings.deliveryConfirmed && settings.recipe.revision === attempt.recipe,'Refresh recipe confirmation.')
     attempt.regression = session.file
     attempt.execution = executionArtifact(store,session)
+    if (policy.mode === 'deployment-required') {
+      const evidence = {receipt,parent:attempt.parent,session:attempt.session,execution:attempt.execution,regression:attempt.regression}
+      if (cached) requireInput(isDeepStrictEqual(cached,evidence),reason)
+      else requireInput(publish(store.root,key+'.json',JSON.stringify(evidence)),'Refresh the verified regression receipt.')
+      deploymentBlocked = true
+      reason = 'Confirm deployment to '+policy.environment+' and a passing '+policy.healthCheck+' check for '+merge.mergeCommit+'.'
+      attempt.deployment = deploymentEvidence(merge,path=>JSON.parse((execute ?? execFileSync)('gh',['api',path,'--hostname','github.com'],
+        {encoding:'utf8',env:publicationEnvironment(),timeout:120000,stdio:['ignore','pipe','pipe']})))
+      deploymentBlocked = false
+      guard()
+    }
     const file = store.saveArtifact('complete',JSON.stringify({...attempt,finishedAt:new Date().toISOString()}))
     const completion = {role:'complete',startedRevision:mission.startedRevision,head:merge.head,
       mergeCommit:merge.mergeCommit,mergeAuthority:merge.authority.kind,file}
@@ -240,6 +341,6 @@ async function verifyMerged(ctx,state,regress,execute) {
     }
     const file = store.saveArtifact('verification-failure',JSON.stringify({...attempt,reason,finishedAt:new Date().toISOString()}))
     publish(store.root,journal(mission)+'-failed-'+owner+'.json',JSON.stringify({file}))
-    throw Object.assign(error,{verificationFailure:file,privateAction:reason+' Retry verification only. Failure evidence: '+file})
+    throw Object.assign(error,{deploymentBlocked,verificationFailure:file,privateAction:reason+' Retry verification only. Failure evidence: '+file})
   }
 }

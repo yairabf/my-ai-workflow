@@ -501,6 +501,8 @@ test('manual merge decision is bound to the saved verification revision', async 
   blocked()
   writeFileSync(settingsFile,JSON.stringify({version:99,settings:policy}))
   blocked()
+  assert.throws(()=>saveDeliverySettings(dir,policy),/Cannot read delivery settings/)
+  saveDeliverySettings(dir,{...policy,completion:{mode:'merge-only'}})
   for (const incompatible of [{connection:'manual'}, {connection:'mcp',connectionRef:'host'},
     {connection:'skill',connectionRef:'delivery'}, {repository:'other/project'}, {base:'other'}]) {
     saveDeliverySettings(dir,{...policy,...incompatible})
@@ -974,4 +976,46 @@ test('private delivery refresh blocks stale readiness at the regression handoff'
   mission.candidates[0].regression = [{outcome:'Blocked',file:artifact,blocker:'Failed regression phase: fixtures'}]
   store.save(2,digest('blocked regression'),mission)
   assert.equal(status().blocker,'Failed regression phase: fixtures. Inspect '+artifact+'.')
+})
+
+test('EW-02 missing plan exhausts three attempts and requires an explicit retry', async t => {
+  const {openStore,digest}=await import('./store.mjs')
+  const dir=mkdtempSync(join(tmpdir(),'ew-planning-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const config={state:join(dir,'mission-state'),repository:'example/project',projectId:101}
+  const [submit,status]=serviceTools
+  const ticket={repository:config.repository,issue:7}
+  const job=serviceCall(config,submit,{...ticket,requestId:'missing-plan',markdown:'Document installation.'})
+  const store=openStore(config.state,process.cwd(),false)
+  const {mission}=store.read(1)
+  const brief=store.saveArtifact('brief','Verified installation instructions')
+  Object.assign(mission,{stage:'planning',brief,ready:{file:brief,base:'main',checkout:dir}})
+  store.save(2,digest('planning'),mission)
+  const path=join(config.state,'job-'+job.jobId+'.json')
+  let attempts=0
+  writeFileSync(join(config.state,'failure-2.md'),'Previous attempt failed.')
+  const missing=()=>{attempts++}
+  for(let i=1;i<=3;i++) {
+    tick(config,missing)
+    tick(config,missing)
+    assert.equal(attempts,i)
+    const worker=JSON.parse(readFileSync(path,'utf8'))
+    assert.equal(worker.failures,i)
+    assert.match(worker.error,/Planning finished without a plan/)
+    writeFileSync(path,JSON.stringify({...worker,nextAttempt:0}))
+  }
+  tick(config,missing)
+  assert.equal(attempts,3)
+  const paused=serviceCall(config,status,ticket)
+  assert.equal(paused.stage,'planning')
+  assert.ok(paused.blocker)
+  const retry=serviceTools.find(tool=>tool.name==='retry_mission')
+  const grant={...ticket,expectedRevision:2,failureId:paused.worker.failureId}
+  assert.throws(()=>serviceCall(config,retry,{...grant,expectedRevision:1}))
+  serviceCall(config,retry,grant)
+  tick(config,missing)
+  assert.equal(attempts,4)
+  assert.equal(serviceCall(config,status,ticket).worker.failures,1)
+  assert.deepEqual(store.read(2).mission.plans,[])
+  assert.throws(()=>serviceCall(config,retry,grant))
 })

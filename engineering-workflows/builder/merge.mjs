@@ -60,6 +60,8 @@ export function mergeReviewedPR(store, saved, gh = host) {
   const candidate = mission.candidates.at(-1)
   const {policy, blocker} = deliveryConfiguration(mission)
   if (blocker) throw new Error(blocker)
+  if (policy?.completion?.mode === 'deployment-required')
+    throw new Error('Deployment-required completion needs the registered private supervisor.')
   if (policy && !confirmedConnection(mission.ready.checkout,policy))
     throw new Error('Manual delivery required. Confirm connection and destination in Initiate.')
   if (mission.stage !== 'delivered' || !delivery || delivery.changed ||

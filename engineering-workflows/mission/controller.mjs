@@ -1,10 +1,12 @@
 import { completion } from './lifecycle.mjs'
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { hasTemplatePlaceholders } from '../builder/handoff.mjs'
 import { captureApprovalSettings, effectiveApproval, withApprovalLock, resolvedApprovalProject } from './approval-settings.mjs'
 import { ticketIdentity } from '../builder-project.mjs'
 import { digest, InputError, operatorFile, requireInput } from './store.mjs'
-import { approve, issueUrl, record } from './transitions.mjs'
+import { approve, field, issueUrl, record } from './transitions.mjs'
 
 export function identity(repository, number, projectId) {
   try {
@@ -84,9 +86,29 @@ export function changeMission(store, command, payload, previous, remote = false,
   return change(store, command, payload, previous, remote, gh, options)
 }
 
+// Older private missions predate the plan flag. Match their private workspace
+// or the exact concurrent admission and submission, never just a ticket number.
+function privateHistory(store,mission) {
+  if (!store.root || !mission.projectId || !mission.startedRevision) return false
+  const key = [mission.projectId,mission.number,mission.startedRevision].join('-')
+  if (existsSync(join(store.root,'private-'+key))) return true
+  const previous = mission.startedRevision - 1
+  for (const name of readdirSync(store.root)) {
+    if (!/^concurrent-admission-\d+\.json$/.test(name)) continue
+    const {id} = JSON.parse(readFileSync(join(store.root,name),'utf8'))
+    if (!/^[a-f0-9]{64}$/.test(id)) continue
+    const file = join(store.root,'start-'+id+'-'+previous+'.json')
+    if (existsSync(file) && JSON.parse(readFileSync(file,'utf8')).submission === store.readMetadata(mission.startedRevision).request)
+      return true
+  }
+  return false
+}
+
 function change(store, command, payload, previous, remote, gh, options) {
   requireInput(Number.isSafeInteger(previous) && previous >= 0 && previous < Number.MAX_SAFE_INTEGER,
     'Expected a valid revision in --at.', 'invalid_input')
+  const budgetDecision = command === 'record' && payload[0] === 'continue' &&
+    field(payload[1],'Budget decision',{optional:true}) !== undefined
   const request = digest(JSON.stringify([command, ...payload, ...(options?.admission ? [options.admission] : options?.mission ? [previous] : [])]))
   while (true) {
     const revisions = store.revisions()
@@ -95,7 +117,7 @@ function change(store, command, payload, previous, remote, gh, options) {
     const replay = selected.find(revision => revision > previous &&
       (options?.mission || options?.admission || revision === previous + 1) &&
       store.readMetadata(revision).request === request)
-    if (replay) return {revision:replay,replay:true}
+    if (replay && !budgetDecision) return {revision:replay,replay:true}
     if (!options?.admission)
       requireInput(previous === (selected[0] ?? 0), 'State advanced. Run status before trying again.', 'stale_revision')
     const revision = latest + 1
@@ -105,13 +127,34 @@ function change(store, command, payload, previous, remote, gh, options) {
       requireInput(options?.admission ? !activeMissions(store, payload[0], revisions).some(saved => saved.mission.number === payload[0].number) :
         !mission || completion(store, mission), 'A mission is already active. Run status to resume it.', 'active_mission')
       mission = submit(store, ...payload, revision)
+      if (options?.admission) mission.privatePlan = true
       if (remote && mission.projectId !== undefined && !mission.approvalGrants.problem &&
           !mission.approvalGrants.plan && !mission.approvalGrants.merge)
         mission.automaticRepairDiagnosis = true
     } else {
       requireInput(mission, 'No saved mission. Use submit first.')
       if (command === 'record') {
-        record(mission, ...payload, options?.mission ? scopedStore(store,mission) : store)
+        if (!mission.privatePlan && ['plan','candidate','repair','review','delivery-repair','delivery-review','head-changed','resume-delivery'].includes(payload[0]) &&
+            (options?.privateDispatch || privateHistory(store,mission))) mission.privatePlan = true
+        if (['candidate','repair'].includes(payload[0]) && options?.privateDispatch)
+          field(payload[1],'Coder session')
+        if (['candidate','repair'].includes(payload[0]) && !options?.privateDispatch)
+          requireInput(!mission.privatePlan && !field(payload[1],'Coder session',{optional:true}) && !mission.candidates.at(-1)?.coder,
+            'Only the private supervisor can record a private candidate.')
+        if (payload[0] === 'review' && !options?.privateDispatch)
+          requireInput(!mission.privatePlan && !mission.candidates.at(-1)?.coder && !field(payload[1],'Reviewer session',{optional:true}),
+            'Only the private supervisor can record a private review.')
+        if (payload[0] === 'resume-delivery') {
+          const pr = mission.delivery.at(-1)?.pr
+          requireInput(mission.stage === 'delivery-head-changed' && pr,'No changed PR to reconcile.')
+          requireInput(mission.privatePlan || mission.candidates.at(-1)?.coder,'Only private missions can resume a restored PR.')
+          const read = gh ?? ((...args)=>execFileSync('gh',args,{encoding:'utf8',timeout:30000}))
+          const live = JSON.parse(read('pr','view',pr,'-R',mission.repository,'--json','url,state,headRefOid,headRefName,baseRefName,isCrossRepository'))
+          requireInput(live.url === pr && live.state === 'OPEN' && live.isCrossRepository === false &&
+            live.headRefName === 'workflow/issue-'+mission.number && live.baseRefName === mission.ready.base && live.headRefOid === mission.candidates.at(-1).sha,
+            'Restore the reviewed head on the original open PR before resuming delivery.')
+        }
+        record(mission, ...payload, options?.mission ? scopedStore(store,mission) : store, previous)
         if (payload[0] === 'plan') {
           const decision = planDecision(store, mission, remote, gh)
           if (decision.allowed) approve(mission, mission.plans.at(-1).file, store, 'Advance project grant ' + decision.grant)
@@ -129,7 +172,7 @@ function change(store, command, payload, previous, remote, gh, options) {
     options?.beforeSave?.(revision, request)
     if (store.save(revision, request, mission)) return {revision, replay:false}
     if (!options) {
-      if (store.readMetadata(revision).request === request) return {revision,replay:true}
+      if (!budgetDecision && store.readMetadata(revision).request === request) return {revision,replay:true}
       throw new InputError('State advanced. Run status before trying again.', 'stale_revision')
     }
   }

@@ -128,7 +128,7 @@ function catalog(store,config) {
     if (m.stage === 'delivered' && config.adapter === 'direct-docker-pi-private' &&
         mergeState(store,m)?.merge && !completion(store,m)) {
       const worker = checkpoint && readWorkerCheckpoint(config,store,job).data
-      record.stage = worker?.verificationFailed ? 'merged_verification_failed' : 'merged_pending_verification'
+      record.stage = verificationStage(worker,revision)
     }
     records.push(record)
     byStart.set(first,record)
@@ -352,4 +352,9 @@ export function pollStatuses(config,operator) {
   const records=catalog(store,config)
   const tool=projectServiceTools(config,operator).find(t=>t.name==='mission_status')
   return selector=>selectedStatus(store,config,tool,records,selector)
+}
+
+export function verificationStage(worker,revision) {
+  if (worker?.revision !== revision || !worker.verificationFailed) return 'merged_pending_verification'
+  return worker.deploymentBlocked ? 'merged_deployment_blocked' : 'merged_verification_failed'
 }

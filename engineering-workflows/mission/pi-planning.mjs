@@ -1,7 +1,7 @@
 import {githubReadExecutor,runExternalRead} from './recovery-state.mjs'
 import {execFileSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
-import {existsSync,readFileSync} from 'node:fs'
+import {existsSync,readFileSync,renameSync} from 'node:fs'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {checkPlanningEvidence} from './planning-evidence.mjs'
@@ -12,7 +12,7 @@ import {roleSession} from '../builder/role-session.mjs'
 import {validatedKind} from '../builder/drive.mjs'
 import {cleanupDisposableRole} from './private-workspace.mjs'
 import {digest,publish,requireInput} from './store.mjs'
-import {field} from './transitions.mjs'
+import {field,record} from './transitions.mjs'
 import {resolveTicket} from '../builder-project.mjs'
 import {sourceRoot} from '../install.mjs'
 
@@ -85,7 +85,7 @@ export async function planStage(config, mission, store, owner, revision, cleanup
     'Return the completed Markdown document or BLOCKED with the reason. Inspect /workspace read-only. Base '+base,
     'Use the exact template headings and labels. Return only Markdown, without a surrounding code fence.',
     investigating ? 'Under ## Verified findings start each finding with "- **Finding:** " followed by "  - **Evidence:** ". Include the full base SHA in Repository context.'
-      : 'Under ## Mission and evidence cite the exact brief filename. In ## Human approval include one line exactly "**Decision:** Pending".',
+      : 'Include **Required unit tests:** with a JSON array of exact shell commands under Verification. The checkout is read-only at /workspace and networking is disabled. Use temporary paths for output and caches. Use [] only when no unit tests apply. Under ## Mission and evidence cite the exact brief filename. In ## Human approval include one line exactly "**Decision:** Pending".',
     'For every verified finding, write exactly one Evidence line. After **Evidence:** use exactly file `path` lines 1-3 (substitute real repository-relative path and lines), or observation N, exit X, output "exact excerpt" using an Observation number returned by your tool. Put all explanation in Finding or Planning impact.',
     'Verified GitHub issue snapshot (live at preparation):\n'+issue,readFileSync(store.artifact(mission.file),'utf8'),mission.brief ?? '',brief].join('\n\n')
   const planned = owner && 'planning-'+mission.startedRevision+'-'+revision+'.json'
@@ -100,6 +100,14 @@ export async function planStage(config, mission, store, owner, revision, cleanup
       ['brief','plan'].includes(saved.kind) &&
       planningHandoff(investigating,base,mission.brief,document,url)===saved.kind,
       'The saved planning result does not match the current mission.')
+    try {
+      if (saved.kind === 'plan') field(document,'Required unit tests')
+      record(structuredClone(mission),saved.kind,document,store)
+    } catch (error) {
+      // Keep the evidence but allow a new planning session on explicit retry.
+      if (owns()) renameSync(join(store.root,planned),join(store.root,planned+'.rejected-'+randomUUID()))
+      throw error
+    }
     return [saved.kind,document]
   }
   const session = owner ?? randomUUID()
@@ -127,6 +135,8 @@ export async function planStage(config, mission, store, owner, revision, cleanup
     let kind
     try {
       kind = planningHandoff(investigating,base,mission.brief,result.result,url)
+      if (kind === 'plan') field(result.result,'Required unit tests')
+      record(structuredClone(mission),kind,result.result,store)
       if (kind === 'brief') checkPlanningEvidence(result.result,path =>
         execFileSync('git',['-C',checkout,'cat-file','blob',base+':'+path],{encoding:'utf8',stdio:['ignore','pipe','ignore']}),observations)
     } catch (error) {

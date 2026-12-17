@@ -111,9 +111,11 @@ test('required policy reconciliation retains configured and unreported host requ
     /Classic branch protection unavailable/)
 })
 
-for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
-  test(dockerImage ? 'Docker delivery role receives a verified candidate after lost publication responses' :
-    'delivery reconciles lost responses with one branch and PR',{skip:dockerImage === undefined},async t=>{
+for (const [dockerImage,deploy] of [[null,false],[null,true],[process.env.EW_PRIVATE_TEST_IMAGE,false]]) {
+  let title = 'delivery reconciles lost responses with one branch and PR'
+  if (dockerImage) title = 'Docker delivery role receives a verified candidate after lost publication responses'
+  else if (deploy) title = 'EW-14 merged deployment blocker recovers without another merge'
+  test(title,{skip:dockerImage === undefined},async t=>{
     const root = mkdtempSync(join(tmpdir(),'ew-delivery-fixture-'))
     t.after(()=>rmSync(root,{recursive:true,force:true}))
     const checkout = join(root,'repo')
@@ -136,7 +138,18 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     const privateBranch = 'mission/101-25-1'
     const target = {remote:'origin',host:'github.com',repository,account:'fixture',connection:'cli',
       base:'main',ci:{mode:'blocking',checks:['Verify']},review:'skip'}
+    assert.throws(()=>saveDeliverySettings(checkout,{...target,completion:{mode:'deployment-required'}}),/completion mode/)
+    assert.equal(saveDeliverySettings(checkout,{...target,completion:{mode:'merge-only'}}).completion.mode,'merge-only')
+    if (deploy) target.completion={mode:'deployment-required',environment:'production',healthCheck:'Probe',appId:9}
+    assert.throws(()=>saveDeliverySettings(checkout,{...target,ci:{...target.ci,repairLimit:-1}}),/Invalid delivery/)
+    assert.equal(saveDeliverySettings(checkout,{...target,ci:{...target.ci,repairLimit:0}}).ci.repairLimit,0)
     saveDeliverySettings(checkout,target)
+    if (deploy) {
+      const {completion,...legacy}=target
+      assert.deepEqual(saveDeliverySettings(checkout,legacy).completion,completion)
+      assert.equal(saveDeliverySettings(checkout,{...legacy,completion:{mode:'merge-only'}}).completion.mode,'merge-only')
+      saveDeliverySettings(checkout,target)
+    }
     const store = openStore(join(root,'state'),process.cwd(),true)
     const worktree = join(store.root,'private-101-25-1')
     mkdirSync(worktree)
@@ -411,6 +424,15 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
       '## Acceptance criteria','The candidate must pass Verify.',
       '## Thermo review and required changes','Reproduced the exact failure on the fixture.',
     ].join('\n\n')
+    const supervised = {...structuredClone(ctx.mission),failedRepairs:0}
+    supervised.candidates.at(-1).coder = 'writer'
+    record(supervised,blockedKind,blocked,store)
+    assert.equal(supervised.stage,'review')
+    const product = [diagnosisReview('Product','Changes requested'),'**Reviewer session:** independent',
+      '**Test evidence:** '+supervised.candidates.at(-1).evidence,'**Repair focus:** {"criterion":1,"step":1,"reproduction":"inspection","path":"candidate","line":1,"observed":"fails check","expected":"passes check"}'].join('\n')
+    record(supervised,'review',product,store)
+    assert.equal(supervised.stage,'repair')
+    assert.equal(supervised.ciRepairRuns[0].run,failedObservation.failure.runEvidence)
     const summarizeEvidence = (receipt,result,save)=>save('**PR:** '+result.pr+'\n**Head:** '+result.head)
     function persistedDiagnosis(mission,classification,failure,findings=[]) {
       const saved = structuredClone(mission)
@@ -576,6 +598,7 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     liveHead = sha
     assert.deepEqual(await dispatch(),['regression','fixture'])
     if (!dockerImage) await exerciseCompletion({ctx,execute,git,upstream,url})
+    if (deploy) return
     const observationsBeforeNonBlocking = hostObservations
     target.ci.mode = 'non-blocking'
     saveDeliverySettings(checkout,target)
@@ -714,15 +737,17 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     assert.equal(creates,1)
 
     if (dockerImage) return
-    for (const scenario of ['repair','exhaust','clear']) await t.test('AT-12 private supervisor '+{
+    for (const scenario of ['repair','exhaust','clear','limit']) await t.test('AT-12 private supervisor '+{
       repair:'reuses the reservation after a CI rerun and publishes one fix',
       exhaust:'exhausts two rounds across CI and regression',
+      limit:'propagates a confirmed zero CI budget and pauses before writing',
       clear:'adopts passing evidence after reservation without starting a writer',
     }[scenario],async trial=>{
       const exhaust = scenario === 'exhaust'
       target.review = 'skip'
       target.ci.mode = 'blocking'
-      saveDeliverySettings(checkout,target)
+      const confirmed = saveDeliverySettings(checkout,scenario === 'limit'
+        ? {...target,ci:{...target.ci,repairLimit:0}} : target)
       git('checkout','--detach',sha)
       liveHead = sha
       ref = sha+'\trefs/heads/'+publicBranch
@@ -754,11 +779,15 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
       const writes = [], reviews = []
       let regressionCount = 0
       let awaitingEvidence = scenario === 'clear'
-      let legacyFocus = scenario === 'repair'
       let replacementBlocks = scenario === 'repair' ? 2 : 0
       let privateClock = Date.now()
       trial.mock.method(Date,'now',()=>privateClock)
-      const runSettings = {...ctx.settings,settings:target}
+      const {deliveryId} = confirmedRuntime(active,repository,checkout)
+      const runSettings = {...ctx.settings,settings:confirmed,deliveryId}
+      // Bind the isolated fixture snapshot to this trial's confirmed policy.
+      const receiptPath = join(first.worktree,sha+'.json')
+      const receipt = JSON.parse(readFileSync(receiptPath,'utf8'))
+      writeFileSync(receiptPath,JSON.stringify({...receipt,deliveryId}))
       const testConfig = {...config,state:repairState}
       const remote = (bin,args,options)=>{
         const result = execute(bin,args,options)
@@ -782,7 +811,7 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
           if (replacementVerdict.startsWith('Blocked')) replacementBlocks--
           const report = diagnosis ? (awaitingEvidence
             ? diagnosisReview('Ambiguous','Blocked',blocking).replace('isolated fixture observation','fixture-sensitive-marker /var/run/docker.sock')
-            : diagnosisReview('Product','Changes requested',blocking)+(legacyFocus ? '' :
+            : diagnosisReview('Product','Changes requested',blocking)+(
               '\n* **Repair focus:** {"criterion":1,"step":1,"reproduction":"inspection","path":"candidate","line":1,"observed":"uses different value","expected":"uses approved value"}'))
             : ['https://github.com/example/demo/issues/25','**Candidate:** '+candidate.sha,
               '**Mission and approved plan:** '+approval.approved,'**Target and base:** '+repository,
@@ -791,7 +820,8 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
               '## Acceptance criteria','Preserve the expected CLI output.',
               '## Thermo review and required changes','Reviewed the replacement commit.',
               '## Repair review',candidate.file+' '+candidate.requestedBy.file].join('\n')
-          return ['review',report]
+          return ['review',candidate.coder ? [report,'**Reviewer session:** '+owner,
+            '**Test evidence:** '+candidate.evidence,'**Review findings:** []'].join('\n') : report]
         }
         assert.equal(activeMission.stage,'repair')
         writes.push({sha:candidate.sha,round:activeMission.round,owner})
@@ -807,7 +837,9 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
           '**Approved plan:** '+approval.approved,'**Target:** '+repository,
           '**Branch:** '+privateBranch,'**Worktree:** '+candidate.worktree,
           '**Repair paths:** ["candidate"]',
-          '## Verification','Trusted fixture verification.',
+          '**Coder session:** '+owner,
+          '## Verification',JSON.stringify([{sha:next,command:'git show HEAD:candidate',exit:0,
+            commandDigest:digest('git show HEAD:candidate'),outputDigest:digest(git('show','HEAD:candidate'))}]),
           '## Verification justification','The approved checks are unchanged.',
           '## Repair details',candidate.sha+' '+repairEvidence(candidate)].join('\n')]
       }
@@ -832,6 +864,13 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
       }
       const beforePushes = pushes
       await pollRepair('review')
+      if (scenario === 'limit') {
+        const paused = (await pollRepair('repair-paused')).mission
+        assert.equal(paused.delivery.at(-1).ciRepairLimit,0)
+        assert.equal(paused.candidates.at(-1).ciBlocked,true)
+        assert.equal(writes.length,0)
+        return
+      }
       let blockedReview
       if (scenario === 'clear') {
         const blocked = await pollRepair('review-blocked')
@@ -879,10 +918,19 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
         assert.equal(cleared.candidates.length,1)
         assert.equal(cleared.candidates[0].regression.at(-1).head,sha)
         assert.equal(cleared.repairRefresh,undefined)
+        assert.deepEqual(cleared.ciRepairRuns,[])
+        assert.equal(cleared.round,0)
         return
       }
       if (!exhaust) {
-        legacyFocus = false
+        // Load a pre-upgrade reservation. A new private diagnosis must already have focus.
+        const legacy = structuredClone(reserved.mission)
+        const retained = legacy.candidates.at(-1)
+        const diagnosis = retained.reviews.at(-1)
+        delete diagnosis.repairFocus
+        diagnosis.file = retained.deliveryRepair = active.saveArtifact('review',
+          diagnosisReview('Product','Changes requested',legacy.delivery.at(-1).failure))
+        assert.ok(active.save(reserved.revision+1,digest('legacy reservation'),legacy))
         assert.equal((await pollRepair('review')).mission.repairRefresh.round,1)
         assert.equal(writes.length,0)
         assert.equal((await pollRepair('repair')).mission.round,1)
@@ -976,3 +1024,41 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     })
   })
 }
+
+test('EW-14 require the latest successful deployment and a subsequent trusted health check',async()=>{
+  const {deploymentEvidence}=await import('./private-completion.mjs')
+  const sha='b'.repeat(40)
+  const policy={mode:'deployment-required',environment:'production',healthCheck:'Probe /ready',appId:9}
+  const merge={repository:'example/demo',projectId:101,mergeCommit:sha,mergedAt:'2026-01-01T01:00:00Z',completion:policy}
+  const deployment={id:8,environment:'production',sha,created_at:'2026-01-01T01:01:00Z'}
+  const status={id:10,state:'success',created_at:'2026-01-01T01:02:00Z'}
+  const check={id:11,external_id:'deployment:8:status:10',name:policy.healthCheck,app:{id:9},status:'completed',conclusion:'success',head_sha:sha,
+    started_at:'2026-01-01T01:03:00Z',completed_at:'2026-01-01T01:04:00Z'}
+  const run=(changes={})=>{
+    const replies=[{id:101},[deployment],[status],{total_count:1,check_runs:[check]},[deployment],[status]]
+    Object.assign(replies,changes)
+    replies[6] ??= replies[3]
+    return deploymentEvidence(merge,()=>replies.shift())
+  }
+  assert.equal(deploymentEvidence({...merge,completion:{mode:'merge-only'}},()=>assert.fail('unexpected read')),undefined)
+  assert.equal(run().checkId,11)
+  const previous = {...deployment,id:7,sha:'a'.repeat(40)}
+  const rollback = [{id:101},[deployment,previous],[status],[{...status,id:12,created_at:check.completed_at}]]
+  assert.throws(()=>deploymentEvidence(merge,()=>rollback.shift()),/Another deployment/)
+  assert.throws(()=>run({6:{total_count:1,check_runs:[{...check,id:13}]}}),/Health check changed/)
+  assert.throws(()=>run({6:{total_count:1,check_runs:[{...check,conclusion:'failure'}]}}),/passing post-deployment/)
+  const older = {...check,id:12,external_id:'deployment:7:status:9'}
+  assert.equal(run({3:{total_count:2,check_runs:[older,check]}}).checkId,11)
+  assert.throws(()=>run({3:{total_count:2,check_runs:[check,{...check,id:13,conclusion:'failure',started_at:check.completed_at}]}}))
+  const unrelated = Array.from({length:100},(_,i)=>({...older,id:i+100}))
+  const pages = [{id:101},[deployment],[status],{total_count:101,check_runs:unrelated},
+    {total_count:101,check_runs:[check]},[deployment],[status],{total_count:1,check_runs:[check]}]
+  assert.equal(deploymentEvidence(merge,()=>pages.shift()).checkId,11)
+  assert.equal(run({3:{total_count:1,check_runs:[{...check,started_at:status.created_at}]}}).checkId,11)
+  for(const changes of [{0:{id:102}},{1:[]},{1:[{...deployment,sha:'other'}]},{1:[{...deployment,environment:'test'}]},
+    {2:[{...status,state:'pending'}]},{2:[{...status,environment:'staging'}]},{4:[{...deployment,id:42}]},{5:[{...status,state:'failure'}]}])
+    assert.throws(()=>run(changes))
+  for(const change of [{app:{id:1}},{head_sha:'other'},{name:'Verify'},{conclusion:'failure'},{status:'queued'},
+    {external_id:'deployment:9:status:10'},{started_at:merge.mergedAt},{completed_at:null}])
+    assert.throws(()=>run({3:{total_count:1,check_runs:[{...check,...change}]}}))
+})

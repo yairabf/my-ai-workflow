@@ -679,7 +679,7 @@ test('overlapping execution isolates edits and a blocked mission releases its sl
 })
 
 
-test('two ready PRs refresh their destination inside the merge guard',async t=>{
+test('EW-13 two ready PRs refresh their destination inside the merge guard',async t=>{
   const {config,store,root} = fixture(t)
   execFileSync('git',['init','-q',root])
   const target = {remote:'origin',host:'github.com',repository:config.repository,account:'fixture',
@@ -712,6 +712,18 @@ test('two ready PRs refresh their destination inside the merge guard',async t=>{
     const summary = mergeSummary(mission,issue,true)
     assert.ok(summary)
     const authority = authorityFor(ctx,summary)
+    assert.equal(authority.kind,'Advance project grant')
+    assert.throws(()=>authorityFor(ctx,{...summary,head:'f'.repeat(40)}),/Refresh/)
+    for (const invalidate of [
+      m=>{m.candidates[0].sha='f'.repeat(40)},
+      m=>{m.candidates[0].reviews[0].verdict='Blocked'},
+      m=>{m.delivery[0].ci='Failed'},
+    ]) {
+      const changed=structuredClone(mission)
+      invalidate(changed)
+      assert.equal(mergeSummary(changed,issue,true),null)
+      assert.throws(()=>authorityFor({...ctx,mission:changed},summary),/Refresh/)
+    }
     const branch = 'workflow/issue-'+issue
     let mergeCommit
     let liveBase
@@ -729,14 +741,21 @@ test('two ready PRs refresh their destination inside the merge guard',async t=>{
         head:{sha:currentHead ?? head,ref:branch,repo:{id:config.projectId}},
         base:{sha:liveBase,ref:'main',repo:{id:config.projectId}}})
     }
-    const run = (pause=false)=>mergeAfterRefresh(ctx,async callback=>{
+    const run = (pause=false,supplied=authorityFor(ctx,summary) ?? authority)=>mergeAfterRefresh(ctx,async callback=>{
       liveBase = destination
       observations.push([issue,liveBase])
       if (pause) await gate.promise
       return callback({identity:{repository:config.repository,projectId:config.projectId,issue,start:issue,branch,baseBranch:'main'},
         liveBase,gh,authorize:()=>({allow_squash_merge:true})})
-    },summary,authorityFor(ctx,summary) ?? authority,file)
-    return {run,confirm:()=>approveMerge(ctx.store,mission,issue,{...summary,expectedRevision:issue},true)}
+    },summary,supplied,file)
+    return {run,confirm:()=>{
+      assert.equal(authorityFor(ctx,summary),null)
+      approveMerge(ctx.store,mission,issue,{...summary,expectedRevision:issue},true)
+      assert.equal(authorityFor(ctx,summary).kind,'Human exact-head decision')
+      const changed=structuredClone(mission)
+      changed.delivery[0].head=changed.candidates[0].sha='f'.repeat(40)
+      assert.throws(()=>authorityFor({...ctx,mission:changed},summary),/Refresh/)
+    }}
   }
   const first = candidate(1)
   const second = candidate(2)
@@ -753,11 +772,12 @@ test('two ready PRs refresh their destination inside the merge guard',async t=>{
   currentHead = null
   saveApprovalSettings(store,config.repository,{plan:false,merge:false},config.projectId)
   await assert.rejects(second.run(),/Merge authority changed/)
+  await assert.rejects(second.run(false,null),/Merge authority changed/)
   assert.deepEqual(writes,[1])
   second.confirm()
   await second.run()
   assert.deepEqual(writes,[1,2])
-  assert.deepEqual(observations,[[1,'d'.repeat(40)],...Array.from({length:4},()=>[2,'a'.repeat(40)])])
+  assert.deepEqual(observations,[[1,'d'.repeat(40)],...Array.from({length:5},()=>[2,'a'.repeat(40)])])
   assert.deepEqual([...content],['base','intervening edit','edit 1','edit 2'])
 })
 

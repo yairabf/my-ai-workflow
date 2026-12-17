@@ -65,6 +65,7 @@ function validate(value) {
       !/^[\w.-]+(?:\/[\w.-]+)+$/.test(repository ?? '') || !/^[\w./-]+$/.test(base ?? '') ||
       !['cli','manual','mcp','skill'].includes(connection) || !(account === null || typeof account === 'string' && /^[\w-]+$/.test(account)) ||
       !['blocking','non-blocking'].includes(ci?.mode) ||
+      (ci.repairLimit !== undefined && (!Number.isSafeInteger(ci.repairLimit) || ci.repairLimit < 0)) ||
       !(ci.checks === null || Array.isArray(ci.checks) && new Set(ci.checks).size === ci.checks.length &&
         ci.checks.every(name => typeof name === 'string' && name.trim() && name === name.trim() &&
           !['OpenCodeReview (advisory)','Verify (project CI or setup required)'].includes(name))) ||
@@ -73,7 +74,17 @@ function validate(value) {
   if (['mcp','skill'].includes(connection) &&
       (typeof connectionRef !== 'string' || !/^[\w./ -]+$/.test(connectionRef)))
     throw new Error('Provide the nonsecret MCP name or installed skill path.')
-  return {remote,host,repository,account,connection,...(['mcp','skill'].includes(connection) ? {connectionRef} : {}),base,ci:{mode:ci.mode,checks:ci.checks},review}
+  const completion = value.completion
+  if (completion !== undefined) {
+    const {mode,environment,healthCheck,appId} = completion ?? {}
+    const required = mode === 'deployment-required'
+    if ((!required && mode !== 'merge-only') ||
+        Object.keys(completion).some(key=>!(required ? ['mode','environment','healthCheck','appId'] : ['mode']).includes(key)) ||
+        required && (connection !== 'cli' || !Number.isSafeInteger(appId) || appId < 1 ||
+          ![environment,healthCheck].every(name=>typeof name === 'string' && name.trim() && name === name.trim())))
+      throw new Error('Confirm completion mode, deployment environment, health check and GitHub App ID.')
+  }
+  return {remote,host,repository,account,connection,...(['mcp','skill'].includes(connection) ? {connectionRef} : {}),base,ci:{mode:ci.mode,checks:ci.checks,...(ci.repairLimit !== undefined && {repairLimit:ci.repairLimit})},review,...(completion && {completion})}
 }
 
 export function deliveryEligibility(mission, policy) {
@@ -112,6 +123,10 @@ export function saveDeliverySettings(checkout, value) {
   mkdirSync(lock)
   try {
     if (lstatSync(path,{throwIfNoEntry:false}) && !lstatSync(path).isFile()) throw new Error('Expected regular settings file.')
+    if (settings.completion === undefined) {
+      const previous = readDeliverySettings(checkout)
+      if (previous?.completion?.mode === 'deployment-required') settings.completion = previous.completion
+    }
     const temp = join(lock,'settings.json')
     writeFileSync(temp,JSON.stringify({version:1,settings})+'\n',{mode:0o600,flag:'wx'})
     renameSync(temp,path)

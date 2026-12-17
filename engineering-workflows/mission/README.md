@@ -701,3 +701,68 @@ the tracked and untracked files while resolving the blocker. Keep the saved
 issue, publication and merge intents for reconciliation, especially when the
 provider confirms a write but its response was lost. A confirmed merge advances
 through verification of the actual merged commit.
+
+### EW-02 · Bound missing plan retries
+
+A planning worker that returns without advancing the revision counts as a failed attempt. The existing worker limit is three attempts per revision, with a ten-second delay. After exhaustion, inspect the diagnostics and use retry_mission with the current revision and failure ID. A retry authorizes another attempt at planning. Implementation still requires approval. Run the EW-02 service test for the A1 exhaustion case.
+
+### EW-03 · Bind private test results to the candidate
+
+The supervisor replays the submitted verification commands on a clean candidate and retains earlier commands on repair. Private handoffs identify the coder session and require a nonempty result array with the exact SHA, command digest, output digest and zero exit per command. Reviewers check command coverage against the plan. Existing manual Markdown handoffs remain supported.
+
+### EW-04 · Verify independent private review
+
+The supervisor stamps the reviewer session from the role receipt. The reviewer must cite the exact checks artifact for the candidate and compare coverage with the approved plan. A coder cannot review their own handoff in the same session. The controller retains the session on the review.
+
+### EW-05 · Classify independent review findings
+
+Use **Review findings:** with a JSON array of unique stable IDs and severities, for example `[{"id":"help-flag","severity":"blocking"}]`. Use `non-blocking` for advisories. Mixed findings require changes. Blocked means evidence is missing. When evidence arrives on the same SHA, repeat each outstanding blocking ID or provide **Resolved blockers:** with a JSON array of its verified SHA-256 references. Explain the resolution in the review. Historical reviews without this field keep their original verdict and repair behavior.
+
+### EW-06 · Bound advisory corrections
+
+A passing review with non-blocking suggestions requests at most two correction rounds. Only schedule an advisory correction when it has a concrete repair focus. Writers receive structured focus and SHA-256 references instead of raw IDs and free-form reviewer text. To retire prior advice, submit **Resolved advisories:** with a JSON array of verified reference hashes. The third passing review retains unresolved suggestions and advances to delivery. The review history remains available on earlier candidates. CI and worker retries have separate budgets.
+
+### EW-07 · Request a fresh coder after repeated blocking findings
+
+Five consecutive candidates with identical sets of blocking IDs trigger one freshCoder request in repair status and private handoff. The request includes the approved plan, candidate, review and hashed finding references. A changed blocking set starts a new streak. A fresh session must have a different owner from the previous coder. Manual writers supply **Manual coder:**. Use **Reviewed manual coder:** to identify a missing writer in a blocking review, or **Previous manual coder:** during legacy stall recovery.
+
+### EW-08 · Pause after ten blocking reviews
+
+Structured private reviews count once per accepted blocking result. The tenth pauses before another repair. Status exposes blockingRounds, blockingLimit, advisoryRounds and the current review blocker. Existing CI, regression and worker attempts retain their own budgets. Legacy unclassified handoffs retain their existing limits.
+
+### EW-09 · Validate review budget decisions
+
+On review exhaustion use continue_repair with expectedRevision, head, blockerFile, resolution and budgetDecision. Extend grants one correction, reset starts another ten-round window, redirect grants one fresh session within approved scope. Supply lowercase extend, reset or redirect. CLI documents require Decision revision, Budget decision, Retained commit and Blocker fields and a Resolution section. Decisions retain the prior count and limit in notes. Refreshing the same blocking IDs preserves the reservation. Changed blockers require a new decision. A passing refresh retires the decision before any advisory work starts.
+
+### EW-10 · Require fresh approval and review after revisions
+
+A revised plan returns to approval. A replacement candidate needs a new review even when an earlier SHA returns. Replacing a correction before review preserves its original repair budget. Run the EW-10 controller and review-policy tests for the revised plan, changed head and replacement repair cases.
+
+### EW-11 · Require a verified diagnosis before private CI repair
+
+Private candidates reject direct delivery-repair handoffs. A Product diagnosis must match the current failure and run and identify the affected criterion, source location and behavior. Infrastructure stays in delivery and Ambiguous blocks for evidence. Existing manual handoffs retain their compatibility path.
+
+### EW-12 · Track CI repair reservations separately
+
+Private delivery captures the optional nonnegative integer ci.repairLimit from confirmed delivery settings. Zero requires a human decision before the first automatic CI repair. Omitting it adds no CI-specific ceiling. The existing shared safety limit still applies. Refreshing a reserved correction reuses its round. Status exposes ciRepairRounds and ciRepairLimit alongside the independent review counters.
+
+### EW-13 · Validate merge authority against the complete reviewed summary
+
+The merge guard compares the supplied summary with the current project policy, exact reviewed SHA, delivery, verification and regression evidence. A revoked grant requires a fresh exact-head human decision. A stale head or altered summary invalidates both paths.
+
+### EW-14 · Gate completion on configured deployment health
+
+Private completion always verifies the merged tree and post-merge regression. The optional completion policy defaults to merge-only. With deployment-required, the merged commit must match the latest successful deployment to the configured environment. A subsequent successful check must match the configured GitHub App, check name and merge SHA. Missing or failed health evidence leaves merged_deployment_blocked. Retry verification on the saved merge receipt without issuing a second merge.
+
+### Recover a retained candidate
+
+Use the controller's `record KIND FILE.md --at REVISION` command with the current revision. Include the exact issue URL, **Candidate:** with the retained SHA, **Review:** with its passing review filename, and a populated `## Resolution` section explaining the decision.
+
+- `skip-advisory` also requires **Repair round:** with the current reservation number. Use it before a replacement candidate is accepted, including after a blocked optional repair. The original review remains available and delivery still runs its usual checks.
+- `resume-delivery` also requires **Observation:** with the latest changed-head delivery filename and **PR:** with its URL. Preserve any external work before restoring the reviewed SHA. The controller checks the live GitHub PR, repository, branches and SHA before returning a private mission to delivery. A new external commit must go through supervised verification separately.
+
+For private advisory corrections, include a short, nonsecret `suggestion` and a one-based `focus` index into the repair focus list for each actionable finding. A suggestion without actionable context stays in the review. The reviewer receives the original reports and the mapping from IDs to hashes. The private writer receives structured correction details and redacted suggestions.
+
+Manual candidate handoffs with approved test commands must include **Passed unit tests:** under `## Verification` with a JSON array of exact passing commands. This records an operator attestation. Private handoffs still require the supervisor's commit-bound verification evidence.
+
+When updating delivery settings, omitting completion preserves deployment-required verification. Explicitly select merge-only to disable it. If the existing settings file is unreadable, confirm a completion mode as part of repairing the file. Deployment verification also checks older deployments for newer activity that could indicate a rollback.

@@ -717,3 +717,7 @@ The supervisor stamps the reviewer session from the role receipt. The reviewer m
 ### EW-05 · Classify independent review findings
 
 Use **Review findings:** with a JSON array of unique stable IDs and severities, for example `[{"id":"help-flag","severity":"blocking"}]`. Use `non-blocking` for advisories. Mixed findings require changes. Blocked means evidence is missing. Historical reviews without this field keep their original verdict and repair behavior.
+
+### EW-06 · Bound advisory corrections
+
+A passing review with non-blocking suggestions requests at most two correction rounds. Keep stable descriptive IDs for the repair session. The third passing review retains unresolved suggestions and advances to delivery. The review history remains available on earlier candidates. CI and worker retries have separate budgets.

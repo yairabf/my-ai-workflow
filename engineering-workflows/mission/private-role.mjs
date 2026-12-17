@@ -128,6 +128,7 @@ export function repairContext(mission) {
   return {
     repair:mission.round, remainingAutomaticRepairs:remainingRepairs(mission), candidate:current.sha,
     failureSource:current.repairFailure,
+    reviewFindings:review?.issues,
     failedChecks:checks.map((check,index)=>({step:index+1,
       ...(configured.has(check.name) && {name:check.name}),
       results:check.results.filter(result=>results.has(result))})),
@@ -151,6 +152,9 @@ function repairInputs(ctx) {
     read(mission.plans.at(-1).approved),
     'Repair facts '+JSON.stringify(repairContext(mission)),
     ...(resolution ? ['Operator resolution for this repair '+JSON.stringify(resolution)] : []),
+    ...(candidate.repairFailure === 'advisory' ? [
+      'Address the non-blocking suggestions identified by these IDs within the approved scope. Use approved requirements and the candidate diff. Avoid unrelated changes.',
+    ] : []),
     'Inspect the named repository path and line on the current candidate. Restore the expected behavior for the approved criterion. Reproduce the problem using approved verification or inspection as indicated. Treat criterion and failed step numbers as one-based positions.',
     'Use git diff '+ctx.base+' '+candidate.sha+' to inspect the existing change.',
     'The supervisor replays saved checks first. Return your verification commands and preserve approved coverage. Justify any test or assertion change with the approved criterion and the behavior it still verifies.',
@@ -189,10 +193,10 @@ export function promptFor(ctx,role,branch,head) {
     if (mission.candidates.at(-1).coder) contract.push(
       'Compare every required test in the approved plan against the saved results for this SHA. Reject missing coverage. Cite the checks on their own line:',
       '**Test evidence:** '+mission.candidates.at(-1).evidence)
-    contract.push('For Changes requested, include **Repair focus:** followed by JSON {"criterion":1,"step":1,"reproduction":"inspection","path":"src/cli.mjs","line":24,"observed":"rejects input","expected":"accepts input"}. Use the exact tracked source location on the reviewed candidate, and use one-based criterion and failing step positions.',
+    contract.push('For Changes requested or any advisory corrections, include **Repair focus:** followed by JSON {"criterion":1,"step":1,"reproduction":"inspection","path":"src/cli.mjs","line":24,"observed":"rejects input","expected":"accepts input"}. Use the exact tracked source location on the reviewed candidate, and use one-based criterion and failing step positions.',
       'For distinct corrections, return a JSON array of these objects. Use inspection for a defect demonstrated by reading the candidate. Use approved-verification for a reproduced failure. Select observed and expected behaviors from '+repairBehaviors.join(', ')+'. Keep raw logs, credentials and host paths out of this field.')
     if (!trustedClassification(mission)) contract.push(
-      'Include **Review findings:** followed by a JSON array of {"id":"stable-slug","severity":"blocking"} or non-blocking entries. Use [] for none. Reuse IDs for unresolved issues, describe each in the review and request changes only for blocking findings.')
+      'Include **Review findings:** followed by a JSON array of {"id":"descriptive-stable-slug","severity":"blocking"} or non-blocking entries. Use [] for none. Reuse IDs for unresolved issues, describe each in the review and request changes only for blocking findings.')
     const classification = trustedClassification(mission)
     if (classification?.failure) contract.push(
       'Diagnose the specific current observation. Use Changes requested with Product only for a reproducible in-scope product defect or independently confirmed blocking finding. Describe affected criteria, failing step and reproduction. Use Blocked with Ambiguous for an unresolved diagnosis and explain what is missing.',
@@ -310,7 +314,7 @@ function candidate(ctx,space,output,root,head,branch,receipt) {
 const requestsChanges = output => /^(?:\*\*)?Changes requested\b/.test(field(output,'Verdict'))
 
 function verifyRepairLocation(space,output,head) {
-  if (!requestsChanges(output)) return
+  if (!requestsChanges(output) && !field(output,'Repair focus',{optional:true})) return
   const focus = parseRepairFocus(output,true)
   requireInput(space.exec('git rev-parse HEAD') === head,'Repair focus must match the reviewed candidate.')
   for (const {path,line} of [focus].flat()) {

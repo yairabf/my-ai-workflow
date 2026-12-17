@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {record} from './transitions.mjs'
+import {record,remainingRepairs} from './transitions.mjs'
 import {digest} from './store.mjs'
 import {issue,implementation,review,commits} from './fixtures/mission-fixture.mjs'
 
@@ -56,7 +56,8 @@ test('EW-04 review binds distinct session, plan, candidate and checks',()=>{
 const blocking={id:'missing-help',severity:'blocking'}
 const advisory={id:'example-format',severity:'non-blocking'}
 function assess(m,items,outcome='Changes requested') {
-  submit(m,'review',verdict(m,outcome,'**Review findings:** '+JSON.stringify(items)))
+  const focus={criterion:1,step:1,reproduction:'inspection',path:'help.js',line:1,observed:'omits output',expected:'produces output'}
+  submit(m,'review',verdict(m,outcome,'**Review findings:** '+JSON.stringify(items)+'\n**Repair focus:** '+JSON.stringify(focus)))
 }
 
 test('EW-05 mixed findings block approval and preserve advisories',()=>{
@@ -67,4 +68,16 @@ test('EW-05 mixed findings block approval and preserve advisories',()=>{
   assess(m,[blocking,advisory])
   assert.equal(m.stage,'repair')
   assert.deepEqual(m.candidates[0].reviews[0].issues,[blocking,advisory])
+})
+
+test('EW-06 two advisory corrections preserve the third advisory without consuming CI budget',()=>{
+  const m=setup()
+  for(let index=0;index<3;index++) {
+    code(m,commits[index])
+    assess(m,[advisory],'Pass')
+    assert.equal(m.stage,index<2?'repair':'delivery')
+    assert.equal(remainingRepairs(m),2)
+  }
+  assert.equal(m.round,2)
+  assert.deepEqual(m.candidates.at(-1).reviews[0].issues,[advisory])
 })

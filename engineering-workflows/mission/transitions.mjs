@@ -192,7 +192,7 @@ export function currentDeliveryDiagnosis(mission) {
   return {failure:delivery.failure, classification:diagnosed ? review.failureClassification : 'Ambiguous'}
 }
 
-export const remainingRepairs = mission => Math.max(0, 2 - (mission.round ?? 0))
+export const remainingRepairs = mission => Math.max(0, 2 - (mission.round ?? 0) + (mission.reviewRounds ?? 0))
 
 function requestRepair(mission, candidate, source) {
   candidate.repairFailure = source
@@ -366,14 +366,23 @@ function review(mission, text, store) {
     requireInput(deliveryDiagnosisAllowed(failureClassification,failure,blockingFindings,findings),
       'Diagnosis must match the failure sources. Infrastructure needs failed CI. Resolved needs blocking findings and no failed CI. A passing diagnosis must corroborate every blocking finding.')
   }
-  const repairFocus = verdict === 'Changes requested'
+  const repairFocus = verdict === 'Changes requested' || issues?.length
     ? parseRepairFocus(text,false,{optional:true}) : undefined
+  if (candidate.coder && verdict === 'Pass' && issues?.length && !trustedClassification(mission) &&
+      (mission.advisoryRounds ?? 0) < 2) parseRepairFocus(text,true)
   candidate.reviews.push({ file, verdict, ...(issues && {issues}), ...(reviewer && {reviewer}), ...(repairFocus && {repairFocus}), ...(failure && {deliveryFailure:failure.id,failureClassification,
     ...(failure.runEvidence && {deliveryRunEvidence:failure.runEvidence})}),
     ...(summaries.length ? {classification:observation.advisoryEvidence,
       ...(failure?.blockingEvidence && {blockingClassification:failure.blockingEvidence})} : {}),
     ...(findings.length ? {findings, observation: mission.delivery.at(-1).file} : {}) })
-  if (verdict === 'Pass') {
+  if (verdict === 'Pass' && issues?.length && !trustedClassification(mission) &&
+      (mission.advisoryRounds ?? 0) < 2) {
+    mission.advisoryRounds = (mission.advisoryRounds ?? 0) + 1
+    mission.reviewRounds = (mission.reviewRounds ?? 0) + 1
+    mission.round++
+    candidate.repairFailure = 'advisory'
+    mission.stage = 'repair'
+  } else if (verdict === 'Pass') {
     mission.stage = 'delivery'
   } else if (verdict === 'Blocked') {
     mission.stage = 'review-blocked'

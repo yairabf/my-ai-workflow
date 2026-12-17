@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {record,remainingRepairs,freshCoderRequest,repairPause} from './transitions.mjs'
+import {advisoryEvidence,record,remainingRepairs,freshCoderRequest,repairPause} from './transitions.mjs'
 import {changeMission} from './controller.mjs'
 import {digest} from './store.mjs'
 import {issue,implementation,review,commits} from './fixtures/mission-fixture.mjs'
@@ -68,6 +68,10 @@ test('Blocked review retains confirmed blockers until evidence becomes available
   submit(m,'review',verdict(m,'Blocked','**Review findings:** '+JSON.stringify([blocking])))
   assert.equal(m.stage,'review-blocked')
   assert.deepEqual(m.candidates[0].reviews[0].issues,[blocking])
+  submit(m,'evidence','**Candidate:** '+commits[0])
+  assert.throws(()=>submit(m,'review',verdict(m)),/outstanding blockers/)
+  submit(m,'review',verdict(m)+'\n**Resolved blockers:** '+JSON.stringify([digest(blocking.id)]))
+  assert.equal(m.stage,'delivery')
 })
 
 test('EW-05 mixed findings block approval and preserve advisories',()=>{
@@ -102,12 +106,16 @@ test('EW-07 request a fresh session only after five unchanged blocking sets',()=
     else {
       assert.deepEqual(freshCoderRequest(m),{plan:approved,candidate:commits[i],
         review:m.candidates[i].reviews[0].file,findings:[blocking]})
+      const diagnosed=structuredClone(m)
+      diagnosed.candidates[0].repairFailure='delivery'
+      assert.ok(freshCoderRequest(diagnosed))
       const progress=structuredClone(m)
       progress.candidates[3].reviews[0].issues.push({...blocking,id:'resolved'})
       assert.equal(freshCoderRequest(progress),null)
       const next="f".repeat(40)
       assert.throws(()=>code(m,next,undefined,"coder4"),/fresh coder/)
       code(m,next)
+      assert.throws(()=>code(m,'9'.repeat(40),undefined,'coder4'),/fresh coder/)
       assert.equal(m.stage,"review")
     }
   }
@@ -156,6 +164,18 @@ test('EW-09 budget decisions bind to revision and blocker, preserve history and 
     assert.equal(remainingRepairs(m),2)
     assert.equal(Boolean(freshCoderRequest(m)),action==='redirect')
     assert.throws(()=>decide(text))
+    const refreshed = structuredClone(m)
+    submit(refreshed,'repair-review','**Candidate:** '+head+'\n**Review:** '+blockerFile+'\n**Repair round:** '+m.round)
+    assert.throws(()=>code(refreshed,'9'.repeat(40)),/repair/i)
+    const cleared = structuredClone(refreshed)
+    assess(cleared,[advisory],'Pass')
+    assert.equal(freshCoderRequest(cleared),null)
+    const changed = structuredClone(refreshed)
+    assess(changed,[{...blocking,id:'different'}])
+    assert.equal(changed.stage,'repair-paused')
+    assess(refreshed,[blocking,advisory])
+    assert.equal(refreshed.stage,'repair')
+    assert.equal(refreshed.round,m.round)
     code(m,digest('resumed'))
     assess(m,[blocking])
     assert.equal(m.stage,action==='reset'?'repair':'repair-paused')
@@ -199,8 +219,8 @@ function diagnose(m,classification,focus=true) {
   const outcome={Product:'Changes requested',Infrastructure:'Pass',Ambiguous:'Blocked'}[classification]
   const fields=['**Failure evidence:** '+failure.id,'**Failure run evidence:** '+failure.runEvidence,
     '**Failure classification:** '+classification]
-  if(focus && classification==='Product') fields.push('**Repair focus:** '+JSON.stringify({
-    criterion:1,step:1,reproduction:'approved-verification',path:'help.js',line:1,observed:'fails check',expected:'passes check'}))
+  if(focus && classification==='Product') fields.push('**Repair focus:** '+JSON.stringify(focus===true ? {
+    criterion:1,step:1,reproduction:'approved-verification',path:'help.js',line:1,observed:'fails check',expected:'passes check'} : focus))
   submit(m,'review',verdict(m,outcome,fields.join('\n')))
 }
 
@@ -212,6 +232,9 @@ test('EW-11 private CI failures require an independent diagnosis and a concrete 
     '**CI:** Failed','**Advisory review:** Pending','## Evidence','Failed check'].join('\n')),/diagnosis/)
   observeFailure(m)
   assert.throws(()=>diagnose(m,'Product',false),/Repair focus/)
+  const partial={criterion:1,step:1,reproduction:'inspection'}
+  for(const focus of [partial,{...partial,path:'help.js',line:1,observed:'fails check',expected:'fails check'}])
+    assert.throws(()=>diagnose(m,'Product',focus),/location and distinct/)
   for(const [classification,stage] of Object.entries({Infrastructure:'delivery',Ambiguous:'review-blocked',Product:'repair'})) {
     const copy=structuredClone(m)
     diagnose(copy,classification)
@@ -294,7 +317,56 @@ test('A mixed review retains unresolved advice across candidates until explicitl
   code(m,commits[1])
   assess(m,[],'Pass')
   assert.deepEqual(m.candidates.at(-1).reviews[0].issues,[advisory])
+  assert.deepEqual(advisoryEvidence(m),[{reference:digest(advisory.id),focus:m.candidates[0].reviews[0].repairFocus}])
   code(m,commits[2])
   submit(m,'review',verdict(m)+'\n**Resolved advisories:** '+JSON.stringify([digest(advisory.id)]))
   assert.equal(m.stage,'delivery')
+})
+
+test('Private plan replacements retain the test contract while manual handoffs use Markdown',()=>{
+  const m=setup()
+  m.privatePlan=true
+  m.brief='brief-'+digest('brief')+'.md'
+  const replacement=['## Mission and evidence',m.brief,'## Planned changes','Fix help','## Acceptance criteria',
+    'Show help','## Verification','Run tests','## Human approval','**Decision:** Pending'].join('\n')
+  assert.throws(()=>submit(m,'plan',replacement),/Required unit tests/)
+  const handoff=implementation({worktree:'/tmp/worktree'},approved,commits[0])
+  assert.throws(()=>submit(m,'candidate',handoff),/test evidence/)
+  const manual=setup()
+  manual.plans[0].requiredTests=['node --test']
+  submit(manual,'candidate',handoff)
+  assert.equal(manual.stage,'review')
+})
+
+test('Review refresh cannot consume another blocking round for identical findings',()=>{
+  const m=setup()
+  code(m)
+  assess(m,[blocking])
+  const file=m.candidates[0].reviews[0].file
+  submit(m,'repair-review','**Candidate:** '+commits[0]+'\n**Review:** '+file+'\n**Repair round:** 1')
+  assess(m,[blocking,advisory])
+  assert.equal(m.blockingRounds,1)
+  assert.equal(m.round,1)
+  assert.equal(m.stage,'repair')
+})
+
+test('Unrelated configured checks do not create another CI run',async()=>{
+  const {deliveryFailureEvidence}=await import('../builder/check-evidence.mjs')
+  const failure=checks=>deliveryFailureEvidence({head:commits[0],checks:[],requiredFailure:true,
+    required:[{name:'Verify',state:'FAILURE',bucket:'fail'}],policy:{ci:{mode:'blocking',checks}}})
+  assert.ok(failure(['Verify']).runEvidence)
+  assert.equal(failure(['Verify']).runEvidence,failure(['Lint','Verify']).runEvidence)
+})
+
+test('A legacy private workspace prevents manual takeover of the candidate',async t=>{
+  const {mkdtempSync,mkdirSync,rmSync}=await import('node:fs')
+  const {tmpdir}=await import('node:os')
+  const {join}=await import('node:path')
+  const root=mkdtempSync(join(tmpdir(),'ew-legacy-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const mission={...setup(),projectId:101,startedRevision:1}
+  mkdirSync(join(root,'private-101-7-1'))
+  const saved={...store,root,revisions:()=>[1],read:()=>({mission})}
+  const handoff=implementation({worktree:'/tmp/worktree'},approved,commits[0])
+  assert.throws(()=>changeMission(saved,'record',['candidate',issue+'\n'+handoff],1),/private supervisor/)
 })

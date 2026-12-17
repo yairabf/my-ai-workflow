@@ -1,5 +1,3 @@
-import {pendingAdvisories} from './transitions.mjs'
-import {randomUUID} from 'node:crypto'
 import {ExternalRecovery} from './recovery-state.mjs'
 import {parseRegressionEvidence} from './regression.mjs'
 import {execFileSync} from 'node:child_process'
@@ -9,7 +7,7 @@ import {roleInputs} from '../builder/mission-role.mjs'
 import {roleSession} from '../builder/role-session.mjs'
 import {sourceRoot} from '../install.mjs'
 import {issueUrl} from '../builder-project.mjs'
-import {freshCoderRequest,currentDeliveryDiagnosis,field,observedBlockingFindings,parseRepairFocus,populatedSection,repairBehaviors,repairEvidence,record,remainingRepairs,trustedClassification} from './transitions.mjs'
+import {unresolvedBlockers,advisoryEvidence,freshCoderRequest,currentDeliveryDiagnosis,field,observedBlockingFindings,parseRepairFocus,populatedSection,repairBehaviors,repairEvidence,record,remainingRepairs,trustedClassification} from './transitions.mjs'
 import {providerOptions} from './pi-runtime.mjs'
 import {stageProvider} from './pi-planning.mjs'
 import {basePack,workspace,docker,checkpoint,snapshot} from './private-workspace.mjs'
@@ -67,11 +65,11 @@ async function provider(ctx,space,role,prompt,receipt) {
     if (diff?.instructions) prompt+='\n'+diff.instructions
     const classification = role === 'review' && trustedClassification(ctx.mission)
     if (role === 'review') {
-      const pending = pendingAdvisories(ctx.mission)
+      const blockers = unresolvedBlockers(candidate)
+      if (blockers.length) prompt += '\nReconcile previous blockers after supplemental evidence. Repeat unresolved finding IDs or list verified reference hashes in **Resolved blockers:** as a JSON array with an explanation below. Review references: '+JSON.stringify(blockers)
+      const pending = advisoryEvidence(ctx.mission)
       if (pending.length) {
-        const evidence = ctx.mission.candidates.flatMap(item=>item.reviews).filter(item=>item.repairFocus).at(-1)
-        prompt += '\nRecheck prior advisories against the approved plan and diff. Preserve unresolved references by omission. Include **Resolved advisories:** as a JSON array of reference hashes only for verified fixes. '+JSON.stringify({
-          references:pending.map(item=>digest(item.id)),focus:evidence?.repairFocus})
+        prompt += '\nRecheck prior advisories against the approved plan and diff. Preserve unresolved references by omission. Include **Resolved advisories:** as a JSON array of reference hashes only for verified fixes. '+JSON.stringify(pending)
       }
     }
     if (classification) {
@@ -104,7 +102,7 @@ function regressionRepair(ctx) {
 
 function repairContinuation(mission) {
   const candidate = mission.candidates.at(-1)
-  const current = mission.notes.findLast(note=>note.kind === 'continue' && note.candidate === candidate.sha &&
+  const current = mission.notes.findLast(note=>note.kind === 'continue' && !note.superseded && note.candidate === candidate.sha &&
     (note.repair === repairEvidence(candidate) || note.decision && note.round === mission.round &&
       candidate.reviews.some(review=>review.file === note.repair)))
   return current && (current.round === undefined || current.round === mission.round) ? current : undefined
@@ -144,6 +142,7 @@ export function repairContext(mission) {
     repair:mission.round, remainingAutomaticRepairs:remainingRepairs(mission), candidate:current.sha,
     failureSource:current.repairFailure,
     freshCoder:Boolean(freshCoderRequest(mission)),
+    ...(current.repairFailure === 'advisory' && {advisories:advisoryEvidence(mission)}),
     reviewFindings:review?.issues?.map(({id,severity})=>({reference:digest(id),severity})),
     failedChecks:checks.map((check,index)=>({step:index+1,
       ...(configured.has(check.name) && {name:check.name}),
@@ -169,7 +168,7 @@ function repairInputs(ctx) {
     'Repair facts '+JSON.stringify(repairContext(mission)),
     ...(resolution ? ['Operator resolution for this repair '+JSON.stringify(resolution)] : []),
     ...(candidate.repairFailure === 'advisory' ? [
-      'Address the non-blocking suggestions identified by these IDs within the approved scope. Use approved requirements and the candidate diff. Avoid unrelated changes.',
+      'Use the structured focus attached to each advisory reference to address verifiable suggestions within the approved scope. Use approved requirements and the candidate diff. Avoid unrelated changes.',
     ] : []),
     'Inspect the named repository path and line on the current candidate. Restore the expected behavior for the approved criterion. Reproduce the problem using approved verification or inspection as indicated. Treat criterion and failed step numbers as one-based positions.',
     'Use git diff '+ctx.base+' '+candidate.sha+' to inspect the existing change.',
@@ -445,6 +444,12 @@ export function revokeInterruptedRepair(ctx,candidate) {
   // Keep unpublished edits in the revoked volume for operator inspection.
 }
 
+function obsoleteReview(mission,output) {
+  return mission.candidates.at(-1)?.coder && (!field(output,'Test evidence',{optional:true}) ||
+    !trustedClassification(mission) && !/^(?:\*\*)?Blocked\b/.test(field(output,'Verdict')) &&
+    !field(output,'Review findings',{optional:true}))
+}
+
 export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspace) {
   const {mission,config,store,owner,approval,revision,base,settings}=ctx
   const role=mission.stage==='review'?'review':mission.stage==='review-blocked'?'investigate':'implement'
@@ -454,6 +459,27 @@ export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspa
   const root=join(store.root,'private-'+key)
   mkdirSync(root,{recursive:true,mode:0o700})
   const saved=join(root,'result-'+revision+'.json')
+  const restart = role === 'review' && ctx.resumeFrom && /^[a-f0-9-]{36}$/.test(ctx.resumeFrom) &&
+    join(root,ctx.resumeFrom+'-output.json.superseded')
+  if (restart && existsSync(restart)) {
+    const {receipt} = JSON.parse(readFileSync(restart,'utf8'))
+    requireInput(receipt.owner === ctx.resumeFrom && receipt.revision === revision && receipt.role === role &&
+      receipt.head === mission.candidates.at(-1).sha && receipt.base === base && receipt.branch === branch &&
+      receipt.approval?.digest === approval.digest && receipt.approval?.decisionRevision === approval.decisionRevision &&
+      receipt.executionId === settings.executionId && receipt.deliveryId === settings.deliveryId &&
+      receipt.revokedAt && /^ew-private-[a-f0-9-]{36}$/.test(receipt.volume),
+      'Invalid superseded review receipt.')
+    ctx.guard()
+    if (docker(['volume','ls','-q','--filter','name=^'+receipt.volume+'$']).toString().trim() === receipt.volume)
+      docker(['volume','rm',receipt.volume])
+    return runPrivateRole({...ctx,resumeFrom:undefined},launch,createWorkspace)
+  }
+  const obsolete = saved+'.superseded'
+  if (!existsSync(saved) && role === 'review' && ctx.resumeFrom && existsSync(obsolete)) {
+    const previous = JSON.parse(ctx.read(JSON.parse(readFileSync(obsolete,'utf8')).file))
+    if (previous.owner === ctx.resumeFrom && previous.revision === revision)
+      return runPrivateRole({...ctx,resumeFrom:undefined},launch,createWorkspace)
+  }
   if (existsSync(saved)) {
     const {file,kind,result}=JSON.parse(readFileSync(saved,'utf8'))
     const prior=JSON.parse(ctx.read(file))
@@ -488,9 +514,9 @@ export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspa
       return payload
     }
     if (role === 'review' && mission.candidates.at(-1).coder &&
-        (!field(document,'Reviewer session',{optional:true}) || !field(document,'Test evidence',{optional:true}))) {
+        (!field(document,'Reviewer session',{optional:true}) || obsoleteReview(mission,document))) {
       // The old report cannot attest to a comparison the reviewer never performed.
-      renameSync(saved,saved+'.superseded-'+randomUUID())
+      renameSync(saved,obsolete)
       return runPrivateRole({...ctx,resumeFrom:undefined},launch,createWorkspace)
     }
     return [kind,document]
@@ -525,9 +551,9 @@ export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspa
       'The saved role output does not match the interrupted workspace.')
     ctx.guard()
     if (!write) snapshot(root,head)
-    if (role === 'review' && previous.coder && !field(output,'Test evidence',{optional:true})) {
+    if (restart && obsoleteReview(mission,output)) {
+      renameSync(pending,restart)
       teardown(space,receipt,true)
-      renameSync(pending,pending+'.superseded-'+randomUUID())
       return runPrivateRole({...ctx,resumeFrom:undefined},launch,createWorkspace)
     }
     const payload=rolePayload(ctx,space,output,root,head,branch,receipt)

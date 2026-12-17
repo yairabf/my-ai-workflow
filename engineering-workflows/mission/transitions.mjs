@@ -129,7 +129,7 @@ function plan(mission, text, store) {
     'A submitted plan must have one Pending decision.')
   requireInput(!/^\*\*(?:Approval authority|Approved revision):\*\*/m.test(text),
     'A submitted plan may not contain approval authority or an approved revision.')
-  const raw = field(text,'Required unit tests',{optional:true})
+  const raw = field(text,'Required unit tests',{optional:!mission.privatePlan})
   let requiredTests
   if (raw !== undefined) {
     try { requiredTests = JSON.parse(raw) } catch { /* rejected below */ }
@@ -192,18 +192,21 @@ export function currentDeliveryDiagnosis(mission) {
   return {failure:delivery.failure, classification:diagnosed ? review.failureClassification : 'Ambiguous'}
 }
 
+function blockingSignature(review) {
+  return review?.issues?.filter(item=>item.severity === 'blocking').map(item=>item.id).sort().join(',') ?? ''
+}
+
 export function freshCoderRequest(mission) {
   if (!['repair','repair-paused'].includes(mission.stage)) return null
   const candidate = mission.candidates.at(-1)
   const review = candidate.reviews.at(-1)
-  const decision = mission.notes.findLast(note=>note.decision && note.round === mission.round)
+  const decision = mission.notes.findLast(note=>note.decision && !note.superseded && note.round === mission.round)
   if (decision?.decision === 'redirect' && candidate.reviews.some(item=>item.file === decision.repair))
     return {plan:mission.plans.at(-1).approved,candidate:candidate.sha,review:review.file,findings:review.issues}
   if (mission.candidates.length < 5) return null
   const signature = item => {
-    if (item.repairFailure !== 'review') return ''
-    return item.reviews.at(-1)?.issues?.filter(issue=>issue.severity === 'blocking')
-      .map(issue=>issue.id).sort().join(',') ?? ''
+    if (!['review','delivery'].includes(item.repairFailure)) return ''
+    return blockingSignature(item.reviews.at(-1))
   }
   const current = signature(candidate)
   if (!current || !mission.candidates.slice(-5).every(item=>signature(item) === current) ||
@@ -219,9 +222,28 @@ function requestRepair(mission, candidate, source) {
     candidate.failedRepair = true
     mission.failedRepairs++
   }
-  if (source === 'review' && candidate.reviews.at(-1).issues && !trustedClassification(mission)) {
+  if (source === 'review' && candidate.reviews.at(-1).issues?.some(item=>item.severity === 'blocking') && !trustedClassification(mission)) {
     const refresh = mission.repairRefresh?.head === candidate.sha && mission.repairRefresh
-    if (refresh && mission.notes.some(note=>note.decision && note.candidate === candidate.sha && note.round === mission.round)) {
+    if (refresh?.reviewRound && refresh.blockers === blockingSignature(candidate.reviews.at(-1))) {
+      delete mission.repairRefresh
+      mission.stage = 'repair'
+      return
+    }
+    if (refresh && !refresh.reviewRound) {
+      mission.reviewRounds = (mission.reviewRounds ?? 0) + 1
+      refresh.reviewRound = true
+    }
+    const decision = refresh && mission.notes.findLast(note=>note.decision && !note.superseded && note.candidate === candidate.sha && note.round === mission.round)
+    if (decision) {
+      if (blockingSignature(candidate.reviews.find(item=>item.file === decision.repair)) !== blockingSignature(candidate.reviews.at(-1))) {
+        decision.superseded = true
+        mission.round--
+        mission.reviewRounds--
+        delete mission.repairRefresh
+        candidate.reviewExhausted = true
+        mission.stage = 'repair-paused'
+        return
+      }
       // An operator authorized one writer. Refreshing its focus is not a new candidate.
       delete mission.repairRefresh
       mission.stage = 'repair'
@@ -329,17 +351,19 @@ function candidate(mission, text, store, repair) {
   const manualCoder = !coder && field(text,'Manual coder',{optional:true})
   if (!coder && mission.candidates.some(item=>item.manualCoder))
     requireInput(manualCoder,'Continue identifying the manual writer with **Manual coder:**.')
-  if (freshCoderRequest(mission)) {
+  const requireFresh = !replacing && freshCoderRequest(mission)
+  const excludedCoder = replacing ? previous.excludedCoder : requireFresh &&
+    (previous.coder || previous.manualCoder || field(text,'Previous manual coder',{optional:true}))
+  if (excludedCoder || requireFresh) {
     const identity = coder || manualCoder
-    const prior = previous.coder || previous.manualCoder || field(text,'Previous manual coder',{optional:true})
-    requireInput(identity && prior && identity !== prior,
+    requireInput(identity && excludedCoder && identity !== excludedCoder,
       'Stalled review requires a fresh coder session. Use **Manual coder:** and identify a missing legacy owner with **Previous manual coder:**.')
   }
   const required = mission.plans.at(-1).requiredTests ?? []
-  if (coder || previous?.coder || required.length) {
+  if (coder || previous?.coder || mission.privatePlan) {
     let tests
     try { tests = JSON.parse(verification.split('\n')[0]) } catch { /* rejected below */ }
-    requireInput((coder || !previous?.coder && !mission.privatePlan) && Array.isArray(tests) && tests.length && tests.every(test =>
+    requireInput(coder && Array.isArray(tests) && tests.length && tests.every(test =>
       test?.sha === commit && test.exit === 0 && typeof test.command === 'string' && test.command.trim() &&
       test.commandDigest === digest(test.command) && /^[a-f0-9]{64}$/.test(test.outputDigest)) &&
       required.every(command=>tests.some(test=>test.command === command)),
@@ -361,7 +385,7 @@ function candidate(mission, text, store, repair) {
   if (repair) {
     requestedBy = replacing ? previous.requestedBy : { sha: previous.sha, file: repairEvidence(previous) }
     if (!replacing && previous.deliveryRepair === requestedBy.file) deliveryOrigin = requestedBy
-    else if (replacing || previous.reviews.at(-1)?.verdict === 'Changes requested') deliveryOrigin = previous.deliveryOrigin
+    else if (replacing || previous.repairFailure === 'advisory' || previous.reviews.at(-1)?.verdict === 'Changes requested') deliveryOrigin = previous.deliveryOrigin
     requireInput(branch === previous.branch && worktree === previous.worktree,
       'Use the dedicated branch and worktree from the preceding candidate.')
     const details = populatedSection(text, 'Repair details')
@@ -382,9 +406,9 @@ function candidate(mission, text, store, repair) {
   const reviewCorrection = repair && (replacing
     ? previous.reviewCorrection || previous.advisoryCorrection
     : previous.repairFailure === 'advisory' ||
-      previous.repairFailure === 'review' && previous.reviews.at(-1)?.issues && !trustedClassification(mission))
+      previous.repairFailure === 'review' && previous.reviews.at(-1)?.issues?.some(item=>item.severity === 'blocking') && !trustedClassification(mission))
   delete mission.repairRefresh
-  mission.candidates.push({ ...(reviewCorrection && {reviewCorrection:true}), ...(coder && {coder}), ...(manualCoder && {manualCoder}), ...(repairPaths && {repairPaths}), ...(verificationChanges.length && {verificationChanges}), sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
+  mission.candidates.push({ ...(excludedCoder && {excludedCoder}), ...(reviewCorrection && {reviewCorrection:true}), ...(coder && {coder}), ...(manualCoder && {manualCoder}), ...(repairPaths && {repairPaths}), ...(verificationChanges.length && {verificationChanges}), sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
   mission.stage = 'review'
 }
 
@@ -410,6 +434,24 @@ export function pendingAdvisories(mission) {
     // Replacements and changed PR heads may also have round zero.
   }
   return []
+}
+
+export function unresolvedBlockers(candidate) {
+  const refs = new Set()
+  for (const review of candidate.reviews.slice().reverse()) {
+    if (review.verdict !== 'Blocked') break
+    for (const issue of review.issues ?? []) if (issue.severity === 'blocking') refs.add(digest(issue.id))
+  }
+  return [...refs]
+}
+
+export function advisoryEvidence(mission) {
+  const reviews = mission.candidates.flatMap(candidate=>candidate.reviews)
+  return pendingAdvisories(mission).map(({id})=>{
+    const source = reviews.findLast(review=>review.repairFocus && review.issues?.some(item=>item.id === id) &&
+      !review.carried?.includes(digest(id)))
+    return {reference:digest(id),focus:source?.repairFocus}
+  })
 }
 
 function review(mission, text, store) {
@@ -438,7 +480,16 @@ function review(mission, text, store) {
   let issues = reviewFindings(text,verdict)
   if (candidate.coder && !trustedClassification(mission) && verdict !== 'Blocked')
     requireInput(issues,'Classify private review findings.')
+  const blockers = unresolvedBlockers(candidate)
+  if (blockers.length && verdict !== 'Blocked') {
+    const resolved = JSON.parse(field(text,'Resolved blockers',{optional:true}) ?? '[]')
+    const retained = issues?.filter(item=>item.severity === 'blocking').map(item=>digest(item.id)) ?? []
+    requireInput(Array.isArray(resolved) && resolved.every(ref=>blockers.includes(ref) && !retained.includes(ref)) &&
+      blockers.every(ref=>retained.includes(ref) || resolved.includes(ref)),
+      'Reconcile outstanding blockers with current findings or verified resolutions.')
+  }
   const pending = pendingAdvisories(mission)
+  let carried = []
   const rawResolved = field(text,'Resolved advisories',{optional:true})
   if (pending.length || rawResolved) {
     let resolved
@@ -447,6 +498,7 @@ function review(mission, text, store) {
       'Resolution must cite an outstanding advisory reference.')
     const retained = pending.filter(item=>!resolved.includes(digest(item.id)) &&
       !issues?.some(current=>current.id === item.id))
+    carried = retained.map(item=>digest(item.id))
     if (retained.length || resolved.length) issues = [...(issues ?? []),...retained]
   }
   if (verdict !== 'Blocked') {
@@ -461,7 +513,8 @@ function review(mission, text, store) {
     requireInput(reviewer && reviewer !== candidate.coder,'Review requires a distinct session.')
     requireInput(field(text,'Test evidence') === candidate.evidence,'Review must cite current test evidence.')
   }
-  const file = store.saveArtifact('review', text)
+  const artifact = carried.length ? text+'\n\n## Outstanding advisory references\n'+JSON.stringify(carried) : text
+  const file = store.saveArtifact('review', artifact)
   requireInput(verdict === 'Blocked' || !candidate.reviews.some((review) => review.file === file),
     'This review was already saved. Run status.')
   const findings = JSON.parse(field(text,'Corroborated findings',{optional:true}) ?? '[]')
@@ -486,14 +539,17 @@ function review(mission, text, store) {
   const repairFocus = verdict === 'Changes requested' || issues?.length
     ? parseRepairFocus(text,false,{optional:true}) : undefined
   const actionable = repairFocus && [repairFocus].flat().every(item=>item.path)
-  candidate.reviews.push({ file, verdict, ...(issues && {issues}), ...(reviewer && {reviewer}), ...(repairFocus && {repairFocus}), ...(failure && {deliveryFailure:failure.id,failureClassification,
+  candidate.reviews.push({ file, verdict, ...(carried.length && {carried}), ...(issues && {issues}), ...(reviewer && {reviewer}), ...(repairFocus && {repairFocus}), ...(failure && {deliveryFailure:failure.id,failureClassification,
     ...(failure.runEvidence && {deliveryRunEvidence:failure.runEvidence})}),
     ...(summaries.length ? {classification:observation.advisoryEvidence,
       ...(failure?.blockingEvidence && {blockingClassification:failure.blockingEvidence})} : {}),
     ...(findings.length ? {findings, observation: mission.delivery.at(-1).file} : {}) })
   if (verdict === 'Pass' && mission.repairRefresh?.head === candidate.sha && !mission.repairRefresh.observation) {
     // A refreshed review cleared the blocker before the writer ran.
+    const decision = mission.notes.findLast(note=>note.decision && !note.superseded && note.candidate === candidate.sha && note.round === mission.round)
+    if (decision) decision.superseded = true
     if (mission.repairRefresh.reviewRound) mission.reviewRounds--
+    if (mission.ciRepairRuns) mission.ciRepairRuns = mission.ciRepairRuns.filter(slot=>slot.round !== mission.round)
     delete mission.repairRefresh
     mission.round--
   }
@@ -705,7 +761,8 @@ export function record(mission, kind, text, store, revision) {
         'Refresh must identify the reserved repair and its review.')
       note(mission,kind,text,store,'repair','review')
       mission.repairRefresh = {head:candidate.sha,round:mission.round,
-        reviewRound:Boolean(review.issues && candidate.repairFailure === 'review' && !trustedClassification(mission))}
+        blockers:blockingSignature(review),
+        reviewRound:Boolean(mission.reviewRounds && review.issues?.some(item=>item.severity === 'blocking') && candidate.repairFailure === 'review' && !trustedClassification(mission))}
       return
     }
     case 'repair-refresh': {

@@ -1,5 +1,6 @@
 import { completion } from './lifecycle.mjs'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { hasTemplatePlaceholders } from '../builder/handoff.mjs'
 import { captureApprovalSettings, effectiveApproval, withApprovalLock, resolvedApprovalProject } from './approval-settings.mjs'
 import { ticketIdentity } from '../builder-project.mjs'
@@ -84,6 +85,24 @@ export function changeMission(store, command, payload, previous, remote = false,
   return change(store, command, payload, previous, remote, gh, options)
 }
 
+// Older private missions predate the plan flag. Match their private workspace
+// or the exact concurrent admission and submission, never just a ticket number.
+function privateHistory(store,mission) {
+  if (!store.root || !mission.projectId || !mission.startedRevision) return false
+  const key = [mission.projectId,mission.number,mission.startedRevision].join('-')
+  if (existsSync(join(store.root,'private-'+key))) return true
+  const previous = mission.startedRevision - 1
+  for (const name of readdirSync(store.root)) {
+    if (!/^concurrent-admission-\d+\.json$/.test(name)) continue
+    const {id} = JSON.parse(readFileSync(join(store.root,name),'utf8'))
+    if (!/^[a-f0-9]{64}$/.test(id)) continue
+    const file = join(store.root,'start-'+id+'-'+previous+'.json')
+    if (existsSync(file) && JSON.parse(readFileSync(file,'utf8')).submission === store.readMetadata(mission.startedRevision).request)
+      return true
+  }
+  return false
+}
+
 function change(store, command, payload, previous, remote, gh, options) {
   requireInput(Number.isSafeInteger(previous) && previous >= 0 && previous < Number.MAX_SAFE_INTEGER,
     'Expected a valid revision in --at.', 'invalid_input')
@@ -107,20 +126,22 @@ function change(store, command, payload, previous, remote, gh, options) {
       requireInput(options?.admission ? !activeMissions(store, payload[0], revisions).some(saved => saved.mission.number === payload[0].number) :
         !mission || completion(store, mission), 'A mission is already active. Run status to resume it.', 'active_mission')
       mission = submit(store, ...payload, revision)
+      if (options?.admission) mission.privatePlan = true
       if (remote && mission.projectId !== undefined && !mission.approvalGrants.problem &&
           !mission.approvalGrants.plan && !mission.approvalGrants.merge)
         mission.automaticRepairDiagnosis = true
     } else {
       requireInput(mission, 'No saved mission. Use submit first.')
       if (command === 'record') {
-        if (options?.privateDispatch && payload[0] === 'plan') mission.privatePlan = true
+        if (!mission.privatePlan && ['plan','candidate','repair','review'].includes(payload[0]) &&
+            (options?.privateDispatch || privateHistory(store,mission))) mission.privatePlan = true
         if (['candidate','repair'].includes(payload[0]) && options?.privateDispatch)
           field(payload[1],'Coder session')
         if (['candidate','repair'].includes(payload[0]) && !options?.privateDispatch)
           requireInput(!mission.privatePlan && !field(payload[1],'Coder session',{optional:true}) && !mission.candidates.at(-1)?.coder,
             'Only the private supervisor can record a private candidate.')
         if (payload[0] === 'review' && !options?.privateDispatch)
-          requireInput(!mission.candidates.at(-1)?.coder && !field(payload[1],'Reviewer session',{optional:true}),
+          requireInput(!mission.privatePlan && !mission.candidates.at(-1)?.coder && !field(payload[1],'Reviewer session',{optional:true}),
             'Only the private supervisor can record a private review.')
         record(mission, ...payload, options?.mission ? scopedStore(store,mission) : store, previous)
         if (payload[0] === 'plan') {

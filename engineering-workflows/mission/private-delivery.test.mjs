@@ -418,6 +418,15 @@ for (const [dockerImage,deploy] of [[null,false],[null,true],[process.env.EW_PRI
       '## Acceptance criteria','The candidate must pass Verify.',
       '## Thermo review and required changes','Reproduced the exact failure on the fixture.',
     ].join('\n\n')
+    const supervised = {...structuredClone(ctx.mission),failedRepairs:0}
+    supervised.candidates.at(-1).coder = 'writer'
+    record(supervised,blockedKind,blocked,store)
+    assert.equal(supervised.stage,'review')
+    const product = [diagnosisReview('Product','Changes requested'),'**Reviewer session:** independent',
+      '**Test evidence:** '+supervised.candidates.at(-1).evidence,'**Repair focus:** {"criterion":1,"step":1,"reproduction":"inspection","path":"candidate","line":1,"observed":"fails check","expected":"passes check"}'].join('\n')
+    record(supervised,'review',product,store)
+    assert.equal(supervised.stage,'repair')
+    assert.equal(supervised.ciRepairRuns[0].run,failedObservation.failure.runEvidence)
     const summarizeEvidence = (receipt,result,save)=>save('**PR:** '+result.pr+'\n**Head:** '+result.head)
     function persistedDiagnosis(mission,classification,failure,findings=[]) {
       const saved = structuredClone(mission)
@@ -768,7 +777,12 @@ for (const [dockerImage,deploy] of [[null,false],[null,true],[process.env.EW_PRI
       let replacementBlocks = scenario === 'repair' ? 2 : 0
       let privateClock = Date.now()
       trial.mock.method(Date,'now',()=>privateClock)
-      const runSettings = {...ctx.settings,settings:confirmed}
+      const {deliveryId} = confirmedRuntime(active,repository,checkout)
+      const runSettings = {...ctx.settings,settings:confirmed,deliveryId}
+      // Bind the isolated fixture snapshot to this trial's confirmed policy.
+      const receiptPath = join(first.worktree,sha+'.json')
+      const receipt = JSON.parse(readFileSync(receiptPath,'utf8'))
+      writeFileSync(receiptPath,JSON.stringify({...receipt,deliveryId}))
       const testConfig = {...config,state:repairState}
       const remote = (bin,args,options)=>{
         const result = execute(bin,args,options)
@@ -1011,16 +1025,19 @@ test('EW-14 require the latest successful deployment and a subsequent trusted he
   const run=(changes={})=>{
     const replies=[{id:101},[deployment],[status],{total_count:1,check_runs:[check]},[deployment],[status]]
     Object.assign(replies,changes)
+    replies[6] ??= replies[3]
     return deploymentEvidence(merge,()=>replies.shift())
   }
   assert.equal(deploymentEvidence({...merge,completion:{mode:'merge-only'}},()=>assert.fail('unexpected read')),undefined)
   assert.equal(run().checkId,11)
+  assert.throws(()=>run({6:{total_count:1,check_runs:[{...check,id:13}]}}),/Health check changed/)
+  assert.throws(()=>run({6:{total_count:1,check_runs:[{...check,conclusion:'failure'}]}}),/passing post-deployment/)
   const older = {...check,id:12,external_id:'deployment:7:status:9'}
   assert.equal(run({3:{total_count:2,check_runs:[older,check]}}).checkId,11)
   assert.throws(()=>run({3:{total_count:2,check_runs:[check,{...check,id:13,conclusion:'failure',started_at:check.completed_at}]}}))
   const unrelated = Array.from({length:100},(_,i)=>({...older,id:i+100}))
   const pages = [{id:101},[deployment],[status],{total_count:101,check_runs:unrelated},
-    {total_count:101,check_runs:[check]},[deployment],[status]]
+    {total_count:101,check_runs:[check]},[deployment],[status],{total_count:1,check_runs:[check]}]
   assert.equal(deploymentEvidence(merge,()=>pages.shift()).checkId,11)
   assert.equal(run({3:{total_count:1,check_runs:[{...check,started_at:status.created_at}]}}).checkId,11)
   for(const changes of [{0:{id:102}},{1:[]},{1:[{...deployment,sha:'other'}]},{1:[{...deployment,environment:'test'}]},

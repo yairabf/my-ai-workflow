@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
 import {once} from 'node:events'
-import {mkdtempSync,mkdirSync,readFileSync,rmSync,rmdirSync,writeFileSync,existsSync} from 'node:fs'
+import {chmodSync,mkdtempSync,mkdirSync,readFileSync,rmSync,rmdirSync,writeFileSync,existsSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -74,6 +74,9 @@ for(const failPlan of [false,true]) test(failPlan?'failed Plan records a worker 
   const git=(...args)=>execFileSync('git',args,{cwd:checkout,env,encoding:'utf8'}).trim()
   git('init','-qb','main')
   writeFileSync(join(checkout,'README.md'),failPlan?'No matching marker\n':'Synthetic example\n')
+  // The isolated container reads this synthetic fixture as UID 65534 even under umask 077.
+  chmodSync(checkout,0o755)
+  chmodSync(join(checkout,'README.md'),0o644)
   git('add','README.md')
   git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Base')
   const refs=git('show-ref')

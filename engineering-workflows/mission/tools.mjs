@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import { readFileSync, realpathSync, lstatSync } from 'node:fs'
 import { changeMission, findMission, identity } from './controller.mjs'
-import { InputError, normalizeMarkdown, openStore } from './store.mjs'
+import { digest, InputError, normalizeMarkdown, openStore } from './store.mjs'
 import { join } from 'node:path'
 import { nextAction } from './status.mjs'
 import { freshCoderRequest, currentDeliveryDiagnosis, remainingRepairs, repairPause } from './transitions.mjs'
@@ -61,6 +61,7 @@ export function statusFor(store,{mission,revision},current,scope) {
   const delivery = mission.delivery.at(-1)
   const observation = currentDeliveryDiagnosis(mission)
   const activeRepair = ['repair','repair-paused'].includes(mission.stage)
+  const fresh = freshCoderRequest(mission)
   const classification = mission.repairRefresh && mission.stage === 'delivery' && delivery?.outcome === 'classify'
     ? null : observation?.classification ?? (activeRepair && candidate?.repairFailure ? 'Product' : null)
   const diagnosis = (repairPause(mission) ? 'Repair is paused for an operator decision.' : null) ?? ({
@@ -77,7 +78,7 @@ export function statusFor(store,{mission,revision},current,scope) {
     planFile: plan?.file ?? null,
     approvedPlan: plan?.approved ?? null,
     repair: {
-      freshCoder: freshCoderRequest(mission),
+      freshCoder: fresh && {...fresh,findings:fresh.findings?.map(({id,severity})=>({reference:digest(id),severity}))},
       blockingRounds: mission.blockingRounds ?? 0,
       blockingLimit: mission.blockingLimit ?? 10,
       advisoryRounds: mission.advisoryRounds ?? 0,

@@ -1,4 +1,4 @@
-import { repairEvidence, needsReviewEvidence, needsRepairDiagnosis, repairPause } from '../mission/transitions.mjs'
+import { unresolvedBlockers, advisoryEvidence, repairEvidence, needsReviewEvidence, needsRepairDiagnosis, repairPause } from '../mission/transitions.mjs'
 import { currentRegression } from '../mission/regression.mjs'
 import { readRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
 import { resolvedApprovalProject } from '../mission/approval-settings.mjs'
@@ -176,6 +176,10 @@ function rolePrompt(m, store, def, workspace, base, candidate) {
   if (kind === 'worker-evidence')
     contract += '\nInvestigate the specific evidence gaps identified by the most recent independent review on the read-only candidate checkout. Run the applicable checks yourself, directing build products and temporary files to scratch. Identify each claim supported by a command and report its actual outcome. Return the issue URL, **Candidate:** ' + candidate.sha + ' and a ## Evidence section with exact commands, results, and sources. Identify unavailable external observations and the stage that can obtain them. Leave the verdict to the independent reviewer.'
   if (kind === 'review') {
+    const blockers = unresolvedBlockers(m.candidates.at(-1))
+    if (blockers.length) contract += '\nRepeat unresolved blocking IDs or identify verified resolutions in **Resolved blockers:** as a JSON array of hashes. '+JSON.stringify(blockers)
+    const pending = advisoryEvidence(m)
+    if (pending.length) contract += '\nRecheck these advisories against the candidate. Include **Resolved advisories:** with a JSON array of reference hashes for verified fixes only. '+JSON.stringify(pending)
     contract +=
       ' Use a literal **Verdict:** Changes requested — reason when confirmed defects require code corrections, even if evidence is also missing. Compare evidence claims with builder-observed command output. Request a specific in-scope correction when the candidate is missing a required implementation or verification fixture. Reserve Blocked for unavailable evidence or scope decisions where no candidate correction is established. Do not decorate the verdict value. This is the pre-publication review. Evaluate every criterion applicable to the candidate. List PR publication, remote CI, independent regression, the merge decision and terminal cleanup as pending delivery checks when they require a passing candidate review. Verify the candidate implements the approved behavior for each stage. If a required transition is absent or a reproducible failure needs a code change, return Changes requested with the failure and expected behavior. Report their actual status without treating their scheduled order as a candidate defect.'
 

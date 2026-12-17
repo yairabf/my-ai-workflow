@@ -716,7 +716,7 @@ The supervisor stamps the reviewer session from the role receipt. The reviewer m
 
 ### EW-05 · Classify independent review findings
 
-Use **Review findings:** with a JSON array of unique stable IDs and severities, for example `[{"id":"help-flag","severity":"blocking"}]`. Use `non-blocking` for advisories. Mixed findings require changes. Blocked means evidence is missing. Historical reviews without this field keep their original verdict and repair behavior.
+Use **Review findings:** with a JSON array of unique stable IDs and severities, for example `[{"id":"help-flag","severity":"blocking"}]`. Use `non-blocking` for advisories. Mixed findings require changes. Blocked means evidence is missing. When evidence arrives on the same SHA, repeat each outstanding blocking ID or provide **Resolved blockers:** with a JSON array of its verified SHA-256 references. Explain the resolution in the review. Historical reviews without this field keep their original verdict and repair behavior.
 
 ### EW-06 · Bound advisory corrections
 
@@ -724,7 +724,7 @@ A passing review with non-blocking suggestions requests at most two correction r
 
 ### EW-07 · Request a fresh coder after repeated blocking findings
 
-Five consecutive candidates with identical sets of blocking IDs trigger one freshCoder request in repair status and private handoff. The request includes the approved plan, candidate, review and findings. A changed blocking set starts a new streak. A fresh session must have a different owner from the previous coder. Manual writers supply **Manual coder:**. Use **Reviewed manual coder:** to identify a missing writer in a blocking review, or **Previous manual coder:** during legacy stall recovery.
+Five consecutive candidates with identical sets of blocking IDs trigger one freshCoder request in repair status and private handoff. The request includes the approved plan, candidate, review and hashed finding references. A changed blocking set starts a new streak. A fresh session must have a different owner from the previous coder. Manual writers supply **Manual coder:**. Use **Reviewed manual coder:** to identify a missing writer in a blocking review, or **Previous manual coder:** during legacy stall recovery.
 
 ### EW-08 · Pause after ten blocking reviews
 
@@ -732,7 +732,7 @@ Structured private reviews count once per accepted blocking result. The tenth pa
 
 ### EW-09 · Validate review budget decisions
 
-On review exhaustion use continue_repair with expectedRevision, head, blockerFile, resolution and budgetDecision. Extend grants one correction, reset starts another ten-round window, redirect grants one fresh session within approved scope. Supply lowercase extend, reset or redirect. CLI documents require Decision revision, Budget decision, Retained commit and Blocker fields and a Resolution section. Decisions retain the prior count and limit in notes.
+On review exhaustion use continue_repair with expectedRevision, head, blockerFile, resolution and budgetDecision. Extend grants one correction, reset starts another ten-round window, redirect grants one fresh session within approved scope. Supply lowercase extend, reset or redirect. CLI documents require Decision revision, Budget decision, Retained commit and Blocker fields and a Resolution section. Decisions retain the prior count and limit in notes. Refreshing the same blocking IDs preserves the reservation. Changed blockers require a new decision. A passing refresh retires the decision before any advisory work starts.
 
 ### EW-10 · Require fresh approval and review after revisions
 

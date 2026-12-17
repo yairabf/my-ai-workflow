@@ -196,7 +196,7 @@ export const remainingRepairs = mission => Math.max(0, 2 - (mission.round ?? 0) 
 
 function requestRepair(mission, candidate, source) {
   candidate.repairFailure = source
-  if (candidate.round && !candidate.failedRepair) {
+  if (candidate.round && !candidate.advisoryCorrection && !candidate.failedRepair) {
     candidate.failedRepair = true
     mission.failedRepairs++
   }
@@ -295,7 +295,8 @@ function candidate(mission, text, store, repair) {
   requireInput(paths === undefined || repair && Array.isArray(repairPaths) && repairPaths.every(path=>typeof path === 'string' && path),
     'Invalid changed repair paths.')
   if (repairPaths || verificationChanges.length) populatedSection(text,'Verification justification')
-  mission.candidates.push({ ...(coder && {coder}), ...(repairPaths && {repairPaths}), ...(verificationChanges.length && {verificationChanges}), sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
+  const advisoryCorrection = repair && (replacing ? previous.advisoryCorrection : previous.repairFailure === 'advisory')
+  mission.candidates.push({ ...(advisoryCorrection && {advisoryCorrection:true}), ...(coder && {coder}), ...(repairPaths && {repairPaths}), ...(verificationChanges.length && {verificationChanges}), sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
   mission.stage = 'review'
 }
 

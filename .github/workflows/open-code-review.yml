@@ -1,6 +1,12 @@
 name: OpenCodeReview
 
 on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Open same-repository PR to review
+        required: true
+        type: number
   workflow_run:
     workflows: [OpenCodeReview PR signal]
     types: [completed]
@@ -8,7 +14,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: open-code-review-${{ github.event.workflow_run.pull_requests[0].number || github.run_id }}
+  group: open-code-review-${{ github.event.workflow_run.pull_requests[0].number || inputs.pr_number || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -16,11 +22,13 @@ jobs:
     name: OpenCodeReview (advisory)
     if: >-
       vars.OCR_ENABLED != 'false' &&
-      github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_repository.id == github.event.repository.id &&
-      github.event.workflow_run.pull_requests[0].number &&
-      !github.event.workflow_run.pull_requests[1]
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.id == github.event.repository.id &&
+        github.event.workflow_run.pull_requests[0].number &&
+        !github.event.workflow_run.pull_requests[1]))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -32,24 +40,28 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number || inputs.pr_number }}
+          EVENT_NAME: ${{ github.event_name }}
           SIGNAL_HEAD: ${{ github.event.workflow_run.head_sha }}
           REPO_ID: ${{ github.event.repository.id }}
         run: |
-          if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ || ! "$SIGNAL_HEAD" =~ ^[0-9a-f]{40}$ ]]; then
+          if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ||
+                ( "$EVENT_NAME" != workflow_dispatch && ! "$SIGNAL_HEAD" =~ ^[0-9a-f]{40}$ ) ]]; then
             echo '::notice::Skipping review because the signal has no usable PR number or head.'
             exit 0
           fi
 
           pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
-          if jq -e --arg repo_id "$REPO_ID" --arg head "$SIGNAL_HEAD" '
+          if jq -e --arg event "$EVENT_NAME" --arg repo_id "$REPO_ID" --arg head "$SIGNAL_HEAD" '
             .state == "open" and .draft == false and
             (.head.repo.id | tostring) == $repo_id and
             (.base.repo.id | tostring) == $repo_id and
-            .base.ref == "main" and .head.sha == $head and
+            (.base.ref == "main" or (.base.ref | startswith("feature/"))) and
+            (.head.sha | test("^[0-9a-f]{40}$")) and
+            ($event == "workflow_dispatch" or .head.sha == $head) and
             .user.login != "dependabot[bot]"
           ' <<< "$pr" >/dev/null; then
-            printf 'number=%s\nhead=%s\n' "$PR_NUMBER" "$SIGNAL_HEAD" >> "$GITHUB_OUTPUT"
+            jq -r '"number=\(.number)\nhead=\(.head.sha)\nbase=\(.base.ref)"' <<< "$pr" >> "$GITHUB_OUTPUT"
           else
             echo '::notice::Skipping review because the PR is no longer eligible or its head changed.'
           fi
@@ -73,15 +85,14 @@ jobs:
         uses: alibaba/open-code-review@e74f2c6bd4422bd1e12d257d1725bcce1d6b9ddd # v1.14.2
         with:
           pr_number: ${{ steps.pr.outputs.number }}
-          base_ref: main
+          base_ref: ${{ steps.pr.outputs.base }}
           head_sha: ${{ steps.pr.outputs.head }}
           ocr_version: '1.14.2'
-          llm_url: https://api.openai.com/v1
+          llm_url: ${{ secrets.OCR_LLM_URL || vars.OCR_LLM_URL || 'https://api.openai.com/v1' }}
           llm_auth_token: ${{ secrets.OCR_LLM_AUTH_TOKEN }}
-          llm_model: gpt-6.1-terra
-          llm_use_anthropic: 'false'
-          llm_protocol: openai-responses
-          llm_extra_body: '{"reasoning":{"effort":"high"}}'
+          llm_model: ${{ vars.OCR_LLM_MODEL || 'gpt-6.1-terra' }}
+          llm_protocol: ${{ vars.OCR_LLM_PROTOCOL || 'openai-responses' }}
+          llm_extra_body: ${{ (vars.OCR_LLM_PROTOCOL || 'openai-responses') == 'openai-responses' && '{"reasoning":{"effort":"high"}}' || '' }}
           effort: high
           max_tokens_budget: ${{ steps.pr.outputs.number == '14' && steps.pr.outputs.head == '6dad3f34a9dd792a593b12cec2130aba962f255f' && '1500000' || '200000' }}
           review_concurrency: '2'

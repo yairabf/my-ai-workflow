@@ -224,13 +224,32 @@ export function deploymentEvidence(merge,read) {
     return {deploymentId:deployment.id,statusId:status.id,deployedAt:status.created_at}
   }
   const deployed = latest()
-  const result = read(repo+'/commits/'+sha+'/check-runs?filter=latest&app_id='+appId+
-    '&check_name='+encodeURIComponent(healthCheck))
-  const check = result.check_runs?.[0]
-  requireInput(result.total_count === 1 && result.check_runs?.length === 1 &&
+  const endpoint = repo+'/commits/'+sha+'/check-runs?filter=latest&app_id='+appId+
+    '&check_name='+encodeURIComponent(healthCheck)+'&per_page=100'
+  const externalId = 'deployment:'+deployed.deploymentId+':status:'+deployed.statusId
+  const seen = new Set()
+  const matches = []
+  let total
+  for (let page=1; ; page++) {
+    const result = read(endpoint+'&page='+page)
+    total ??= result.total_count
+    requireInput(Number.isSafeInteger(total) && total >= 0 && result.total_count === total &&
+      Array.isArray(result.check_runs) && result.check_runs.length === Math.min(100,total-seen.size),
+      'Health check results changed during verification.')
+    for (const run of result.check_runs) {
+      requireInput(Number.isSafeInteger(run?.id) && !seen.has(run.id),'Invalid or duplicate health check.')
+      seen.add(run.id)
+      if (run.external_id === externalId && run.name === healthCheck && run.app?.id === appId && run.head_sha === sha)
+        matches.push(run)
+    }
+    if (seen.size === total) break
+  }
+  requireInput(matches.every(run=>Number.isFinite(Date.parse(run.started_at))),'Waiting for health checks to start.')
+  matches.sort((a,b)=>Date.parse(b.started_at)-Date.parse(a.started_at))
+  const [check,next] = matches
+  requireInput((!next || Date.parse(check.started_at) > Date.parse(next.started_at)) &&
     Number.isSafeInteger(check?.id) && check.head_sha === sha && check.app?.id === appId &&
     check.name === healthCheck && check.status === 'completed' && check.conclusion === 'success' &&
-    check.external_id === 'deployment:'+deployed.deploymentId+':status:'+deployed.statusId &&
     Date.parse(check.started_at) >= Date.parse(deployed.deployedAt) &&
     Date.parse(check.completed_at) >= Date.parse(check.started_at),'Waiting for a passing post-deployment health check.')
   requireInput(isDeepStrictEqual(latest(),deployed),'Deployment changed during verification.')

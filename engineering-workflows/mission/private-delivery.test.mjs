@@ -1015,6 +1015,13 @@ test('EW-14 require the latest successful deployment and a subsequent trusted he
   }
   assert.equal(deploymentEvidence({...merge,completion:{mode:'merge-only'}},()=>assert.fail('unexpected read')),undefined)
   assert.equal(run().checkId,11)
+  const older = {...check,id:12,external_id:'deployment:7:status:9'}
+  assert.equal(run({3:{total_count:2,check_runs:[older,check]}}).checkId,11)
+  assert.throws(()=>run({3:{total_count:2,check_runs:[check,{...check,id:13,conclusion:'failure',started_at:check.completed_at}]}}))
+  const unrelated = Array.from({length:100},(_,i)=>({...older,id:i+100}))
+  const pages = [{id:101},[deployment],[status],{total_count:101,check_runs:unrelated},
+    {total_count:101,check_runs:[check]},[deployment],[status]]
+  assert.equal(deploymentEvidence(merge,()=>pages.shift()).checkId,11)
   assert.equal(run({3:{total_count:1,check_runs:[{...check,started_at:status.created_at}]}}).checkId,11)
   for(const changes of [{0:{id:102}},{1:[]},{1:[{...deployment,sha:'other'}]},{1:[{...deployment,environment:'test'}]},
     {2:[{...status,state:'pending'}]},{2:[{...status,environment:'staging'}]},{4:[{...deployment,id:42}]},{5:[{...status,state:'failure'}]}])

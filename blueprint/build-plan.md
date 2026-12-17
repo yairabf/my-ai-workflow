@@ -1,5 +1,7 @@
 # Build Plan
 
+**Current parallel track** · [EW tasks](#parallel-build-track) · [Roadmap](../docs/ROADMAP.md) · [Companion plan](https://github.com/yairabf/FlowRail/blob/main/blueprint/build-plan.md#parallel-build-track). Start with Feature 37 (EW-01). Feature 36 remains the integrated acceptance gate.
+
 ## First milestone — Initiation, investigation, and planning
 
 - [x] 15. **Initiate target repository** — Install Initiate and Investigator as a workflow pack, prepare and verify the six prerequisites before investigation, and record checkout readiness for later missions.
@@ -54,3 +56,39 @@
 - [x] 34. **Automatic recovery** — Reconcile interrupted sessions and external operations with bounded retries and persisted ownership. (Depends on: 32, 33; evidence: W6, AT-11/14.)
 - [x] 35. **CI repair and re-verification** — Close the loop from a confirmed blocking finding through a new reviewed head on the same PR. (Depends on: 32, 34; evidence: W5/W6, AT-12.)
 - [ ] 36. **Unattended builder acceptance** — Prove disconnect, reconnect, service restart, package compatibility and rollback on Windows. (Depends on: 25–35; evidence: W8, AT-01 through AT-14.)
+
+## Parallel build track
+
+Own policy, mission transitions and test cases. Keep standalone commands working. Run `bash .github/scripts/engineering-verify` and affected mission tests. Check off rows only with evidence. These are gap checks and implementation tasks, including behavior already present in part.
+
+- [ ] 37. **EW-01 · Validate investigation and plan artifacts** (Phase 2) — Start now. Exercise the pinned controller and current branch. Accept versioned plans with criteria and reject missing or stale evidence. Leave engineering quality to the reviewer.
+- [ ] 38. **EW-02 · Handle missing plans** (Phase 2) — After EW-01, test retry, bounded exhaustion and explicit recovery without advancing to implementation. Document the retry setting before changing defaults.
+- [ ] 39. **EW-03 · Require coder test evidence** (Phase 2) — Bind unit test results to the candidate. Missing or failed required tests prevent a successful handoff.
+- [ ] 40. **EW-04 · Verify independent review** (Phase 2) — After EW-03, require a distinct reviewer to compare the exact plan, SHA and tests. Reject mismatched evidence.
+- [ ] 41. **EW-05 · Classify findings** (Phase 2) — After EW-04, test blocking, non-blocking and mixed findings. Blocking items prevent approval. Preserve findings and define how legacy records are read.
+- [ ] 42. **EW-06 · Bound non-blocking corrections** (Phase 2) — After EW-05, allow at most two non-blocking correction cycles. Preserve remaining advisories and avoid an unbounded loop.
+- [ ] 43. **EW-07 · Request a fresh coder on a stall** (Phase 2) — After EW-05, compare repeated ineffective findings around blocking round five. Emit a fresh-session request with plan, candidate and findings. Test productive progress separately.
+- [ ] 44. **EW-08 · Bound blocking review** (Phase 2) — After EW-06–07, test rounds 9 and 10 and duplicate results. Ten unresolved blocking cycles yield a recoverable blocker. Keep CI and worker failure counters separate.
+- [ ] 45. **EW-09 · Validate budget decisions** (Phase 2) — After EW-08, exercise extension, reset and redirection. Bind decisions to the current blocker and revision. Reject replay and retain history.
+- [ ] 46. **EW-10 · Expire stale approvals** (Phase 2) — After EW-04, invalidate approval on a changed plan or candidate. Require fresh review for a revised SHA. Deliver A2 cases with EW-09.
+- [ ] 47. **EW-11 · Classify CI failures** (Phase 5) — Reuse Feature 35. Distinguish product defects, infrastructure faults and uncertain evidence. Only verified code findings request code edits.
+- [ ] 48. **EW-12 · Separate CI repair accounting** (Phase 5) — After EW-11, prove that a CI repair does not consume review budget. Deduplicate run evidence and test configured exhaustion without inventing a default.
+- [ ] 49. **EW-13 · Apply project merge policy** (Phase 5) — Test explicit approval and authorized automatic merge against the reviewed green head. Invalidate stale decisions on head change.
+- [ ] 50. **EW-14 · Define completion after merge** (Phase 5) — After EW-13, test configured merge-only and deployment-required completion. Report merged but deployment-blocked separately. Require relevant health evidence before completion.
+
+### Parallel development and integration
+
+Use separate branches and worktrees. Start EW-01 and FR-01 independently. Within each checkout take one row at a time. First reproduce the current behavior. If it already passes, record the test and close the gap without rewriting working code. Keep live mission evidence outside Git.
+
+| Checkpoint | Engineering Workflows | FlowRail |
+| --- | --- | --- |
+| A1 · planning | EW-01–02 supply successful, missing and exhausted plan cases | FR-01–03 exercise disconnect, duplicate intake and stale approvals on the current pin |
+| A2 · review | EW-03–10 supply pass, reject, stall, exhausted and resumed cases | FR-04–07 test execution, interrupted writes and reconciliation with fixtures until the new policy is available |
+| A · private pilot | Verify the package and document any changed fields, commands and persisted state | Verify the exact package, then run a private Windows mission to a reviewed commit or preserved blocker |
+| B · remote operation | Keep decisions bound to mission and revision | FR-08–09 prove isolation, reconnect and scoped control |
+| C · delivery | EW-11–14 define repair, merge and completion outcomes | FR-10–13 reconcile GitHub effects against the approved head and merged revision |
+| D · qualification | Supply regression evidence for the selected package | FR-14–15 rehearse recovery and repeat the integrated scenarios |
+
+**Handoff rule.** Keep FlowRail on Engineering Workflows 1.3.7 at e1081dd until a tested replacement is available. A change to main alone does not upgrade the host. For each changed behavior, provide a sanitized input, expected state, revision, artifact identity, next permitted action and replay outcome. Use the current mission APIs. No provider framework is required.
+
+For integration, the EW owner supplies the verified version, immutable source SHA, pack digest, compatibility notes and rollback constraints. The FR owner updates the pin in a separate change, runs the same cases through the host and checks stale decisions, duplicate delivery and restart. Keep old missions on compatible state. If incompatible, stop and preserve them for recovery. Restore the previous pin only with compatible data. A local pass closes a repository task, while a product milestone needs integrated evidence. Feature 36 remains open until its own acceptance criteria pass.

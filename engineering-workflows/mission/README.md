@@ -733,3 +733,7 @@ Structured private reviews count once per accepted blocking result. The tenth pa
 ### EW-09 · Validate review budget decisions
 
 On review exhaustion use continue_repair with expectedRevision, head, blockerFile, resolution and budgetDecision. Extend grants one correction, reset starts another ten-round window, redirect grants one fresh session within approved scope. Supply lowercase extend, reset or redirect. CLI documents require Decision revision, Budget decision, Retained commit and Blocker fields and a Resolution section. Decisions retain the prior count and limit in notes.
+
+### EW-10 · Require fresh approval and review after revisions
+
+A revised plan returns to approval. A replacement candidate needs a new review even when an earlier SHA returns. Replacing a correction before review preserves its original repair budget. Run the EW-10 controller and review-policy tests for the revised plan, changed head and replacement repair cases.

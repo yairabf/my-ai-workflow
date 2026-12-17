@@ -17,8 +17,9 @@ function submit(m,kind,text) {
 }
 function code(m,sha=commits[0],tests=[{...check,sha}]) {
   const prior=m.candidates.at(-1)
-  const repair=m.stage==='repair'
-  const details=repair?'## Repair details\n'+prior.sha+' '+prior.reviews.at(-1).file:''
+  const repair=m.stage==='repair' || m.stage==='review' && prior.round
+  const source=m.stage==='review'?prior.requestedBy:{sha:prior?.sha,file:prior?.reviews.at(-1)?.file}
+  const details=repair?'## Repair details\n'+source.sha+' '+source.file:''
   const handoff=implementation({worktree:'/tmp/worktree'},approved,sha,details)
     .replace('## Verification','**Coder session:** coder'+m.candidates.length+'\n## Verification')
     .replace('node cli.mjs --help returned the option.',JSON.stringify(tests))
@@ -159,4 +160,18 @@ test('EW-08 initial CI failure after a review correction is not a failed CI repa
     '**CI:** Failed','**Advisory review:** Pending','## Evidence','Failed check'].join('\n'))
   assert.equal(m.failedRepairs,0)
   assert.equal(remainingRepairs(m),1)
+})
+
+test('EW-10 replacing a repair preserves its origin and requires a new review',()=>{
+  const m=setup()
+  code(m)
+  assess(m,[blocking])
+  code(m,commits[1])
+  const stale=verdict(m)
+  code(m,commits[2])
+  assert.equal(m.candidates.at(-1).reviewCorrection,true)
+  assert.throws(()=>submit(m,'review',stale),/exact current candidate/)
+  assert.equal(m.stage,'review')
+  assess(m,[],'Pass')
+  assert.equal(m.stage,'delivery')
 })

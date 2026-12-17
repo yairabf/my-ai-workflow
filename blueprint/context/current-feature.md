@@ -11,6 +11,10 @@
 - Preserve revision history and allow approval only for the latest pending plan.
 - Leave engineering quality to independent review and retry policy to EW-02.
 
+## Follow-up work in review
+
+[EW-02 through EW-10](../../docs/ew-planning-review.md) add the A1 retry and A2 review cases. Features 38–46 are staged on separate branches pending review. The historical comparison for Feature 37 remains open.
+
 ## Verification
 
 Run `node --test --test-name-pattern EW-01 engineering-workflows/mission/mission-controller.test.mjs`

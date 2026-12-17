@@ -336,7 +336,7 @@ function candidate(mission, text, store, repair) {
   requireInput(paths === undefined || repair && Array.isArray(repairPaths) && repairPaths.every(path=>typeof path === 'string' && path),
     'Invalid changed repair paths.')
   if (repairPaths || verificationChanges.length) populatedSection(text,'Verification justification')
-  const reviewCorrection = repair && (previous.repairFailure === 'advisory' ||
+  const reviewCorrection = repair && (replacing ? previous.reviewCorrection : previous.repairFailure === 'advisory' ||
     previous.repairFailure === 'review' && previous.reviews.at(-1)?.issues && !trustedClassification(mission))
   mission.candidates.push({ ...(reviewCorrection && {reviewCorrection:true}), ...(coder && {coder}), ...(repairPaths && {repairPaths}), ...(verificationChanges.length && {verificationChanges}), sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
   mission.stage = 'review'

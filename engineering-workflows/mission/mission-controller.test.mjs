@@ -150,7 +150,7 @@ test('implementation approval binds saved plan bytes and the human decision revi
   assert.throws(() => implementationApproval(store, f.revision, mission), /handoff was changed/)
 })
 
-test('requires approval of the current revision and fresh review when the PR head changes', (t) => {
+test('EW-10 requires approval of the current revision and fresh review when the PR head changes', (t) => {
   const f = fixture(t)
   const statusTool = tools.find(tool => tool.name === 'mission_status')
   const status = (args = {}) => callTool(f.state, statusTool, args)
@@ -170,6 +170,7 @@ test('requires approval of the current revision and fresh review when the PR hea
   const firstApproval = f.saved('approved-plan')
   const revised = filename(f.record('plan', plan.replace('Update help.', 'Update help and its example.'), 'approval'), 'Pending plan')
   assert.match(f.raw(['--at', String(f.revision), 'approve', pending]).stderr, /current pending plan/)
+  assert.equal(status().approvedPlan, null)
   assert.equal(status().pendingPlan, readFileSync(join(f.state, revised), 'utf8'))
   const approved = filename(f.accept(['approve', revised], 'implementation'), 'Approved plan')
   assert.equal(status().pendingPlan, null)
@@ -206,6 +207,8 @@ test('requires approval of the current revision and fresh review when the PR hea
   f.record('head-changed', deliver(commits[2], 'Pending', 'Pending'), 'delivery-head-changed')
   f.reject('candidate', implementation(f, approved, commits[1]), /newly reported PR head/)
   f.record('candidate', implementation(f, approved, commits[2]), 'review')
+  f.reject('delivery', deliver(commits[2], 'Passed', 'Resolved'), /during review/)
+  f.reject('review', review(approved, commits[0], 'Pass — fixture passed'), /exact current candidate SHA/)
   f.record('review', review(approved, commits[2], 'Pass — reviewed the new head'), 'delivery')
   f.reject('delivery', deliver(commits[0], 'Passed', 'Resolved'), /superseded candidate SHA/)
   f.record('delivery', deliver(commits[2], 'Passed', 'Resolved'), 'regression')

@@ -112,8 +112,10 @@ test('required policy reconciliation retains configured and unreported host requ
 })
 
 for (const [dockerImage,deploy] of [[null,false],[null,true],[process.env.EW_PRIVATE_TEST_IMAGE,false]]) {
-  test(dockerImage ? 'Docker delivery role receives a verified candidate after lost publication responses' :
-    deploy ? 'EW-14 merged deployment blocker recovers without another merge' : 'delivery reconciles lost responses with one branch and PR',{skip:dockerImage === undefined},async t=>{
+  let title = 'delivery reconciles lost responses with one branch and PR'
+  if (dockerImage) title = 'Docker delivery role receives a verified candidate after lost publication responses'
+  else if (deploy) title = 'EW-14 merged deployment blocker recovers without another merge'
+  test(title,{skip:dockerImage === undefined},async t=>{
     const root = mkdtempSync(join(tmpdir(),'ew-delivery-fixture-'))
     t.after(()=>rmSync(root,{recursive:true,force:true}))
     const checkout = join(root,'repo')
@@ -1013,10 +1015,11 @@ test('EW-14 require the latest successful deployment and a subsequent trusted he
   }
   assert.equal(deploymentEvidence({...merge,completion:{mode:'merge-only'}},()=>assert.fail('unexpected read')),undefined)
   assert.equal(run().checkId,11)
+  assert.equal(run({3:{total_count:1,check_runs:[{...check,started_at:status.created_at}]}}).checkId,11)
   for(const changes of [{0:{id:102}},{1:[]},{1:[{...deployment,sha:'other'}]},{1:[{...deployment,environment:'test'}]},
     {2:[{...status,state:'pending'}]},{2:[{...status,environment:'staging'}]},{4:[{...deployment,id:42}]},{5:[{...status,state:'failure'}]}])
     assert.throws(()=>run(changes))
   for(const change of [{app:{id:1}},{head_sha:'other'},{name:'Verify'},{conclusion:'failure'},{status:'queued'},
-    {external_id:'deployment:9:status:10'},{started_at:status.created_at},{started_at:merge.mergedAt},{completed_at:null}])
+    {external_id:'deployment:9:status:10'},{started_at:merge.mergedAt},{completed_at:null}])
     assert.throws(()=>run({3:{total_count:1,check_runs:[{...check,...change}]}}))
 })

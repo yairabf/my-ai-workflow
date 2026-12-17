@@ -220,7 +220,7 @@ export async function exerciseCompletion({ctx,execute,git,upstream,url}) {
   const artifact = clientCall(config,false,'get_mission_artifact',{missionId:verified.missionId,artifactId:execution})
   assert.equal(JSON.parse(artifact.markdown).execution.cleaned,true)
   if (deploy) assert.equal(JSON.parse(verified.completion.markdown).deployment.checkId,11)
-  assert.equal(attempts,deploy?3:2)
+  assert.equal(attempts,2)
   assert.equal(writes,1)
   saveRecipe(checkout,original.recipe.recipe)
   git('checkout','--detach',upstream)

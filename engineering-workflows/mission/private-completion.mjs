@@ -231,7 +231,7 @@ export function deploymentEvidence(merge,read) {
     Number.isSafeInteger(check?.id) && check.head_sha === sha && check.app?.id === appId &&
     check.name === healthCheck && check.status === 'completed' && check.conclusion === 'success' &&
     check.external_id === 'deployment:'+deployed.deploymentId+':status:'+deployed.statusId &&
-    Date.parse(check.started_at) > Date.parse(deployed.deployedAt) &&
+    Date.parse(check.started_at) >= Date.parse(deployed.deployedAt) &&
     Date.parse(check.completed_at) >= Date.parse(check.started_at),'Waiting for a passing post-deployment health check.')
   requireInput(isDeepStrictEqual(latest(),deployed),'Deployment changed during verification.')
   return {...policy,...deployed,sha,checkId:check.id,checkedAt:check.completed_at}
@@ -247,13 +247,25 @@ async function verifyMerged(ctx,state,regress,execute) {
   try {
     requireInput(settings.deliveryConfirmed && settings.recipe?.recipe,reason)
     guard()
-    reason = 'Verify the actual squash parent and merged tree.'
-    const {parent,packBytes} = integratedPack(ctx,merge,execute)
-    attempt.parent = parent
-    reason = 'Check post-merge regression results and cleanup.'
-    const result = await regress(ctx,packBytes,merge.mergeCommit,true)
-    const sessionId = result?.[1] && field(result[1],'Session')
-    if (sessionId && ctx.cleanupOwners?.includes(sessionId)) attempt.session = sessionId
+    const policy = merge.completion ?? {mode:'merge-only'}
+    reason = 'Restore the completion policy recorded at merge.'
+    requireInput(isDeepStrictEqual(settings.settings.completion ?? {mode:'merge-only'},policy),reason)
+    const key = journal(mission)+'-regression-'+digest(JSON.stringify([receipt,merge.mergeCommit,attempt.recipe,settings.executionId]))
+    const cached = policy.mode === 'deployment-required' && stored(store,key)
+    if (cached) {
+      reason = 'Restore the passing post-merge regression receipt.'
+      requireInput(cached.receipt === receipt && /^[a-f0-9-]{36}$/.test(cached.session),reason)
+      attempt.parent = cached.parent
+      attempt.session = cached.session
+    } else {
+      reason = 'Verify the actual squash parent and merged tree.'
+      const {parent,packBytes} = integratedPack(ctx,merge,execute)
+      attempt.parent = parent
+      reason = 'Check post-merge regression results and cleanup.'
+      const result = await regress(ctx,packBytes,merge.mergeCommit,true)
+      const sessionId = result?.[1] && field(result[1],'Session')
+      if (sessionId && ctx.cleanupOwners?.includes(sessionId)) attempt.session = sessionId
+    }
     const session = stored(store,'session-'+attempt.session)
     requireInput(session?.merged && session.execution.head === merge.mergeCommit && session.execution.cleaned &&
       session.recipe === attempt.recipe && session.outcome === 'Pass','Post-merge verification did not pass.')
@@ -261,10 +273,10 @@ async function verifyMerged(ctx,state,regress,execute) {
     requireInput(settings.deliveryConfirmed && settings.recipe.revision === attempt.recipe,'Refresh recipe confirmation.')
     attempt.regression = session.file
     attempt.execution = executionArtifact(store,session)
-    const policy = merge.completion ?? {mode:'merge-only'}
-    reason = 'Restore the completion policy recorded at merge.'
-    requireInput(isDeepStrictEqual(settings.settings.completion ?? {mode:'merge-only'},policy),reason)
     if (policy.mode === 'deployment-required') {
+      const evidence = {receipt,parent:attempt.parent,session:attempt.session,execution:attempt.execution,regression:attempt.regression}
+      if (cached) requireInput(isDeepStrictEqual(cached,evidence),reason)
+      else requireInput(publish(store.root,key+'.json',JSON.stringify(evidence)),'Refresh the verified regression receipt.')
       deploymentBlocked = true
       reason = 'Confirm deployment to '+policy.environment+' and a passing '+policy.healthCheck+' check for '+merge.mergeCommit+'.'
       attempt.deployment = deploymentEvidence(merge,path=>JSON.parse((execute ?? execFileSync)('gh',['api',path,'--hostname','github.com'],

@@ -19,7 +19,7 @@ By default, completion verifies the squash tree and reruns regression. Projects 
 }
 ```
 
-The trusted app must set the check run `external_id` to `deployment:<deployment ID>:status:<successful status ID>` using GitHub numeric IDs. Start the check strictly after the status timestamp. Equal timestamps cannot establish order.
+The trusted app must set the check run `external_id` to `deployment:<deployment ID>:status:<successful status ID>` using GitHub numeric IDs. Create the check in response to the successful status. Equal timestamps are accepted at GitHub’s one-second precision because the external ID binds the exact status. Earlier timestamps are rejected. A deployment retry reuses validated passing regression evidence for the same merge receipt, recipe and execution settings.
 
 Save the full settings through Initiate and confirm delivery again before resuming. The registered GitHub account needs read access to deployments and check runs. The legacy builder refuses deployment-required merges. The supervisor observes evidence and never launches a deployment.
 

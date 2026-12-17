@@ -447,12 +447,15 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
         status.mergeReceipt = merged.receipt
         status.verification.failure = diagnostic.verificationFailure ?? null
         status.mergeCommit = merged.merge.mergeCommit
-        status.verification.postMerge = status.completion ? 'verified' :
-          diagnostic.revision === found.revision && diagnostic.verificationFailed ?
-            (diagnostic.deploymentBlocked ? 'merged_deployment_blocked' : 'merged_verification_failed') : 'merged_pending_verification'
+        status.verification.postMerge = 'merged_pending_verification'
+        if (status.completion) status.verification.postMerge = 'verified'
+        else if (diagnostic.revision === found.revision && diagnostic.verificationFailed)
+          status.verification.postMerge = diagnostic.deploymentBlocked ? 'merged_deployment_blocked' : 'merged_verification_failed'
         if (!status.completion) {
           status.stage = status.verification.postMerge
-          status.nextAction = 'Verify the complete regression recipe on '+status.mergeCommit+'.'
+          status.nextAction = status.stage === 'merged_deployment_blocked'
+            ? 'Verify the deployment and health check on '+status.mergeCommit+'.'
+            : 'Verify the complete regression recipe on '+status.mergeCommit+'.'
         } else status.nextAction = 'Verified merge '+status.mergeCommit+'.'
       }
     }

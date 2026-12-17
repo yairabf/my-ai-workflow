@@ -193,11 +193,11 @@ export function currentDeliveryDiagnosis(mission) {
 }
 
 export function freshCoderRequest(mission) {
-  if (mission.stage !== 'repair') return null
+  if (!['repair','repair-paused'].includes(mission.stage)) return null
   const candidate = mission.candidates.at(-1)
   const review = candidate.reviews.at(-1)
-  const decision = mission.notes.at(-1)
-  if (decision?.decision === 'redirect' && decision.repair === review?.file)
+  const decision = mission.notes.findLast(note=>note.decision && note.round === mission.round)
+  if (decision?.decision === 'redirect' && candidate.reviews.some(item=>item.file === decision.repair))
     return {plan:mission.plans.at(-1).approved,candidate:candidate.sha,review:review.file,findings:review.issues}
   if (mission.candidates.length < 5) return null
   const signature = item => {
@@ -239,7 +239,8 @@ function requestRepair(mission, candidate, source) {
   const reuse = reserved?.head === candidate.sha && reserved.round === mission.round
   const observation = mission.delivery.at(-1)
   const run = source === 'delivery' && observation?.failure?.runEvidence
-  if (run) {
+  const authorized = reuse && mission.notes.some(note=>note.ciOverride && note.round === mission.round && note.candidate === candidate.sha)
+  if (run && !authorized) {
     const runs = mission.ciRepairRuns ??= []
     const existing = runs.find(entry=>entry.run === run)
     const slot = reuse && runs.find(entry=>entry.round === mission.round)
@@ -298,7 +299,7 @@ export function needsRepairDiagnosis(mission) {
 
 function candidate(mission, text, store, repair) {
   const previous = mission.candidates.at(-1)
-  const replacing = ['review', 'review-blocked'].includes(mission.stage)
+  const replacing = !mission.repairRefresh && ['review', 'review-blocked'].includes(mission.stage)
   const stages = repair ? ['repair'] : ['implementation', 'delivery', 'delivery-head-changed', 'delivered']
   if (replacing && repair === Boolean(previous.round)) stages.push('review', 'review-blocked')
   atStage(mission, repair ? 'repair' : 'candidate', ...stages)
@@ -311,10 +312,10 @@ function candidate(mission, text, store, repair) {
   }
   const verification = populatedSection(text, 'Verification')
   const coder = field(text,'Coder session',{optional:true})
-  if (freshCoderRequest(mission) && previous.coder)
-    requireInput(coder !== previous.coder,'Stalled review requires a fresh coder session.')
+  if (freshCoderRequest(mission))
+    requireInput(coder && !mission.candidates.some(item=>item.coder === coder),'Stalled review requires a fresh coder session.')
   const required = mission.plans.at(-1).requiredTests ?? []
-  if (coder || previous?.coder || required.length) {
+  if (coder || previous?.coder) {
     let tests
     try { tests = JSON.parse(verification.split('\n')[0]) } catch { /* rejected below */ }
     requireInput(coder && Array.isArray(tests) && tests.length && tests.every(test =>
@@ -357,8 +358,8 @@ function candidate(mission, text, store, repair) {
   requireInput(paths === undefined || repair && Array.isArray(repairPaths) && repairPaths.every(path=>typeof path === 'string' && path),
     'Invalid changed repair paths.')
   if (repairPaths || verificationChanges.length) populatedSection(text,'Verification justification')
-  const reviewCorrection = repair && (replacing ? previous.reviewCorrection : previous.repairFailure === 'advisory' ||
-    previous.repairFailure === 'review' && previous.reviews.at(-1)?.issues && !trustedClassification(mission))
+  const reviewCorrection = repair && (replacing ? previous.reviewCorrection : (!previous.round || previous.reviewCorrection) && (previous.repairFailure === 'advisory' ||
+    previous.repairFailure === 'review' && previous.reviews.at(-1)?.issues && !trustedClassification(mission)))
   mission.candidates.push({ ...(reviewCorrection && {reviewCorrection:true}), ...(coder && {coder}), ...(repairPaths && {repairPaths}), ...(verificationChanges.length && {verificationChanges}), sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
   mission.stage = 'review'
 }
@@ -529,6 +530,13 @@ function delivery(mission, text, store, kind = 'delivery') {
       evidence.pr === pr && evidence.outcome === outcome && summary.receipt === receipt &&
       summary.session === evidence.session,'Trusted delivery receipt differs from this observation.')
     Object.assign(mission.delivery.at(-1),{receipt,handoff,observation:evidence.evidence, blocker:evidence.reason, ciRepairLimit:evidence.ciRepairLimit, failure:evidence.failure})
+  }
+  if (mission.repairRefresh?.observation && (changed || outcome === 'ready')) {
+    // CI recovered before a writer started. Release both reservations.
+    const round = mission.repairRefresh.round
+    mission.ciRepairRuns = mission.ciRepairRuns?.filter(slot=>slot.round !== round) ?? []
+    if (mission.round === round) mission.round--
+    delete mission.repairRefresh
   }
   if (changed) delete mission.repairRefresh
   if (changed) mission.stage = 'delivery-head-changed'
@@ -732,6 +740,7 @@ export function record(mission, kind, text, store, revision) {
       const pausedRound = pause?.cause === 'developer-blocker'
       note(mission, kind, text, store, 'repair-paused', 'repair')
       if (pause?.cause === 'ci-budget-exhausted') {
+        mission.notes.at(-1).ciOverride = true
         delete mission.candidates.at(-1).ciBlocked
         delete mission.repairRefresh
       }

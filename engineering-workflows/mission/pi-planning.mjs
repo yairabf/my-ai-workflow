@@ -100,6 +100,7 @@ export async function planStage(config, mission, store, owner, revision, cleanup
       ['brief','plan'].includes(saved.kind) &&
       planningHandoff(investigating,base,mission.brief,document,url)===saved.kind,
       'The saved planning result does not match the current mission.')
+    if (saved.kind === 'plan') field(document,'Required unit tests')
     return [saved.kind,document]
   }
   const session = owner ?? randomUUID()

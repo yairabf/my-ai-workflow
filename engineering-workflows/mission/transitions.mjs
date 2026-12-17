@@ -236,7 +236,24 @@ function requestRepair(mission, candidate, source) {
     mission.failedRepairs++
   }
   const reserved = mission.repairRefresh
-  if (reserved?.head === candidate.sha && reserved.round === mission.round) {
+  const reuse = reserved?.head === candidate.sha && reserved.round === mission.round
+  const observation = mission.delivery.at(-1)
+  const run = source === 'delivery' && observation?.failure?.runEvidence
+  if (run) {
+    const runs = mission.ciRepairRuns ??= []
+    const existing = runs.find(entry=>entry.run === run)
+    const slot = reuse && runs.find(entry=>entry.round === mission.round)
+    const index = slot ? runs.indexOf(slot) : runs.length
+    if (existing && existing !== slot || observation.ciRepairLimit !== undefined && index >= observation.ciRepairLimit) {
+      candidate.ciBlocked = true
+      mission.stage = 'repair-paused'
+      return
+    }
+    if (slot) slot.run = run
+    else if (reuse || remainingRepairs(mission) && mission.failedRepairs < 2)
+      runs.push({run,round:reuse ? mission.round : mission.round+1})
+  }
+  if (reuse) {
     delete mission.repairRefresh
     mission.stage = 'repair'
   } else if (remainingRepairs(mission) === 0 || mission.failedRepairs >= 2) {
@@ -251,6 +268,10 @@ export function repairPause(mission) {
   if (mission.stage !== 'repair-paused') return null
   const candidate = mission.candidates.at(-1)
   const review = candidate.reviews.at(-1)
+  if (candidate.ciBlocked) return {
+    cause:'ci-budget-exhausted',head:candidate.sha,blockerFile:review.file,
+    diagnosis:'CI run already reserved or automatic CI repair limit reached.',
+  }
   if (candidate.reviewExhausted) return {
     cause:'review-budget-exhausted',head:candidate.sha,blockerFile:review.file,
     diagnosis:'Blocking review limit reached. Inspect the outstanding findings and choose a budget decision.',
@@ -270,7 +291,7 @@ export function repairPause(mission) {
 }
 
 export function needsRepairDiagnosis(mission) {
-  return mission.stage === 'repair-paused' && !mission.candidates.at(-1)?.reviewExhausted && mission.automaticRepairDiagnosis === true &&
+  return mission.stage === 'repair-paused' && !mission.candidates.at(-1)?.ciBlocked && !mission.candidates.at(-1)?.reviewExhausted && mission.automaticRepairDiagnosis === true &&
     !mission.notes.some(note => note.kind === 'repair-diagnosis' &&
       note.head === mission.candidates.at(-1)?.sha)
 }
@@ -507,7 +528,7 @@ function delivery(mission, text, store, kind = 'delivery') {
       evidence.candidate === candidate.sha && evidence.review === candidate.reviews.at(-1)?.file &&
       evidence.pr === pr && evidence.outcome === outcome && summary.receipt === receipt &&
       summary.session === evidence.session,'Trusted delivery receipt differs from this observation.')
-    Object.assign(mission.delivery.at(-1),{receipt,handoff,observation:evidence.evidence, blocker:evidence.reason, failure:evidence.failure})
+    Object.assign(mission.delivery.at(-1),{receipt,handoff,observation:evidence.evidence, blocker:evidence.reason, ciRepairLimit:evidence.ciRepairLimit, failure:evidence.failure})
   }
   if (changed) delete mission.repairRefresh
   if (changed) mission.stage = 'delivery-head-changed'
@@ -710,6 +731,10 @@ export function record(mission, kind, text, store, revision) {
       }
       const pausedRound = pause?.cause === 'developer-blocker'
       note(mission, kind, text, store, 'repair-paused', 'repair')
+      if (pause?.cause === 'ci-budget-exhausted') {
+        delete mission.candidates.at(-1).ciBlocked
+        delete mission.repairRefresh
+      }
       if (!pausedRound) mission.round++
       mission.notes.at(-1).round = mission.round
       return

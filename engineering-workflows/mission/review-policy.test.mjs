@@ -207,3 +207,45 @@ test('EW-11 private CI failures require an independent diagnosis and a concrete 
     assert.equal(copy.round,classification==='Product'?1:0)
   }
 })
+
+test('EW-12 CI reservations are independent, deduplicated and capped by policy',()=>{
+  const m=setup()
+  code(m)
+  assess(m,[blocking])
+  code(m,commits[1])
+  assess(m,[],'Pass')
+  const fail=run=>{
+    observeFailure(m,run)
+    m.delivery.at(-1).ciRepairLimit=1
+    diagnose(m,'Product')
+  }
+  const zero=structuredClone(m)
+  observeFailure(zero)
+  zero.delivery.at(-1).ciRepairLimit=0
+  diagnose(zero,'Product')
+  assert.equal(zero.stage,'repair-paused')
+  assert.equal(zero.round,1)
+  fail('first')
+  assert.equal(m.stage,'repair')
+  assert.equal(m.ciRepairRuns.length,1)
+  const round=m.round
+  m.repairRefresh={round,head:commits[1]}
+  m.candidates.at(-1).reviews.pop()
+  const lowered=structuredClone(m)
+  observeFailure(lowered)
+  lowered.delivery.at(-1).ciRepairLimit=0
+  diagnose(lowered,'Product')
+  assert.equal(lowered.stage,'repair-paused')
+  assert.equal(lowered.round,round)
+  fail('first')
+  assert.equal(m.round,round)
+  assert.equal(m.ciRepairRuns.length,1)
+  code(m,commits[2])
+  assess(m,[],'Pass')
+  fail('second')
+  assert.equal(m.stage,'repair-paused')
+  assert.equal(m.blockingRounds,1)
+  assert.equal(m.reviewRounds,1)
+  assert.equal(m.ciRepairRuns.length,1)
+  assert.equal(repairPause(m).cause,'ci-budget-exhausted')
+})

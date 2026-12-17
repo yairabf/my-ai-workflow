@@ -136,6 +136,8 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
     const privateBranch = 'mission/101-25-1'
     const target = {remote:'origin',host:'github.com',repository,account:'fixture',connection:'cli',
       base:'main',ci:{mode:'blocking',checks:['Verify']},review:'skip'}
+    assert.throws(()=>saveDeliverySettings(checkout,{...target,ci:{...target.ci,repairLimit:-1}}),/Invalid delivery/)
+    assert.equal(saveDeliverySettings(checkout,{...target,ci:{...target.ci,repairLimit:0}}).ci.repairLimit,0)
     saveDeliverySettings(checkout,target)
     const store = openStore(join(root,'state'),process.cwd(),true)
     const worktree = join(store.root,'private-101-25-1')

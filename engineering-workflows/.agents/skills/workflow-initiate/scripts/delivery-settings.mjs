@@ -65,6 +65,7 @@ function validate(value) {
       !/^[\w.-]+(?:\/[\w.-]+)+$/.test(repository ?? '') || !/^[\w./-]+$/.test(base ?? '') ||
       !['cli','manual','mcp','skill'].includes(connection) || !(account === null || typeof account === 'string' && /^[\w-]+$/.test(account)) ||
       !['blocking','non-blocking'].includes(ci?.mode) ||
+      (ci.repairLimit !== undefined && (!Number.isSafeInteger(ci.repairLimit) || ci.repairLimit < 0)) ||
       !(ci.checks === null || Array.isArray(ci.checks) && new Set(ci.checks).size === ci.checks.length &&
         ci.checks.every(name => typeof name === 'string' && name.trim() && name === name.trim() &&
           !['OpenCodeReview (advisory)','Verify (project CI or setup required)'].includes(name))) ||
@@ -73,7 +74,7 @@ function validate(value) {
   if (['mcp','skill'].includes(connection) &&
       (typeof connectionRef !== 'string' || !/^[\w./ -]+$/.test(connectionRef)))
     throw new Error('Provide the nonsecret MCP name or installed skill path.')
-  return {remote,host,repository,account,connection,...(['mcp','skill'].includes(connection) ? {connectionRef} : {}),base,ci:{mode:ci.mode,checks:ci.checks},review}
+  return {remote,host,repository,account,connection,...(['mcp','skill'].includes(connection) ? {connectionRef} : {}),base,ci:{mode:ci.mode,checks:ci.checks,...(ci.repairLimit !== undefined && {repairLimit:ci.repairLimit})},review}
 }
 
 export function deliveryEligibility(mission, policy) {

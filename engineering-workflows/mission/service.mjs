@@ -409,6 +409,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     if (blocked) {
       const diagnosis = ({
         'developer-blocker':'The developer reported a repair blocker.',
+        'ci-budget-exhausted':'CI run already reserved or automatic CI repair limit reached.',
         'review-budget-exhausted':'Blocking review limit reached.',
         'repair-budget-exhausted':'Automatic repair budget exhausted.',
         'delivery-classification':'Independent review confirmed blocking PR findings.',

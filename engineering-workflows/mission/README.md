@@ -741,3 +741,7 @@ A revised plan returns to approval. A replacement candidate needs a new review e
 ### EW-11 · Require a verified diagnosis before private CI repair
 
 Private candidates reject direct delivery-repair handoffs. A Product diagnosis must match the current failure and run and identify the affected criterion, source location and behavior. Infrastructure stays in delivery and Ambiguous blocks for evidence. Existing manual handoffs retain their compatibility path.
+
+### EW-12 · Track CI repair reservations separately
+
+Private delivery captures the optional nonnegative integer ci.repairLimit from confirmed delivery settings. Zero requires a human decision before the first automatic CI repair. Omitting it adds no CI-specific ceiling. The existing shared safety limit still applies. Refreshing a reserved correction reuses its round. Status exposes ciRepairRounds and ciRepairLimit alongside the independent review counters.

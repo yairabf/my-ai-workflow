@@ -231,7 +231,7 @@ function requestRepair(mission, candidate, source) {
     mission.stage = 'repair'
     return
   }
-  if (candidate.round && !candidate.reviewCorrection && !candidate.failedRepair) {
+  if (candidate.round && !candidate.reviewCorrection && !candidate.advisoryCorrection && !candidate.failedRepair) {
     candidate.failedRepair = true
     mission.failedRepairs++
   }
@@ -293,7 +293,7 @@ function candidate(mission, text, store, repair) {
   const manualCoder = !coder && field(text,'Manual coder',{optional:true})
   if (freshCoderRequest(mission)) {
     const identity = coder || manualCoder
-    requireInput(identity && !mission.candidates.some(item=>item.coder === identity || item.manualCoder === identity),
+    requireInput(identity && identity !== previous.coder && identity !== previous.manualCoder,
       'Stalled review requires a fresh coder session. Identify a new manual writer with **Manual coder:**.')
   }
   const required = mission.plans.at(-1).requiredTests ?? []
@@ -429,6 +429,12 @@ function review(mission, text, store) {
     ...(summaries.length ? {classification:observation.advisoryEvidence,
       ...(failure?.blockingEvidence && {blockingClassification:failure.blockingEvidence})} : {}),
     ...(findings.length ? {findings, observation: mission.delivery.at(-1).file} : {}) })
+  if (verdict === 'Pass' && mission.repairRefresh?.head === candidate.sha && !mission.repairRefresh.observation) {
+    // A refreshed review cleared the blocker before the writer ran.
+    delete mission.repairRefresh
+    mission.round--
+    if (mission.reviewRounds) mission.reviewRounds--
+  }
   if (verdict === 'Pass' && issues?.length && !trustedClassification(mission) &&
       (mission.advisoryRounds ?? 0) < 2) {
     mission.advisoryRounds = (mission.advisoryRounds ?? 0) + 1

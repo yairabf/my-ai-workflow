@@ -60,6 +60,14 @@ function assess(m,items,outcome='Changes requested') {
   submit(m,'review',verdict(m,outcome,'**Review findings:** '+JSON.stringify(items)+'\n**Repair focus:** '+JSON.stringify(focus)))
 }
 
+test('Blocked review retains confirmed blockers until evidence becomes available',()=>{
+  const m=setup()
+  code(m)
+  submit(m,'review',verdict(m,'Blocked','**Review findings:** '+JSON.stringify([blocking])))
+  assert.equal(m.stage,'review-blocked')
+  assert.deepEqual(m.candidates[0].reviews[0].issues,[blocking])
+})
+
 test('EW-05 mixed findings block approval and preserve advisories',()=>{
   const m=setup()
   code(m)

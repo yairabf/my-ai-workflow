@@ -271,8 +271,9 @@ function candidate(mission, text, store, repair) {
     requireInput(manualCoder,'Continue identifying the manual writer with **Manual coder:**.')
   if (freshCoderRequest(mission)) {
     const identity = coder || manualCoder
-    requireInput(identity && (previous.coder || previous.manualCoder) && identity !== previous.coder && identity !== previous.manualCoder,
-      'Stalled review requires a fresh coder session. Identify a new manual writer with **Manual coder:**.')
+    const prior = previous.coder || previous.manualCoder || field(text,'Previous manual coder',{optional:true})
+    requireInput(identity && prior && identity !== prior,
+      'Stalled review requires a fresh coder session. Use **Manual coder:** and identify a missing legacy owner with **Previous manual coder:**.')
   }
   const required = mission.plans.at(-1).requiredTests ?? []
   if (coder || previous?.coder || required.length) {
@@ -365,7 +366,7 @@ function review(mission, text, store) {
   const match = /^(Pass|Changes requested|Blocked)\s+[—-]\s+(\S.*)$/.exec(verdictLine)
   requireInput(match, 'Expected a review verdict of Pass, Changes requested, or Blocked followed by the reason.')
   const [, verdict] = match
-  if (!candidate.coder && field(text,'Review findings',{optional:true}) && !candidate.manualCoder) {
+  if (!candidate.coder && verdict === 'Changes requested' && field(text,'Review findings',{optional:true}) && !candidate.manualCoder) {
     const writer = field(text,'Reviewed manual coder',{optional:true})
     requireInput(writer,'Identify the preceding writer with **Reviewed manual coder:** before structured manual review.')
     candidate.manualCoder = writer

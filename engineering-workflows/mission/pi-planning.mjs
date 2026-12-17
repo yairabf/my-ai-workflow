@@ -12,7 +12,7 @@ import {roleSession} from '../builder/role-session.mjs'
 import {validatedKind} from '../builder/drive.mjs'
 import {cleanupDisposableRole} from './private-workspace.mjs'
 import {digest,publish,requireInput} from './store.mjs'
-import {field} from './transitions.mjs'
+import {field,record} from './transitions.mjs'
 import {resolveTicket} from '../builder-project.mjs'
 import {sourceRoot} from '../install.mjs'
 
@@ -127,6 +127,7 @@ export async function planStage(config, mission, store, owner, revision, cleanup
     let kind
     try {
       kind = planningHandoff(investigating,base,mission.brief,result.result,url)
+      record(structuredClone(mission),kind,result.result,store)
       if (kind === 'brief') checkPlanningEvidence(result.result,path =>
         execFileSync('git',['-C',checkout,'cat-file','blob',base+':'+path],{encoding:'utf8',stdio:['ignore','pipe','ignore']}),observations)
     } catch (error) {

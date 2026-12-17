@@ -776,6 +776,8 @@ function tickMission(config,{store:sharedStore,mission,revision},execute,dispatc
   function advanced(resultRevision) {
     // A decision may have advanced this mission since the worker saved its result.
     const observed = claim ? sharedStore.read(resultRevision ?? revision) : latest()
+    if (run.stage === "planning" && observed.revision === revision)
+      return failed(new Error("Planning finished without a plan or clarification. Check planner output before retrying."))
     const delay = privatePi(config) && privateDeliveryStage(observed.mission.stage) && observed.mission.delivery.at(-1)?.receipt
       ? 60000 : 10000
     if (!ownsCheckpoint()) return

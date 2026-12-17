@@ -701,3 +701,7 @@ the tracked and untracked files while resolving the blocker. Keep the saved
 issue, publication and merge intents for reconciliation, especially when the
 provider confirms a write but its response was lost. A confirmed merge advances
 through verification of the actual merged commit.
+
+### EW-02 · Bound missing plan retries
+
+A planning worker that returns without advancing the revision counts as a failed attempt. The existing worker limit is three attempts per revision, with a ten-second delay. After exhaustion, inspect the diagnostics and use retry_mission with the current revision and failure ID. A retry authorizes another attempt at planning. Implementation still requires approval. Run the EW-02 service test for the A1 exhaustion case.

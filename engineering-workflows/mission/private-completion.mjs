@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util'
 import {ExternalRecovery} from './recovery-state.mjs'
 import {field} from './transitions.mjs'
 import {currentRegression} from './regression.mjs'
@@ -70,7 +71,7 @@ async function withMergeGuard({store,mission},effect) {
 export function authorityFor(ctx,summary) {
   const {mission,store,revision} = ctx
   requireInput(summary && store.revisions()[0] === revision &&
-    mergeSummary(mission,revision,true)?.evidenceId === summary.evidenceId,'Refresh the current merge evidence.')
+    isDeepStrictEqual(mergeSummary(mission,revision,true),summary),'Refresh the current merge evidence.')
   const manual = savedMergeApproval(store,mission,summary)
   if (manual) return {kind:'Human exact-head decision',approvedAt:manual.approvedAt}
   const automatic = effectiveApproval(store,mission,'merge')
@@ -148,7 +149,7 @@ function requestMerge(ctx,current,summary,authority,handoff) {
     requireInput(current.authorize().allow_squash_merge === true,
       'Confirm the registered repository permits squash merges before retrying.')
     guard()
-    requireInput(JSON.stringify(authorityFor(ctx,summary)) === JSON.stringify(authority),'Merge authority changed.')
+    requireInput(authority && isDeepStrictEqual(authorityFor(ctx,summary),authority),'Merge authority changed.')
     const intent = {...identity,...summary,authority,handoff,endpoint,liveBase,account:settings.settings.account,
       method:settings.mergeMethod,requestedAt:new Date().toISOString()}
     requireInput(publish(store.root,journal(mission)+'.json',JSON.stringify(intent)),'Reconcile the existing merge request.')

@@ -745,3 +745,7 @@ Private candidates reject direct delivery-repair handoffs. A Product diagnosis m
 ### EW-12 · Track CI repair reservations separately
 
 Private delivery captures the optional nonnegative integer ci.repairLimit from confirmed delivery settings. Zero requires a human decision before the first automatic CI repair. Omitting it adds no CI-specific ceiling. The existing shared safety limit still applies. Refreshing a reserved correction reuses its round. Status exposes ciRepairRounds and ciRepairLimit alongside the independent review counters.
+
+### EW-13 · Validate merge authority against the complete reviewed summary
+
+The merge guard compares the supplied summary with the current project policy, exact reviewed SHA, delivery, verification and regression evidence. A revoked grant requires a fresh exact-head human decision. A stale head or altered summary invalidates both paths.

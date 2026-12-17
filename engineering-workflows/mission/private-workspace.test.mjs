@@ -437,7 +437,7 @@ test('private handoff verifies a documentation commit and gives fresh reviewer i
   assert.deepEqual(current.repairPaths,['README.md','scripts/replay.sh','vitest.config.mjs'])
   const details='## Repair review\n\nReviewed '+current.file+' for '+prior.reviews[0].file
   const passingReview=issue+'\n'+review(approved,current.sha,'Pass - usage verified',details).replace(commits[4],base)
-  assert.throws(()=>record(structuredClone(mission),'review',passingReview,store),/Verification changes/)
+  assert.throws(()=>record(structuredClone(mission),'review',passingReview+'\n**Review findings:** []',store),/Verification changes/)
   const pass=await runPrivateRole({...ctx,owner:'fourth',revision:4},async (_,space,role,prompt)=>{
     assert.equal(role,'review')
     assert.ok(prompt.includes(current.file))

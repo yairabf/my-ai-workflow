@@ -246,6 +246,8 @@ function requestRepair(mission, candidate, source) {
   const observation = mission.delivery.at(-1)
   const run = source === 'delivery' && observation?.failure?.runEvidence
   const authorized = reuse && mission.notes.some(note=>note.ciOverride && note.round === mission.round && note.candidate === candidate.sha)
+  if (reuse && !run && mission.ciRepairRuns)
+    mission.ciRepairRuns = mission.ciRepairRuns.filter(slot=>slot.round !== mission.round)
   if (run && !authorized) {
     const runs = mission.ciRepairRuns ??= []
     const existing = runs.find(entry=>entry.run === run)
@@ -787,12 +789,14 @@ export function record(mission, kind, text, store, revision) {
       }
       const pausedRound = pause?.cause === 'developer-blocker'
       note(mission, kind, text, store, 'repair-paused', 'repair')
+      const reuseSlot = pause?.cause === 'ci-budget-exhausted' &&
+        mission.repairRefresh?.round === mission.round && mission.repairRefresh.head === pause.head
       if (pause?.cause === 'ci-budget-exhausted') {
         mission.notes.at(-1).ciOverride = true
         delete mission.candidates.at(-1).ciBlocked
         delete mission.repairRefresh
       }
-      if (!pausedRound) mission.round++
+      if (!pausedRound && !reuseSlot) mission.round++
       mission.notes.at(-1).round = mission.round
       return
     case 'regression': return regression(mission, text, store)

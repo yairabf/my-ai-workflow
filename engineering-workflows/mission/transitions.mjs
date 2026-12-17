@@ -332,7 +332,13 @@ function review(mission, text, store) {
   const match = /^(Pass|Changes requested|Blocked)\s+[—-]\s+(\S.*)$/.exec(verdictLine)
   requireInput(match, 'Expected a review verdict of Pass, Changes requested, or Blocked followed by the reason.')
   const [, verdict] = match
-  const issues = reviewFindings(text,verdict)
+  let issues = reviewFindings(text,verdict)
+  if (trustedClassification(mission) && verdict === 'Pass') {
+    const prior = candidate.reviews.findLast(item=>item.verdict === 'Pass')
+    const retained = prior?.issues?.filter(item=>item.severity === 'non-blocking' &&
+      !issues?.some(current=>current.id === item.id))
+    if (retained?.length) issues = [...(issues ?? []),...retained]
+  }
   if (verdict !== 'Blocked') {
     populatedSection(text, 'Acceptance criteria')
     populatedSection(text, 'Thermo review and required changes')

@@ -881,6 +881,8 @@ for (const dockerImage of [null,process.env.EW_PRIVATE_TEST_IMAGE]) {
         assert.equal(cleared.candidates.length,1)
         assert.equal(cleared.candidates[0].regression.at(-1).head,sha)
         assert.equal(cleared.repairRefresh,undefined)
+        assert.deepEqual(cleared.ciRepairRuns,[])
+        assert.equal(cleared.round,0)
         return
       }
       if (!exhaust) {

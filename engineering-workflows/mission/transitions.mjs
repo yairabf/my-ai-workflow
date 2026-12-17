@@ -239,7 +239,8 @@ function requestRepair(mission, candidate, source) {
   const reuse = reserved?.head === candidate.sha && reserved.round === mission.round
   const observation = mission.delivery.at(-1)
   const run = source === 'delivery' && observation?.failure?.runEvidence
-  if (run) {
+  const authorized = reuse && mission.notes.some(note=>note.ciOverride && note.round === mission.round && note.candidate === candidate.sha)
+  if (run && !authorized) {
     const runs = mission.ciRepairRuns ??= []
     const existing = runs.find(entry=>entry.run === run)
     const slot = reuse && runs.find(entry=>entry.round === mission.round)
@@ -530,6 +531,13 @@ function delivery(mission, text, store, kind = 'delivery') {
       summary.session === evidence.session,'Trusted delivery receipt differs from this observation.')
     Object.assign(mission.delivery.at(-1),{receipt,handoff,observation:evidence.evidence, blocker:evidence.reason, ciRepairLimit:evidence.ciRepairLimit, failure:evidence.failure})
   }
+  if (mission.repairRefresh?.observation && (changed || outcome === 'ready')) {
+    // CI recovered before a writer started. Release both reservations.
+    const round = mission.repairRefresh.round
+    mission.ciRepairRuns = mission.ciRepairRuns?.filter(slot=>slot.round !== round) ?? []
+    if (mission.round === round) mission.round--
+    delete mission.repairRefresh
+  }
   if (changed) delete mission.repairRefresh
   if (changed) mission.stage = 'delivery-head-changed'
   else if (mission.stage !== 'regression-blocked') mission.stage = outcome === 'ready' ? (currentRegression(mission) ? 'delivered' : 'regression') : 'delivery'
@@ -732,6 +740,7 @@ export function record(mission, kind, text, store, revision) {
       const pausedRound = pause?.cause === 'developer-blocker'
       note(mission, kind, text, store, 'repair-paused', 'repair')
       if (pause?.cause === 'ci-budget-exhausted') {
+        mission.notes.at(-1).ciOverride = true
         delete mission.candidates.at(-1).ciBlocked
         delete mission.repairRefresh
       }

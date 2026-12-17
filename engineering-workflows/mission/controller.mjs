@@ -97,25 +97,29 @@ export function privateHistory(store,mission) {
   const starts = names.filter(name=>/^start-[a-f0-9]{64}-\d+\.json$/.test(name) && name.endsWith('-'+previous+'.json'))
   if (!starts.length) return false
   const request = store.readMetadata(mission.startedRevision).request
-  const matching = starts.filter(name=>JSON.parse(readFileSync(join(store.root,name),'utf8')).submission === request)
-  if (!matching.length) return false
+  const concurrent = new Set()
   let damaged = false
   for (const name of names) {
     if (!/^concurrent-admission-\d+\.json$/.test(name)) continue
     let id
     try { id = JSON.parse(readFileSync(join(store.root,name),'utf8'))?.id }
     catch { damaged = true; continue }
-    if (!/^[a-f0-9]{64}$/.test(id)) { damaged = true; continue }
-    if (matching.includes('start-'+id+'-'+previous+'.json')) return true
+    if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) { damaged = true; continue }
+    concurrent.add('start-'+id+'-'+previous+'.json')
   }
-  if (damaged) {
-    for (const name of names) {
-      if (!/^admission-\d+(-\d+)?\.json$/.test(name) || name.split(/[.-]/)[1] !== String(previous)) continue
-      const {id} = JSON.parse(readFileSync(join(store.root,name),'utf8'))
-      if (matching.includes('start-'+id+'-'+previous+'.json')) return false
-    }
+  // Positive private evidence wins even when other attempts are unreadable.
+  let ambiguous = false
+  for (const name of starts) {
+    if (!damaged && !concurrent.has(name)) continue
+    let submission
+    try { submission = JSON.parse(readFileSync(join(store.root,name),'utf8'))?.submission }
+    catch { ambiguous = true; continue }
+    if (typeof submission !== 'string') { ambiguous = true; continue }
+    if (submission !== request) continue
+    if (concurrent.has(name)) return true
+    ambiguous = true
   }
-  requireInput(!damaged,'Cannot determine private mission history. Repair damaged admission records.')
+  requireInput(!ambiguous,'Cannot determine private mission history. Repair damaged admission or start records.')
   return false
 }
 

@@ -198,7 +198,7 @@ function rolePrompt(m, store, def, workspace, base, candidate) {
   if (kind === 'review') {
     if (!candidate.coder) contract += ' Include **Manual reviewer:** with your actual reviewer session identifier, distinct from the writer.'
     if (!candidate.manualCoder && !candidate.coder)
-      contract += ' For a structured change request, verify the preceding writer and include **Reviewed manual coder:** with that identity. If unavailable, request evidence.'
+      contract += ' For a structured pass or change request, verify the preceding writer and include **Reviewed manual coder:** with that identity. If unavailable, request evidence.'
     contract += ' Include **Review findings:** as a JSON array of {"id":"stable-slug","severity":"blocking"} or non-blocking entries. Use [] for none. Request changes for blocking findings. For actionable advice include **Repair focus:** with one JSON object per correction in an array, for example [{"criterion":1,"step":1,"reproduction":"inspection","path":"src/help.js","line":2,"observed":"omits output","expected":"produces output"}].'
     contract += ' For each actionable non-blocking finding include a one-line suggestion of up to 180 characters and the one-based focus index into Repair focus. Exclude credentials and commands.'
     const blockers = unresolvedBlockers(m.candidates.at(-1))

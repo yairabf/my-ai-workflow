@@ -547,7 +547,30 @@ test('Damaged concurrent admission leaves proven legacy history usable',async t=
   writeFileSync(root+'/start-'+id+'-1.json',JSON.stringify({submission:id}))
   assert.throws(history,/damaged admission/)
   writeFileSync(root+'/admission-1.json',JSON.stringify({id}))
-  assert.equal(history(),false)
+  assert.throws(history,/damaged admission/)
+  writeFileSync(root+'/start-'+digest('another')+'-1.json','{')
   writeFileSync(root+'/concurrent-admission-2.json',JSON.stringify({id}))
   assert.equal(history(),true)
+})
+
+test('Structured legacy manual passes identify both sessions',()=>{
+  const m=setup()
+  code(m)
+  delete m.candidates[0].coder
+  const text=verdict(m).replace('**Reviewer session:** reviewer','**Manual reviewer:** peer')
+  assert.throws(()=>submit(m,'review',text),/Reviewed manual coder/)
+  submit(m,'review',text+'\n**Reviewed manual coder:** writer')
+  assert.equal(m.stage,'delivery')
+})
+
+test('Legacy advisory without an index keeps its original review location',()=>{
+  const m=setup()
+  code(m)
+  const legacy={id:'legacy',severity:'non-blocking'}
+  assess(m,[blocking,legacy])
+  const evidence=advisoryEvidence(m)
+  code(m,commits[1])
+  assess(m,[blocking,legacy])
+  m.candidates[1].reviews[0].repairFocus.path='other.js'
+  assert.deepEqual(advisoryEvidence(m),evidence)
 })

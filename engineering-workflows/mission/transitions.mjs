@@ -491,7 +491,7 @@ function review(mission, text, store) {
   const match = /^(Pass|Changes requested|Blocked)\s+[—-]\s+(\S.*)$/.exec(verdictLine)
   requireInput(match, 'Expected a review verdict of Pass, Changes requested, or Blocked followed by the reason.')
   const [, verdict] = match
-  if (!candidate.coder && verdict === 'Changes requested' && field(text,'Review findings',{optional:true}) && !candidate.manualCoder) {
+  if (!candidate.coder && !mission.privatePlan && verdict !== 'Blocked' && field(text,'Review findings',{optional:true}) && !candidate.manualCoder) {
     const writer = field(text,'Reviewed manual coder',{optional:true})
     requireInput(writer,'Identify the preceding writer with **Reviewed manual coder:** before structured manual review.')
     candidate.manualCoder = writer
@@ -525,8 +525,8 @@ function review(mission, text, store) {
       const prior = pending.find(item=>item.id === current.id)
       if (!prior) continue
       if (!current.suggestion && prior.suggestion) current.suggestion = prior.suggestion
-      if (!current.focus && prior.focus) {
-        current.focus = prior.focus
+      if (!current.focus) {
+        if (prior.focus) current.focus = prior.focus
         carried.push(digest(current.id))
       }
     }

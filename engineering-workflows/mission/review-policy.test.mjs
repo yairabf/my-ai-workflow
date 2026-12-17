@@ -156,8 +156,8 @@ test('EW-08 initial CI failure after a review correction is not a failed CI repa
   assess(m,[blocking])
   code(m,commits[1])
   assess(m,[],'Pass')
-  submit(m,'delivery-repair',['**Head:** '+commits[1],'**PR:** https://github.com/example/demo/pull/8',
-    '**CI:** Failed','**Advisory review:** Pending','## Evidence','Failed check'].join('\n'))
+  observeFailure(m)
+  diagnose(m,'Product')
   assert.equal(m.failedRepairs,0)
   assert.equal(remainingRepairs(m),1)
 })
@@ -174,4 +174,36 @@ test('EW-10 replacing a repair preserves its origin and requires a new review',(
   assert.equal(m.stage,'review')
   assess(m,[],'Pass')
   assert.equal(m.stage,'delivery')
+})
+
+function observeFailure(m,run='run-1') {
+  const head=m.candidates.at(-1).sha
+  m.delivery.push({file:'delivery-'+digest(head+run)+'.md',head,receipt:'trusted',classificationRequired:true,
+    failure:{id:digest(head),runEvidence:digest(run),checks:[{name:'Verify',results:['FAILURE']}]}})
+  m.stage='review'
+}
+function diagnose(m,classification,focus=true) {
+  const failure=m.delivery.at(-1).failure
+  const outcome={Product:'Changes requested',Infrastructure:'Pass',Ambiguous:'Blocked'}[classification]
+  const fields=['**Failure evidence:** '+failure.id,'**Failure run evidence:** '+failure.runEvidence,
+    '**Failure classification:** '+classification]
+  if(focus && classification==='Product') fields.push('**Repair focus:** '+JSON.stringify({
+    criterion:1,step:1,reproduction:'approved-verification',path:'help.js',line:1,observed:'fails check',expected:'passes check'}))
+  submit(m,'review',verdict(m,outcome,fields.join('\n')))
+}
+
+test('EW-11 private CI failures require an independent diagnosis and a concrete code finding',()=>{
+  const m=setup()
+  code(m)
+  assess(m,[],'Pass')
+  assert.throws(()=>submit(m,'delivery-repair',['**Head:** '+commits[0],'**PR:** https://github.com/example/demo/pull/8',
+    '**CI:** Failed','**Advisory review:** Pending','## Evidence','Failed check'].join('\n')),/diagnosis/)
+  observeFailure(m)
+  assert.throws(()=>diagnose(m,'Product',false),/Repair focus/)
+  for(const [classification,stage] of Object.entries({Infrastructure:'delivery',Ambiguous:'review-blocked',Product:'repair'})) {
+    const copy=structuredClone(m)
+    diagnose(copy,classification)
+    assert.equal(copy.stage,stage)
+    assert.equal(copy.round,classification==='Product'?1:0)
+  }
 })

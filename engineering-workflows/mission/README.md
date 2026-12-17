@@ -737,3 +737,7 @@ On review exhaustion use continue_repair with expectedRevision, head, blockerFil
 ### EW-10 · Require fresh approval and review after revisions
 
 A revised plan returns to approval. A replacement candidate needs a new review even when an earlier SHA returns. Replacing a correction before review preserves its original repair budget. Run the EW-10 controller and review-policy tests for the revised plan, changed head and replacement repair cases.
+
+### EW-11 · Require a verified diagnosis before private CI repair
+
+Private candidates reject direct delivery-repair handoffs. A Product diagnosis must match the current failure and run and identify the affected criterion, source location and behavior. Infrastructure stays in delivery and Ambiguous blocks for evidence. Existing manual handoffs retain their compatibility path.

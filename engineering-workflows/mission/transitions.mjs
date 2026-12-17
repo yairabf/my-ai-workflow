@@ -410,6 +410,7 @@ function review(mission, text, store) {
     requireInput(deliveryDiagnosisAllowed(failureClassification,failure,blockingFindings,findings),
       'Diagnosis must match the failure sources. Infrastructure needs failed CI. Resolved needs blocking findings and no failed CI. A passing diagnosis must corroborate every blocking finding.')
   }
+  if (candidate.coder && failureClassification === 'Product') parseRepairFocus(text,true)
   const repairFocus = verdict === 'Changes requested' || issues?.length
     ? parseRepairFocus(text,false,{optional:true}) : undefined
   if (candidate.coder && verdict === 'Pass' && issues?.length && !trustedClassification(mission) &&
@@ -722,6 +723,7 @@ export function record(mission, kind, text, store, revision) {
       return
     }
     case 'delivery-repair': {
+      requireInput(!mission.candidates.at(-1)?.coder,'Private failures require independent diagnosis before repair.')
       delivery(mission, text, store, kind)
       const candidate = mission.candidates.at(-1), result = mission.delivery.at(-1)
       requireInput(!result.changed && candidate.reviews.at(-1)?.verdict === 'Pass', 'Repair requires the current reviewed PR head.')

@@ -788,7 +788,7 @@ function tickMission(config,{store:sharedStore,mission,revision},execute,dispatc
     // A decision may have advanced this mission since the worker saved its result.
     const observed = claim ? sharedStore.read(resultRevision ?? revision) : latest()
     if (run.stage === "planning" && observed.revision === revision)
-      return failed(new Error("Planning finished without a plan or clarification. Check planner output before retrying."))
+      return failed(Object.assign(new Error("Planning finished without a plan or clarification. Check planner output before retrying."),{missingPlan:true}))
     const delay = privatePi(config) && privateDeliveryStage(observed.mission.stage) && observed.mission.delivery.at(-1)?.receipt
       ? 60000 : 10000
     if (!ownsCheckpoint()) return
@@ -809,7 +809,7 @@ function tickMission(config,{store:sharedStore,mission,revision},execute,dispatc
     const observed=latest()
     const failure=join(config.state,'failure-'+observed.revision+'.md')
     const failureRecord = {...finishedClaimFields,finishedAt:new Date().toISOString(),revision:observed.revision,stage:observed.mission.stage,failures:(observed.revision===revision?failures:0)+1,
-      failureId:randomUUID(),error:existsSync(failure)?readFileSync(failure,'utf8'):String(error.stderr || error.message).trim().slice(-2500),nextAttempt:Date.now()+10000}
+      failureId:randomUUID(),error:!error.missingPlan && existsSync(failure)?readFileSync(failure,'utf8'):String(error.stderr || error.message).trim().slice(-2500),nextAttempt:Date.now()+10000}
     if (isDirectPi(config)) {
       if (privatePi(config) && postPlan) {
         if (mergeState(store,mission)?.merge) {

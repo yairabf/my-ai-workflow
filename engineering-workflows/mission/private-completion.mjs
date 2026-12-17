@@ -213,7 +213,9 @@ export function deploymentEvidence(merge,read) {
   requireInput(policy.mode === 'deployment-required' && read(repo).id === merge.projectId,
     'Confirm the deployment repository.')
   const latest = () => {
-    const [deployment] = read(repo+'/deployments?environment='+encodeURIComponent(environment)+'&per_page=1')
+    const endpoint = repo+'/deployments?environment='+encodeURIComponent(environment)+'&per_page=100'
+    let deployments = read(endpoint)
+    const [deployment] = deployments
     requireInput(Number.isSafeInteger(deployment?.id) && deployment.sha === sha &&
       deployment.environment === environment && Date.parse(deployment.created_at) >= Date.parse(merge.mergedAt),
       'Waiting for deployment of the merged commit.')
@@ -221,6 +223,22 @@ export function deploymentEvidence(merge,read) {
     requireInput(Number.isSafeInteger(status?.id) && status.state === 'success' &&
       (status.environment === undefined || status.environment === environment) &&
       Date.parse(status.created_at) >= Date.parse(deployment.created_at),'Waiting for successful deployment.')
+    // A rollback can reactivate an older deployment without deactivating this one.
+    const seen = new Set()
+    for (let page=1; ; page++) {
+      for (const other of deployments) {
+        requireInput(Number.isSafeInteger(other?.id) && !seen.has(other.id) && other.environment === environment,
+          'Deployment history changed during verification.')
+        seen.add(other.id)
+        if (other.id === deployment.id) continue
+        const [prior] = read(repo+'/deployments/'+other.id+'/statuses?per_page=1')
+        if (!prior || prior.state === 'inactive') continue
+        requireInput(Date.parse(prior.created_at) < Date.parse(status.created_at),
+          'Another deployment has newer or ambiguous activity. Confirm the active deployment.')
+      }
+      if (deployments.length < 100) break
+      deployments = read(endpoint+'&page='+(page+1))
+    }
     return {deploymentId:deployment.id,statusId:status.id,deployedAt:status.created_at}
   }
   const deployed = latest()

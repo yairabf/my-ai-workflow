@@ -123,6 +123,10 @@ export function saveDeliverySettings(checkout, value) {
   mkdirSync(lock)
   try {
     if (lstatSync(path,{throwIfNoEntry:false}) && !lstatSync(path).isFile()) throw new Error('Expected regular settings file.')
+    if (settings.completion === undefined) {
+      const previous = readDeliverySettings(checkout)
+      if (previous?.completion?.mode === 'deployment-required') settings.completion = previous.completion
+    }
     const temp = join(lock,'settings.json')
     writeFileSync(temp,JSON.stringify({version:1,settings})+'\n',{mode:0o600,flag:'wx'})
     renameSync(temp,path)

@@ -501,6 +501,8 @@ test('manual merge decision is bound to the saved verification revision', async 
   blocked()
   writeFileSync(settingsFile,JSON.stringify({version:99,settings:policy}))
   blocked()
+  assert.throws(()=>saveDeliverySettings(dir,policy),/Cannot read delivery settings/)
+  saveDeliverySettings(dir,{...policy,completion:{mode:'merge-only'}})
   for (const incompatible of [{connection:'manual'}, {connection:'mcp',connectionRef:'host'},
     {connection:'skill',connectionRef:'delivery'}, {repository:'other/project'}, {base:'other'}]) {
     saveDeliverySettings(dir,{...policy,...incompatible})
@@ -991,6 +993,7 @@ test('EW-02 missing plan exhausts three attempts and requires an explicit retry'
   store.save(2,digest('planning'),mission)
   const path=join(config.state,'job-'+job.jobId+'.json')
   let attempts=0
+  writeFileSync(join(config.state,'failure-2.md'),'Previous attempt failed.')
   const missing=()=>{attempts++}
   for(let i=1;i<=3;i++) {
     tick(config,missing)
@@ -998,6 +1001,7 @@ test('EW-02 missing plan exhausts three attempts and requires an explicit retry'
     assert.equal(attempts,i)
     const worker=JSON.parse(readFileSync(path,'utf8'))
     assert.equal(worker.failures,i)
+    assert.match(worker.error,/Planning finished without a plan/)
     writeFileSync(path,JSON.stringify({...worker,nextAttempt:0}))
   }
   tick(config,missing)

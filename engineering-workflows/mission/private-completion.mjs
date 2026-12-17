@@ -212,7 +212,7 @@ export function deploymentEvidence(merge,read,readStatuses) {
   const {environment,healthCheck,appId} = policy
   requireInput(policy.mode === 'deployment-required' && read(repo).id === merge.projectId,
     'Confirm the deployment repository.')
-  const latest = () => {
+  const latest = (scanHistory) => {
     const endpoint = repo+'/deployments?environment='+encodeURIComponent(environment)+'&per_page=100'
     let deployments = read(endpoint)
     const [deployment] = deployments
@@ -223,6 +223,9 @@ export function deploymentEvidence(merge,read,readStatuses) {
     requireInput(Number.isSafeInteger(status?.id) && status.state === 'success' &&
       (status.environment === undefined || status.environment === environment) &&
       Date.parse(status.created_at) >= Date.parse(deployment.created_at),'Waiting for successful deployment.')
+    const identity = {deploymentId:deployment.id,statusId:status.id,deployedAt:status.created_at}
+    // Check history once, after the health probe, including late reactivations.
+    if (!scanHistory) return identity
     // A rollback can reactivate an older deployment without deactivating this one.
     const seen = new Set()
     for (let page=1; ; page++) {
@@ -245,9 +248,9 @@ export function deploymentEvidence(merge,read,readStatuses) {
       if (deployments.length < 100) break
       deployments = read(endpoint+'&page='+(page+1))
     }
-    return {deploymentId:deployment.id,statusId:status.id,deployedAt:status.created_at}
+    return identity
   }
-  const deployed = latest()
+  const deployed = latest(false)
   const endpoint = repo+'/commits/'+sha+'/check-runs?filter=latest&app_id='+appId+
     '&check_name='+encodeURIComponent(healthCheck)+'&per_page=100'
   const externalId = 'deployment:'+deployed.deploymentId+':status:'+deployed.statusId
@@ -280,9 +283,20 @@ export function deploymentEvidence(merge,read,readStatuses) {
     return {checkId:check.id,checkedAt:check.completed_at}
   }
   const health = latestHealth()
-  requireInput(isDeepStrictEqual(latest(),deployed),'Deployment changed during verification.')
+  requireInput(isDeepStrictEqual(latest(true),deployed),'Deployment changed during verification.')
   requireInput(isDeepStrictEqual(latestHealth(),health),'Health check changed during verification.')
   return {...policy,...deployed,sha,...health}
+}
+
+export function readDeployment(merge,execute) {
+  const request = args=>JSON.parse((execute ?? execFileSync)('gh',['api',...args,'--hostname','github.com'],
+    {encoding:'utf8',env:publicationEnvironment(),timeout:120000,stdio:['pipe','pipe','pipe'],maxBuffer:64*1024*1024}))
+  return deploymentEvidence(merge,path=>request([path]),ids=>{
+    const query = 'query {nodes(ids:'+JSON.stringify(ids)+'){id ... on Deployment{latestStatus{state createdAt}}}}'
+    const response = request(['graphql','-f','query='+query])
+    requireInput(!response.errors,'Could not verify deployment history.')
+    return response.data?.nodes
+  })
 }
 
 async function verifyMerged(ctx,state,regress,execute) {
@@ -327,14 +341,7 @@ async function verifyMerged(ctx,state,regress,execute) {
       else requireInput(publish(store.root,key+'.json',JSON.stringify(evidence)),'Refresh the verified regression receipt.')
       deploymentBlocked = true
       reason = 'Confirm deployment to '+policy.environment+' and a passing '+policy.healthCheck+' check for '+merge.mergeCommit+'.'
-      const request = (args,input)=>JSON.parse((execute ?? execFileSync)('gh',['api',...args,'--hostname','github.com'],
-        {encoding:'utf8',env:publicationEnvironment(),timeout:120000,stdio:['pipe','pipe','pipe'],input}))
-      attempt.deployment = deploymentEvidence(merge,path=>request([path]),ids=>{
-        const query = 'query($ids:[ID!]!){nodes(ids:$ids){id ... on Deployment{latestStatus{state createdAt}}}}'
-        const response = request(['graphql','--input','-'],JSON.stringify({query,variables:{ids}}))
-        requireInput(!response.errors,'Could not verify deployment history.')
-        return response.data?.nodes
-      })
+      attempt.deployment = readDeployment(merge,execute)
       deploymentBlocked = false
       guard()
     }

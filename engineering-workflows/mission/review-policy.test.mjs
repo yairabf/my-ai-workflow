@@ -509,3 +509,45 @@ test('An escalated advisory returns with its original focus until explicitly res
   assert.equal(m.stage,'delivery')
   assert.deepEqual(advisoryEvidence(m),[])
 })
+
+test('Named manual writers need a different manual reviewer',()=>{
+  const m=setup()
+  code(m)
+  const candidate=m.candidates[0]
+  delete candidate.coder
+  candidate.manualCoder='writer'
+  const text=verdict(m).replace('**Reviewer session:** reviewer','')
+  assert.throws(()=>submit(m,'review',text),/distinct session/)
+  assert.throws(()=>submit(m,'review',text+'\n**Manual reviewer:** writer'),/distinct session/)
+  submit(m,'review',text+'\n**Manual reviewer:** peer')
+  assert.equal(m.stage,'delivery')
+})
+
+test('Repeating an advisory ID preserves its actionable evidence',()=>{
+  const m=setup()
+  code(m)
+  assess(m,[blocking,advisory])
+  const evidence=advisoryEvidence(m)
+  code(m,commits[1])
+  submit(m,'review',verdict(m,'Pass','**Review findings:** '+JSON.stringify([{id:advisory.id,severity:advisory.severity}])))
+  assert.deepEqual(advisoryEvidence(m),evidence)
+  assert.equal(m.advisoryRounds,1)
+})
+
+test('Damaged concurrent admission leaves proven legacy history usable',async t=>{
+  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs')
+  const {tmpdir}=await import('node:os')
+  const {privateHistory}=await import('./controller.mjs')
+  const root=mkdtempSync(tmpdir()+'/ew-history-')
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const id=digest('request')
+  const history=()=>privateHistory({root,readMetadata:()=>({request:id})},{projectId:1,number:7,startedRevision:2})
+  writeFileSync(root+'/concurrent-admission-1.json','{')
+  assert.equal(history(),false)
+  writeFileSync(root+'/start-'+id+'-1.json',JSON.stringify({submission:id}))
+  assert.throws(history,/damaged admission/)
+  writeFileSync(root+'/admission-1.json',JSON.stringify({id}))
+  assert.equal(history(),false)
+  writeFileSync(root+'/concurrent-admission-2.json',JSON.stringify({id}))
+  assert.equal(history(),true)
+})

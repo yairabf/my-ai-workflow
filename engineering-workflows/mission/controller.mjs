@@ -88,19 +88,34 @@ export function changeMission(store, command, payload, previous, remote = false,
 
 // Older private missions predate the plan flag. Match their private workspace
 // or the exact concurrent admission and submission, never just a ticket number.
-function privateHistory(store,mission) {
+export function privateHistory(store,mission) {
   if (!store.root || !mission.projectId || !mission.startedRevision) return false
   const key = [mission.projectId,mission.number,mission.startedRevision].join('-')
   if (existsSync(join(store.root,'private-'+key))) return true
   const previous = mission.startedRevision - 1
-  for (const name of readdirSync(store.root)) {
+  const names = readdirSync(store.root)
+  const starts = names.filter(name=>/^start-[a-f0-9]{64}-\d+\.json$/.test(name) && name.endsWith('-'+previous+'.json'))
+  if (!starts.length) return false
+  const request = store.readMetadata(mission.startedRevision).request
+  const matching = starts.filter(name=>JSON.parse(readFileSync(join(store.root,name),'utf8')).submission === request)
+  if (!matching.length) return false
+  let damaged = false
+  for (const name of names) {
     if (!/^concurrent-admission-\d+\.json$/.test(name)) continue
-    const {id} = JSON.parse(readFileSync(join(store.root,name),'utf8'))
-    if (!/^[a-f0-9]{64}$/.test(id)) continue
-    const file = join(store.root,'start-'+id+'-'+previous+'.json')
-    if (existsSync(file) && JSON.parse(readFileSync(file,'utf8')).submission === store.readMetadata(mission.startedRevision).request)
-      return true
+    let id
+    try { id = JSON.parse(readFileSync(join(store.root,name),'utf8'))?.id }
+    catch { damaged = true; continue }
+    if (!/^[a-f0-9]{64}$/.test(id)) { damaged = true; continue }
+    if (matching.includes('start-'+id+'-'+previous+'.json')) return true
   }
+  if (damaged) {
+    for (const name of names) {
+      if (!/^admission-\d+(-\d+)?\.json$/.test(name) || name.split(/[.-]/)[1] !== String(previous)) continue
+      const {id} = JSON.parse(readFileSync(join(store.root,name),'utf8'))
+      if (matching.includes('start-'+id+'-'+previous+'.json')) return false
+    }
+  }
+  requireInput(!damaged,'Cannot determine private mission history. Repair damaged admission records.')
   return false
 }
 

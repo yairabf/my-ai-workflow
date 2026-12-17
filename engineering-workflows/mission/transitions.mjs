@@ -519,9 +519,20 @@ function review(mission, text, store) {
       'Resolution must cite an outstanding advisory reference.')
     escalated = pending.filter(item=>!resolved.includes(digest(item.id)) &&
       issues?.some(current=>current.id === item.id && current.severity === 'blocking'))
+    // A bare repeat still refers to the original repair location.
+    for (const current of issues ?? []) {
+      if (current.severity !== 'non-blocking' || resolved.includes(digest(current.id))) continue
+      const prior = pending.find(item=>item.id === current.id)
+      if (!prior) continue
+      if (!current.suggestion && prior.suggestion) current.suggestion = prior.suggestion
+      if (!current.focus && prior.focus) {
+        current.focus = prior.focus
+        carried.push(digest(current.id))
+      }
+    }
     const retained = pending.filter(item=>!resolved.includes(digest(item.id)) &&
       !issues?.some(current=>current.id === item.id))
-    carried = retained.map(item=>digest(item.id))
+    carried.push(...retained.map(item=>digest(item.id)))
     if (retained.length || resolved.length) issues = [...(issues ?? []),...retained]
   }
   if (verdict !== 'Blocked') {
@@ -531,9 +542,10 @@ function review(mission, text, store) {
   if (verdict === 'Pass' && (candidate.repairPaths || candidate.verificationChanges?.length))
     requireInput(field(text,'Verification changes') === 'Approved',
       'Passing repair review requires explicit verification approval.')
-  const reviewer = field(text,'Reviewer session',{optional:true})
+  const reviewer = field(text,candidate.manualCoder ? 'Manual reviewer' : 'Reviewer session',{optional:true})
+  const writer = candidate.coder || candidate.manualCoder
+  if (writer) requireInput(reviewer && reviewer !== writer,'Review requires a distinct session.')
   if (candidate.coder) {
-    requireInput(reviewer && reviewer !== candidate.coder,'Review requires a distinct session.')
     requireInput(field(text,'Test evidence') === candidate.evidence,'Review must cite current test evidence.')
   }
   const artifact = carried.length ? text+'\n\n## Outstanding advisory references\n'+JSON.stringify(carried) : text

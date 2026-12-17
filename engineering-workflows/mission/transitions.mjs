@@ -211,25 +211,31 @@ export const remainingRepairs = mission => Math.max(0, 2 - (mission.round ?? 0) 
 
 function requestRepair(mission, candidate, source) {
   candidate.repairFailure = source
+  if (candidate.round && !candidate.reviewCorrection && !candidate.advisoryCorrection && !candidate.failedRepair) {
+    candidate.failedRepair = true
+    mission.failedRepairs++
+  }
   if (source === 'review' && candidate.reviews.at(-1).issues && !trustedClassification(mission)) {
-    if (mission.repairRefresh?.head === candidate.sha) {
+    const refresh = mission.repairRefresh?.head === candidate.sha && mission.repairRefresh
+    mission.blockingRounds = (mission.blockingRounds ?? 0) + 1
+    if (refresh) {
       delete mission.repairRefresh
-    } else {
-      mission.blockingRounds = (mission.blockingRounds ?? 0) + 1
       if (mission.blockingRounds >= (mission.blockingLimit ?? 10)) {
-        mission.stage = 'repair-paused'
-        candidate.reviewExhausted = true
-        return
+        mission.round--
+        if (refresh.reviewRound) mission.reviewRounds--
       }
+    }
+    if (mission.blockingRounds >= (mission.blockingLimit ?? 10)) {
+      mission.stage = 'repair-paused'
+      candidate.reviewExhausted = true
+      return
+    }
+    if (!refresh) {
       mission.reviewRounds = (mission.reviewRounds ?? 0) + 1
       mission.round++
     }
     mission.stage = 'repair'
     return
-  }
-  if (candidate.round && !candidate.reviewCorrection && !candidate.advisoryCorrection && !candidate.failedRepair) {
-    candidate.failedRepair = true
-    mission.failedRepairs++
   }
   const reserved = mission.repairRefresh
   if (reserved?.head === candidate.sha && reserved.round === mission.round) {
@@ -338,8 +344,11 @@ function candidate(mission, text, store, repair) {
   requireInput(paths === undefined || repair && Array.isArray(repairPaths) && repairPaths.every(path=>typeof path === 'string' && path),
     'Invalid changed repair paths.')
   if (repairPaths || verificationChanges.length) populatedSection(text,'Verification justification')
-  const reviewCorrection = repair && (!previous.round || previous.reviewCorrection) && (previous.repairFailure === 'advisory' ||
-    previous.repairFailure === 'review' && previous.reviews.at(-1)?.issues && !trustedClassification(mission))
+  const reviewCorrection = repair && (replacing
+    ? previous.reviewCorrection || previous.advisoryCorrection
+    : previous.repairFailure === 'advisory' ||
+      previous.repairFailure === 'review' && previous.reviews.at(-1)?.issues && !trustedClassification(mission))
+  delete mission.repairRefresh
   mission.candidates.push({ ...(reviewCorrection && {reviewCorrection:true}), ...(coder && {coder}), ...(manualCoder && {manualCoder}), ...(repairPaths && {repairPaths}), ...(verificationChanges.length && {verificationChanges}), sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
   mission.stage = 'review'
 }
@@ -449,9 +458,9 @@ function review(mission, text, store) {
     ...(findings.length ? {findings, observation: mission.delivery.at(-1).file} : {}) })
   if (verdict === 'Pass' && mission.repairRefresh?.head === candidate.sha && !mission.repairRefresh.observation) {
     // A refreshed review cleared the blocker before the writer ran.
+    if (mission.repairRefresh.reviewRound) mission.reviewRounds--
     delete mission.repairRefresh
     mission.round--
-    if (mission.reviewRounds) mission.reviewRounds--
   }
   if (verdict === 'Pass' && issues?.length && !trustedClassification(mission) &&
       (mission.advisoryRounds ?? 0) < 2) {
@@ -653,7 +662,8 @@ export function record(mission, kind, text, store) {
         field(text,'Repair round') === String(mission.round),
         'Refresh must identify the reserved repair and its review.')
       note(mission,kind,text,store,'repair','review')
-      mission.repairRefresh = {head:candidate.sha,round:mission.round}
+      mission.repairRefresh = {head:candidate.sha,round:mission.round,
+        reviewRound:Boolean(review.issues && candidate.repairFailure === 'review' && !trustedClassification(mission))}
       return
     }
     case 'repair-refresh': {

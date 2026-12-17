@@ -7,6 +7,11 @@ on:
         description: Open same-repository PR to review
         required: true
         type: number
+      extended_budget:
+        description: Use 600000 tokens for this retry only
+        required: false
+        default: false
+        type: boolean
   workflow_run:
     workflows: [OpenCodeReview PR signal]
     types: [completed]
@@ -71,7 +76,7 @@ jobs:
         if: steps.pr.outputs.number != ''
         shell: bash
         env:
-          TOKEN_BUDGET: ${{ vars.OCR_MAX_TOKENS_BUDGET || '400000' }}
+          TOKEN_BUDGET: ${{ github.event_name == 'workflow_dispatch' && inputs.extended_budget && '600000' || vars.OCR_MAX_TOKENS_BUDGET || '400000' }}
           OCR_LLM_AUTH_TOKEN: ${{ secrets.OCR_LLM_AUTH_TOKEN }}
         run: |
           if [[ -n "$OCR_LLM_AUTH_TOKEN" ]]; then

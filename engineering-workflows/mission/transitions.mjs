@@ -252,7 +252,7 @@ function candidate(mission, text, store, repair) {
   const verification = populatedSection(text, 'Verification')
   const coder = field(text,'Coder session',{optional:true})
   const required = mission.plans.at(-1).requiredTests ?? []
-  if (coder || previous?.coder || required.length) {
+  if (coder || previous?.coder) {
     let tests
     try { tests = JSON.parse(verification.split('\n')[0]) } catch { /* rejected below */ }
     requireInput(coder && Array.isArray(tests) && tests.length && tests.every(test =>

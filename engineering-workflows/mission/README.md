@@ -724,7 +724,7 @@ A passing review with non-blocking suggestions requests at most two correction r
 
 ### EW-07 · Request a fresh coder after repeated blocking findings
 
-Five consecutive candidates with identical sets of blocking IDs trigger one freshCoder request in repair status and private handoff. The request includes the approved plan, candidate, review and hashed finding references. A changed blocking set starts a new streak. A fresh session must have a different owner from the previous coder. Manual writers supply **Manual coder:**. Use **Reviewed manual coder:** to identify a missing writer in a blocking review, or **Previous manual coder:** during legacy stall recovery.
+Five consecutive candidates with identical sets of blocking IDs trigger one freshCoder request in repair status and private handoff. The request includes the approved plan, candidate, review and hashed finding references. A changed blocking set starts a new streak. A fresh session must have a different owner from the previous coder. Manual writers supply **Manual coder:**. Their reviewers must supply a distinct **Manual reviewer:**. Use **Reviewed manual coder:** to identify a missing writer in a structured pass or change request, or **Previous manual coder:** during legacy stall recovery.
 
 ### EW-08 · Pause after ten blocking reviews
 

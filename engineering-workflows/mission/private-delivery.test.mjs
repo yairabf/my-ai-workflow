@@ -1027,7 +1027,7 @@ for (const [dockerImage,deploy] of [[null,false],[null,true],[process.env.EW_PRI
 }
 
 test('EW-14 require the latest successful deployment and a subsequent trusted health check',async()=>{
-  const {deploymentEvidence}=await import('./private-completion.mjs')
+  const {deploymentEvidence,readDeployment}=await import('./private-completion.mjs')
   const sha='b'.repeat(40)
   const policy={mode:'deployment-required',environment:'production',healthCheck:'Probe /ready',appId:9}
   const merge={repository:'example/demo',projectId:101,mergeCommit:sha,mergedAt:'2026-01-01T01:00:00Z',completion:policy}
@@ -1044,7 +1044,19 @@ test('EW-14 require the latest successful deployment and a subsequent trusted he
   assert.equal(deploymentEvidence({...merge,completion:{mode:'merge-only'}},()=>assert.fail('unexpected read')),undefined)
   assert.equal(run().checkId,11)
   const previous = {...deployment,id:7,node_id:'old',sha:'a'.repeat(40)}
-  const rollback = [{id:101},[deployment,previous,{...previous,id:6,node_id:'older'}],[status]]
+  const history = [deployment,previous,{...previous,id:6,node_id:'older'}]
+  const healthy = {total_count:1,check_runs:[check]}
+  const rollback = [{id:101},history,[status],healthy,history,[status]]
+  const replies = [...rollback,{data:{nodes:history.slice(1).map(item=>({id:item.node_id,latestStatus:null}))}},healthy]
+  const {githubReadExecutor} = await import('./recovery-state.mjs')
+  const operations = []
+  const execute = githubReadExecutor((bin,args,options)=>{
+    assert.ok(options.maxBuffer > 1024*1024)
+    return JSON.stringify(replies.shift())
+  },(key,read,operation)=>{ operations.push(operation); return read() })
+  assert.equal(readDeployment(merge,execute).checkId,11)
+  assert.equal(operations.filter(op=>op==='github_graphql').length,1)
+  assert.equal(replies.length,0)
   assert.throws(()=>deploymentEvidence(merge,()=>rollback.shift(),ids=>{
     assert.deepEqual(ids,['old','older'])
     return ids.map(id=>({id,latestStatus:{state:'SUCCESS',createdAt:check.completed_at}}))

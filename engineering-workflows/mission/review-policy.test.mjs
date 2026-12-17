@@ -509,3 +509,102 @@ test('An escalated advisory returns with its original focus until explicitly res
   assert.equal(m.stage,'delivery')
   assert.deepEqual(advisoryEvidence(m),[])
 })
+
+test('Named manual writers need a different manual reviewer',()=>{
+  const m=setup()
+  code(m)
+  const candidate=m.candidates[0]
+  delete candidate.coder
+  candidate.manualCoder='writer'
+  const text=verdict(m).replace('**Reviewer session:** reviewer','')
+  assert.throws(()=>submit(m,'review',text),/distinct session/)
+  assert.throws(()=>submit(m,'review',text+'\n**Manual reviewer:** writer'),/distinct session/)
+  submit(m,'review',text+'\n**Manual reviewer:** peer')
+  assert.equal(m.stage,'delivery')
+})
+
+test('Repeating an advisory ID preserves its actionable evidence',()=>{
+  const m=setup()
+  code(m)
+  assess(m,[blocking,advisory])
+  const evidence=advisoryEvidence(m)
+  code(m,commits[1])
+  submit(m,'review',verdict(m,'Pass','**Review findings:** '+JSON.stringify([{id:advisory.id,severity:advisory.severity}])))
+  assert.deepEqual(advisoryEvidence(m),evidence)
+  assert.equal(m.advisoryRounds,1)
+})
+
+test('Damaged concurrent admission leaves proven legacy history usable',async t=>{
+  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs')
+  const {tmpdir}=await import('node:os')
+  const {privateHistory}=await import('./controller.mjs')
+  const root=mkdtempSync(tmpdir()+'/ew-history-')
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const id=digest('request')
+  const history=()=>privateHistory({root,readMetadata:()=>({request:id})},{projectId:1,number:7,startedRevision:2})
+  writeFileSync(root+'/concurrent-admission-1.json','{')
+  assert.equal(history(),false)
+  writeFileSync(root+'/start-'+id+'-1.json',JSON.stringify({submission:id}))
+  assert.throws(history,/damaged admission/)
+  writeFileSync(root+'/admission-1.json',JSON.stringify({id}))
+  assert.throws(history,/damaged admission/)
+  writeFileSync(root+'/start-'+digest('another')+'-1.json','{')
+  writeFileSync(root+'/concurrent-admission-2.json',JSON.stringify({id}))
+  assert.equal(history(),true)
+})
+
+test('Structured legacy manual passes identify both sessions',()=>{
+  const m=setup()
+  code(m)
+  delete m.candidates[0].coder
+  const text=verdict(m).replace('**Reviewer session:** reviewer','**Manual reviewer:** peer')
+  assert.throws(()=>submit(m,'review',text),/Reviewed manual coder/)
+  submit(m,'review',text+'\n**Reviewed manual coder:** writer')
+  assert.equal(m.stage,'delivery')
+})
+
+test('Legacy advisory without an index keeps its original review location',()=>{
+  const m=setup()
+  code(m)
+  const legacy={id:'legacy',severity:'non-blocking'}
+  assess(m,[blocking,legacy])
+  const evidence=advisoryEvidence(m)
+  code(m,commits[1])
+  assess(m,[blocking,legacy])
+  m.candidates[1].reviews[0].repairFocus.path='other.js'
+  assert.deepEqual(advisoryEvidence(m),evidence)
+})
+
+test('Legacy private reviews compare the identified writer to the supervisor session',()=>{
+  const m=setup()
+  code(m)
+  m.privatePlan=true
+  delete m.candidates[0].coder
+  assert.throws(()=>assess(m,[blocking]),/Reviewed manual coder/)
+  assert.throws(()=>submit(m,'review',verdict(m)+'\n**Reviewed manual coder:** reviewer'),/distinct session/)
+})
+
+test('Changed manual PR heads defer writer identification until review',()=>{
+  const m=setup()
+  code(m)
+  assess(m,[],'Pass')
+  delete m.candidates[0].coder
+  m.candidates[0].manualCoder='original'
+  m.stage='delivery-head-changed'
+  m.delivery.push({head:commits[1],changed:true,file:'observation'})
+  submit(m,'candidate',implementation({worktree:'/tmp/worktree'},approved,commits[1],''))
+  const text=verdict(m).replace('**Reviewer session:** reviewer','**Manual reviewer:** peer')
+  assert.throws(()=>submit(m,'review',text),/Reviewed manual coder/)
+  submit(m,'review',text+'\n**Reviewed manual coder:** new-writer')
+  assert.equal(m.stage,'delivery')
+})
+
+test('Partial updates cannot mix evidence across advisory reports',()=>{
+  for (const change of [{focus:1},{suggestion:'Different correction'}]) {
+    const m=setup()
+    code(m)
+    assess(m,[blocking,advisory])
+    code(m,commits[1])
+    assert.throws(()=>assess(m,[{id:advisory.id,severity:advisory.severity,...change}],'Pass'),/together/)
+  }
+})

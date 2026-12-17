@@ -287,9 +287,11 @@ function candidate(mission, text, store, repair) {
   const verification = populatedSection(text, 'Verification')
   const coder = field(text,'Coder session',{optional:true})
   const manualCoder = !coder && field(text,'Manual coder',{optional:true})
+  if (!coder && mission.candidates.some(item=>item.manualCoder))
+    requireInput(manualCoder,'Continue identifying the manual writer with **Manual coder:**.')
   if (freshCoderRequest(mission)) {
     const identity = coder || manualCoder
-    requireInput(identity && identity !== previous.coder && identity !== previous.manualCoder,
+    requireInput(identity && (previous.coder || previous.manualCoder) && identity !== previous.coder && identity !== previous.manualCoder,
       'Stalled review requires a fresh coder session. Identify a new manual writer with **Manual coder:**.')
   }
   const required = mission.plans.at(-1).requiredTests ?? []
@@ -352,9 +354,18 @@ function reviewFindings(text,verdict) {
     ['blocking','non-blocking'].includes(item.severity)) &&
     new Set(items.map(item=>item.id)).size === items.length,'Invalid review findings.')
   const blocking = items.some(item=>item.severity === 'blocking')
-  requireInput(verdict === 'Blocked' || blocking === (verdict === 'Changes requested'),
+  requireInput(blocking === (verdict === 'Changes requested'),
     'Review findings must match the verdict. Blocking findings require changes.')
   return items.map(({id,severity})=>({id,severity}))
+}
+
+export function pendingAdvisories(mission) {
+  for (const candidate of mission.candidates.slice().reverse()) {
+    const prior = candidate.reviews.findLast(item=>item.issues)
+    if (prior) return prior.issues.filter(item=>item.severity === 'non-blocking')
+    if (!candidate.round) break
+  }
+  return []
 }
 
 function review(mission, text, store) {
@@ -375,12 +386,24 @@ function review(mission, text, store) {
   const match = /^(Pass|Changes requested|Blocked)\s+[—-]\s+(\S.*)$/.exec(verdictLine)
   requireInput(match, 'Expected a review verdict of Pass, Changes requested, or Blocked followed by the reason.')
   const [, verdict] = match
+  if (!candidate.coder && field(text,'Review findings',{optional:true}) && !candidate.manualCoder) {
+    const writer = field(text,'Reviewed manual coder',{optional:true})
+    requireInput(writer,'Identify the preceding writer with **Reviewed manual coder:** before structured manual review.')
+    candidate.manualCoder = writer
+  }
   let issues = reviewFindings(text,verdict)
-  if (trustedClassification(mission) && verdict === 'Pass') {
-    const prior = candidate.reviews.findLast(item=>item.verdict === 'Pass')
-    const retained = prior?.issues?.filter(item=>item.severity === 'non-blocking' &&
+  if (candidate.coder && !trustedClassification(mission) && verdict !== 'Blocked')
+    requireInput(issues,'Classify private review findings.')
+  const pending = pendingAdvisories(mission)
+  const rawResolved = field(text,'Resolved advisories',{optional:true})
+  if (pending.length || rawResolved) {
+    let resolved
+    try { resolved = JSON.parse(rawResolved ?? '[]') } catch { /* validated below */ }
+    requireInput(Array.isArray(resolved) && resolved.every(ref=>pending.some(item=>digest(item.id) === ref)),
+      'Resolution must cite an outstanding advisory reference.')
+    const retained = pending.filter(item=>!resolved.includes(digest(item.id)) &&
       !issues?.some(current=>current.id === item.id))
-    if (retained?.length) issues = [...(issues ?? []),...retained]
+    if (retained.length) issues = [...(issues ?? []),...retained]
   }
   if (verdict !== 'Blocked') {
     populatedSection(text, 'Acceptance criteria')
@@ -391,7 +414,6 @@ function review(mission, text, store) {
       'Passing repair review requires explicit verification approval.')
   const reviewer = field(text,'Reviewer session',{optional:true})
   if (candidate.coder) {
-    requireInput(issues || trustedClassification(mission) || verdict === 'Blocked','Classify private review findings.')
     requireInput(reviewer && reviewer !== candidate.coder,'Review requires a distinct session.')
     requireInput(field(text,'Test evidence') === candidate.evidence,'Review must cite current test evidence.')
   }
@@ -418,7 +440,7 @@ function review(mission, text, store) {
   }
   const repairFocus = verdict === 'Changes requested' || issues?.length
     ? parseRepairFocus(text,false,{optional:true}) : undefined
-  if (candidate.coder && verdict === 'Pass' && issues?.length && !trustedClassification(mission) &&
+  if (verdict === 'Pass' && issues?.length && !trustedClassification(mission) &&
       (mission.advisoryRounds ?? 0) < 2) parseRepairFocus(text,true)
   candidate.reviews.push({ file, verdict, ...(issues && {issues}), ...(reviewer && {reviewer}), ...(repairFocus && {repairFocus}), ...(failure && {deliveryFailure:failure.id,failureClassification,
     ...(failure.runEvidence && {deliveryRunEvidence:failure.runEvidence})}),

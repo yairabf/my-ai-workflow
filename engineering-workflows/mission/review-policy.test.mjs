@@ -48,7 +48,7 @@ test('EW-04 review binds distinct session, plan, candidate and checks',()=>{
   code(m)
   const text=verdict(m)
   for(const value of ['reviewer',approved,commits[0],m.candidates[0].evidence])
-    assert.throws(()=>submit(m,'review',text.replace(value,value==='reviewer'?'coder':'wrong')))
+    assert.throws(()=>submit(m,'review',text.replace(value,value==='reviewer'?'coder0':'wrong')))
   submit(m,'review',text)
   assert.equal(m.stage,'delivery')
 })

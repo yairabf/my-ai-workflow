@@ -391,7 +391,7 @@ function review(mission, text, store) {
   }
   const repairFocus = verdict === 'Changes requested' || issues?.length
     ? parseRepairFocus(text,false,{optional:true}) : undefined
-  if (candidate.coder && verdict === 'Pass' && issues?.length && !trustedClassification(mission) &&
+  if (verdict === 'Pass' && issues?.length && !trustedClassification(mission) &&
       (mission.advisoryRounds ?? 0) < 2) parseRepairFocus(text,true)
   candidate.reviews.push({ file, verdict, ...(issues && {issues}), ...(reviewer && {reviewer}), ...(repairFocus && {repairFocus}), ...(failure && {deliveryFailure:failure.id,failureClassification,
     ...(failure.runEvidence && {deliveryRunEvidence:failure.runEvidence})}),

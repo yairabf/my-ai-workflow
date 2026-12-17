@@ -103,13 +103,13 @@ test('repair handoffs provide scope evidence without forwarding raw diagnoses',t
     notes:[{kind:'continue',candidate:head,repair:'diagnosis',round:1,file:'continuation'},
       {kind:'continue',candidate:head,repair:'old-diagnosis',round:1,file:'stale'},
       {kind:'continue',candidate:revised,repair:'diagnosis',round:1,file:'stale'}],
-    candidates:[{sha:head,repairFailure:'review',reviews:[{file:'diagnosis',issues:[{id:'flag',severity:'blocking'}],verdict:'Changes requested',
+    candidates:[{sha:head,repairFailure:'review',reviews:[{file:'diagnosis',issues:[{id:'ghp_syntheticsecret',severity:'blocking'}],verdict:'Changes requested',
       repairFocus:focus}]}]}
   const ctx = {mission,base,ready:'**Issue snapshot:** issue',read,
     store:{artifact:()=>join(thermo,'SKILL.md')},
     config:{packRevision:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()}}
   const writer = promptFor(ctx,'implement','mission/fixture',head)
-  assert.match(writer,/Restore flag handling/)
+  assert.doesNotMatch(writer,/Restore flag handling|private-narrative-marker|ghp_syntheticsecret/)
   assert.match(writer,/Print the approved flag/)
   assert.ok(writer.includes(JSON.stringify(focus)))
   assert.match(writer,/Use fixtures\/flags\.json to reproduce the alias/)

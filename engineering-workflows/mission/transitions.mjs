@@ -193,7 +193,7 @@ export function currentDeliveryDiagnosis(mission) {
 }
 
 export function freshCoderRequest(mission) {
-  if (mission.stage !== 'repair' || mission.candidates.length < 5) return null
+  if (!['repair','repair-paused'].includes(mission.stage) || mission.candidates.length < 5) return null
   const candidate = mission.candidates.at(-1)
   const review = candidate.reviews.at(-1)
   const signature = item => {
@@ -266,8 +266,8 @@ function candidate(mission, text, store, repair) {
   }
   const verification = populatedSection(text, 'Verification')
   const coder = field(text,'Coder session',{optional:true})
-  if (freshCoderRequest(mission) && previous.coder)
-    requireInput(coder !== previous.coder,'Stalled review requires a fresh coder session.')
+  if (freshCoderRequest(mission))
+    requireInput(coder && !mission.candidates.some(item=>item.coder === coder),'Stalled review requires a fresh coder session.')
   const required = mission.plans.at(-1).requiredTests ?? []
   if (coder || previous?.coder) {
     let tests

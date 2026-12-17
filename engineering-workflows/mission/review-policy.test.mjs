@@ -15,13 +15,13 @@ function setup() {
 function submit(m,kind,text) {
   record(m,kind,issue+'\n'+text,store)
 }
-function code(m,sha=commits[0],tests=[{...check,sha}]) {
+function code(m,sha=commits[0],tests=[{...check,sha}],session='coder'+m.candidates.length) {
   const prior=m.candidates.at(-1)
   const repair=m.stage==='repair' || m.stage==='review' && prior.round
   const source=m.stage==='review'?prior.requestedBy:{sha:prior?.sha,file:prior?.reviews.at(-1)?.file}
   const details=repair?'## Repair details\n'+source.sha+' '+source.file:''
   const handoff=implementation({worktree:'/tmp/worktree'},approved,sha,details)
-    .replace('## Verification','**Coder session:** coder'+m.candidates.length+'\n## Verification')
+    .replace('## Verification','**Coder session:** '+session+'\n## Verification')
     .replace('node cli.mjs --help returned the option.',JSON.stringify(tests))
   submit(m,repair?'repair':'candidate',handoff)
 }
@@ -97,6 +97,10 @@ test('EW-07 request a fresh session only after five unchanged blocking sets',()=
       const progress=structuredClone(m)
       progress.candidates[3].reviews[0].issues.push({...blocking,id:'resolved'})
       assert.equal(freshCoderRequest(progress),null)
+      const next="f".repeat(40)
+      assert.throws(()=>code(m,next,undefined,"coder4"),/fresh coder/)
+      code(m,next)
+      assert.equal(m.stage,"review")
     }
   }
 })

@@ -844,7 +844,7 @@ function tickMission(config,{store:sharedStore,mission,revision},execute,dispatc
     return operation.then(payload => {
       if (!owns()) return
       const result = payload && changeMission(sharedStore,'record',payload,revision,true,
-        (...args) => registeredGh(config,...args),claim ? {mission} : undefined)
+        (...args) => registeredGh(config,...args),{...(claim && {mission}),privateDispatch:true})
       advanced(result?.revision)
     }).catch(error => {
       if (owns()) failed(error)

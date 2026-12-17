@@ -885,6 +885,8 @@ for (const [dockerImage,deploy] of [[null,false],[null,true],[process.env.EW_PRI
         assert.equal(cleared.candidates.length,1)
         assert.equal(cleared.candidates[0].regression.at(-1).head,sha)
         assert.equal(cleared.repairRefresh,undefined)
+        assert.deepEqual(cleared.ciRepairRuns,[])
+        assert.equal(cleared.round,0)
         return
       }
       if (!exhaust) {

@@ -254,12 +254,12 @@ function requestRepair(mission, candidate, source) {
   const authorized = reuse && mission.notes.some(note=>note.ciOverride && note.round === mission.round && note.candidate === candidate.sha)
   if (reuse && !run && mission.ciRepairRuns)
     mission.ciRepairRuns = mission.ciRepairRuns.filter(slot=>slot.round !== mission.round)
-  if (run && !authorized) {
+  if (run) {
     const runs = mission.ciRepairRuns ??= []
     const existing = runs.find(entry=>entry.run === run)
     const slot = reuse && runs.find(entry=>entry.round === mission.round)
     const index = slot ? runs.indexOf(slot) : runs.length
-    if (existing && existing !== slot || observation.ciRepairLimit !== undefined && index >= observation.ciRepairLimit) {
+    if (!authorized && (existing && existing !== slot || observation.ciRepairLimit !== undefined && index >= observation.ciRepairLimit)) {
       candidate.ciBlocked = true
       mission.stage = 'repair-paused'
       return
@@ -799,6 +799,13 @@ export function record(mission, kind, text, store, revision) {
         mission.repairRefresh?.round === mission.round && mission.repairRefresh.head === pause.head
       if (pause?.cause === 'ci-budget-exhausted') {
         mission.notes.at(-1).ciOverride = true
+        const round = reuseSlot ? mission.round : mission.round+1
+        const run = mission.delivery.at(-1)?.failure?.runEvidence
+        requireInput(run,'Restore the CI evidence before authorizing a writer.')
+        const slots = mission.ciRepairRuns ??= []
+        const slot = slots.find(entry=>entry.round === round)
+        if (slot) slot.run = run
+        else slots.push({run,round})
         delete mission.candidates.at(-1).ciBlocked
         delete mission.repairRefresh
       }

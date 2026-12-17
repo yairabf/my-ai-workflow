@@ -244,7 +244,7 @@ test('EW-12 CI reservations are independent, deduplicated and capped by policy',
   zero.delivery.at(-1).ciRepairLimit=0
   diagnose(zero,'Product')
   assert.equal(zero.stage,'repair')
-  assert.equal(zero.ciRepairRuns.length,0)
+  assert.deepEqual(zero.ciRepairRuns,[{round:zero.round,run:digest('refreshed')}])
   fail('first')
   assert.equal(m.stage,'repair')
   assert.equal(m.ciRepairRuns.length,1)

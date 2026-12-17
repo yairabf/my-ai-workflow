@@ -299,6 +299,21 @@ function candidate(mission, text, store, repair) {
   mission.stage = 'review'
 }
 
+function reviewFindings(text,verdict) {
+  const raw = field(text,'Review findings',{optional:true})
+  if (raw === undefined) return
+  let items
+  try { items = JSON.parse(raw) } catch { /* report a handoff error below */ }
+  requireInput(Array.isArray(items) && items.every(item =>
+    typeof item?.id === 'string' && /^[a-z0-9][a-z0-9_-]{0,79}$/.test(item.id) &&
+    ['blocking','non-blocking'].includes(item.severity)) &&
+    new Set(items.map(item=>item.id)).size === items.length,'Invalid review findings.')
+  const blocking = items.some(item=>item.severity === 'blocking')
+  requireInput(verdict === 'Blocked' || blocking === (verdict === 'Changes requested'),
+    'Review findings must match the verdict. Blocking findings require changes.')
+  return items.map(({id,severity})=>({id,severity}))
+}
+
 function review(mission, text, store) {
   atStage(mission, 'review', 'review')
   const candidate = mission.candidates.at(-1)
@@ -317,6 +332,7 @@ function review(mission, text, store) {
   const match = /^(Pass|Changes requested|Blocked)\s+[—-]\s+(\S.*)$/.exec(verdictLine)
   requireInput(match, 'Expected a review verdict of Pass, Changes requested, or Blocked followed by the reason.')
   const [, verdict] = match
+  const issues = reviewFindings(text,verdict)
   if (verdict !== 'Blocked') {
     populatedSection(text, 'Acceptance criteria')
     populatedSection(text, 'Thermo review and required changes')
@@ -352,7 +368,7 @@ function review(mission, text, store) {
   }
   const repairFocus = verdict === 'Changes requested'
     ? parseRepairFocus(text,false,{optional:true}) : undefined
-  candidate.reviews.push({ file, verdict, ...(reviewer && {reviewer}), ...(repairFocus && {repairFocus}), ...(failure && {deliveryFailure:failure.id,failureClassification,
+  candidate.reviews.push({ file, verdict, ...(issues && {issues}), ...(reviewer && {reviewer}), ...(repairFocus && {repairFocus}), ...(failure && {deliveryFailure:failure.id,failureClassification,
     ...(failure.runEvidence && {deliveryRunEvidence:failure.runEvidence})}),
     ...(summaries.length ? {classification:observation.advisoryEvidence,
       ...(failure?.blockingEvidence && {blockingClassification:failure.blockingEvidence})} : {}),

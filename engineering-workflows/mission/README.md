@@ -713,3 +713,7 @@ The supervisor replays the submitted verification commands on a clean candidate 
 ### EW-04 · Verify independent private review
 
 The supervisor stamps the reviewer session from the role receipt. The reviewer must cite the exact checks artifact for the candidate and compare coverage with the approved plan. A coder cannot review their own handoff in the same session. The controller retains the session on the review.
+
+### EW-05 · Classify independent review findings
+
+Use **Review findings:** with a JSON array of unique stable IDs and severities, for example `[{"id":"help-flag","severity":"blocking"}]`. Use `non-blocking` for advisories. Mixed findings require changes. Blocked means evidence is missing. Historical reviews without this field keep their original verdict and repair behavior.

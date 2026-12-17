@@ -191,6 +191,8 @@ export function promptFor(ctx,role,branch,head) {
       '**Test evidence:** '+mission.candidates.at(-1).evidence)
     contract.push('For Changes requested, include **Repair focus:** followed by JSON {"criterion":1,"step":1,"reproduction":"inspection","path":"src/cli.mjs","line":24,"observed":"rejects input","expected":"accepts input"}. Use the exact tracked source location on the reviewed candidate, and use one-based criterion and failing step positions.',
       'For distinct corrections, return a JSON array of these objects. Use inspection for a defect demonstrated by reading the candidate. Use approved-verification for a reproduced failure. Select observed and expected behaviors from '+repairBehaviors.join(', ')+'. Keep raw logs, credentials and host paths out of this field.')
+    if (!trustedClassification(mission)) contract.push(
+      'Include **Review findings:** followed by a JSON array of {"id":"stable-slug","severity":"blocking"} or non-blocking entries. Use [] for none. Reuse IDs for unresolved issues, describe each in the review and request changes only for blocking findings.')
     const classification = trustedClassification(mission)
     if (classification?.failure) contract.push(
       'Diagnose the specific current observation. Use Changes requested with Product only for a reproducible in-scope product defect or independently confirmed blocking finding. Describe affected criteria, failing step and reproduction. Use Blocked with Ambiguous for an unresolved diagnosis and explain what is missing.',

@@ -52,3 +52,19 @@ test('EW-04 review binds distinct session, plan, candidate and checks',()=>{
   submit(m,'review',text)
   assert.equal(m.stage,'delivery')
 })
+
+const blocking={id:'missing-help',severity:'blocking'}
+const advisory={id:'example-format',severity:'non-blocking'}
+function assess(m,items,outcome='Changes requested') {
+  submit(m,'review',verdict(m,outcome,'**Review findings:** '+JSON.stringify(items)))
+}
+
+test('EW-05 mixed findings block approval and preserve advisories',()=>{
+  const m=setup()
+  code(m)
+  for(const items of [[blocking,advisory],[advisory,advisory],[{...blocking,severity:'unknown'}]])
+    assert.throws(()=>assess(m,items,'Pass'),/findings/)
+  assess(m,[blocking,advisory])
+  assert.equal(m.stage,'repair')
+  assert.deepEqual(m.candidates[0].reviews[0].issues,[blocking,advisory])
+})

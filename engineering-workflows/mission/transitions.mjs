@@ -211,7 +211,23 @@ export const remainingRepairs = mission => Math.max(0, 2 - (mission.round ?? 0) 
 
 function requestRepair(mission, candidate, source) {
   candidate.repairFailure = source
-  if (candidate.round && !candidate.failedRepair) {
+  if (source === 'review' && candidate.reviews.at(-1).issues && !trustedClassification(mission)) {
+    if (mission.repairRefresh?.head === candidate.sha) {
+      delete mission.repairRefresh
+    } else {
+      mission.blockingRounds = (mission.blockingRounds ?? 0) + 1
+      if (mission.blockingRounds >= (mission.blockingLimit ?? 10)) {
+        mission.stage = 'repair-paused'
+        candidate.reviewExhausted = true
+        return
+      }
+      mission.reviewRounds = (mission.reviewRounds ?? 0) + 1
+      mission.round++
+    }
+    mission.stage = 'repair'
+    return
+  }
+  if (candidate.round && !candidate.reviewCorrection && !candidate.failedRepair) {
     candidate.failedRepair = true
     mission.failedRepairs++
   }
@@ -231,6 +247,10 @@ export function repairPause(mission) {
   if (mission.stage !== 'repair-paused') return null
   const candidate = mission.candidates.at(-1)
   const review = candidate.reviews.at(-1)
+  if (candidate.reviewExhausted) return {
+    cause:'review-budget-exhausted',head:candidate.sha,blockerFile:review.file,
+    diagnosis:'Blocking review limit reached. Inspect the outstanding findings and choose a budget decision.',
+  }
   if (trustedClassification(mission) && !review?.deliveryFailure && review?.verdict === 'Changes requested') {
     return {cause:'delivery-classification',head:candidate.sha,blockerFile:review.file,
       diagnosis:'The independent review confirmed blocking PR findings.'}
@@ -246,7 +266,7 @@ export function repairPause(mission) {
 }
 
 export function needsRepairDiagnosis(mission) {
-  return mission.stage === 'repair-paused' && mission.automaticRepairDiagnosis === true &&
+  return mission.stage === 'repair-paused' && !mission.candidates.at(-1)?.reviewExhausted && mission.automaticRepairDiagnosis === true &&
     !mission.notes.some(note => note.kind === 'repair-diagnosis' &&
       note.head === mission.candidates.at(-1)?.sha)
 }
@@ -312,7 +332,9 @@ function candidate(mission, text, store, repair) {
   requireInput(paths === undefined || repair && Array.isArray(repairPaths) && repairPaths.every(path=>typeof path === 'string' && path),
     'Invalid changed repair paths.')
   if (repairPaths || verificationChanges.length) populatedSection(text,'Verification justification')
-  mission.candidates.push({ ...(coder && {coder}), ...(repairPaths && {repairPaths}), ...(verificationChanges.length && {verificationChanges}), sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
+  const reviewCorrection = repair && (previous.repairFailure === 'advisory' ||
+    previous.repairFailure === 'review' && previous.reviews.at(-1)?.issues && !trustedClassification(mission))
+  mission.candidates.push({ ...(reviewCorrection && {reviewCorrection:true}), ...(coder && {coder}), ...(repairPaths && {repairPaths}), ...(verificationChanges.length && {verificationChanges}), sha: commit, branch, worktree, file, evidence, round: repair ? mission.round : 0, requestedBy, deliveryOrigin, reviews: [] })
   mission.stage = 'review'
 }
 
@@ -359,6 +381,7 @@ function review(mission, text, store) {
       'Passing repair review requires explicit verification approval.')
   const reviewer = field(text,'Reviewer session',{optional:true})
   if (candidate.coder) {
+    requireInput(issues || trustedClassification(mission) || verdict === 'Blocked','Classify private review findings.')
     requireInput(reviewer && reviewer !== candidate.coder,'Review requires a distinct session.')
     requireInput(field(text,'Test evidence') === candidate.evidence,'Review must cite current test evidence.')
   }

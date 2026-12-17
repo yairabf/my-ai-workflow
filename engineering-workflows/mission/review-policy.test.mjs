@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {record,remainingRepairs,freshCoderRequest} from './transitions.mjs'
+import {record,remainingRepairs,freshCoderRequest,repairPause} from './transitions.mjs'
 import {digest} from './store.mjs'
 import {issue,implementation,review,commits} from './fixtures/mission-fixture.mjs'
 
@@ -19,7 +19,7 @@ function code(m,sha=commits[0],tests=[{...check,sha}]) {
   const repair=m.stage==='repair'
   const details=repair?'## Repair details\n'+prior.sha+' '+prior.reviews.at(-1).file:''
   const handoff=implementation({worktree:'/tmp/worktree'},approved,sha,details)
-    .replace('## Verification','**Coder session:** coder\n## Verification')
+    .replace('## Verification','**Coder session:** coder'+m.candidates.length+'\n## Verification')
     .replace('node cli.mjs --help returned the option.',JSON.stringify(tests))
   submit(m,repair?'repair':'candidate',handoff)
 }
@@ -40,7 +40,7 @@ function verdict(m,outcome='Pass',extra='') {
   const candidate=m.candidates.at(-1)
   const details=candidate.round?'## Repair review\n'+candidate.file+' '+candidate.requestedBy.file:''
   return review(approved,candidate.sha,outcome+' - inspection',details)+
-    '\n**Reviewer session:** reviewer\n**Test evidence:** '+candidate.evidence+'\n'+extra
+    '\n**Reviewer session:** reviewer\n**Test evidence:** '+candidate.evidence+'\n'+(extra || '**Review findings:** []')
 }
 
 test('EW-04 review binds distinct session, plan, candidate and checks',()=>{
@@ -48,7 +48,7 @@ test('EW-04 review binds distinct session, plan, candidate and checks',()=>{
   code(m)
   const text=verdict(m)
   for(const value of ['reviewer',approved,commits[0],m.candidates[0].evidence])
-    assert.throws(()=>submit(m,'review',text.replace(value,value==='reviewer'?'coder':'wrong')))
+    assert.throws(()=>submit(m,'review',text.replace(value,value==='reviewer'?'coder0':'wrong')))
   submit(m,'review',text)
   assert.equal(m.stage,'delivery')
 })
@@ -87,7 +87,7 @@ test('EW-07 request a fresh session only after five unchanged blocking sets',()=
   for(let i=0;i<5;i++) {
     code(m,commits[i])
     assess(m,[blocking])
-    if(m.stage==='repair-paused') submit(m,'continue','## Resolution\nContinue inspection.')
+    assert.equal(m.stage,'repair')
     if(i<4) assert.equal(freshCoderRequest(m),null)
     else {
       assert.deepEqual(freshCoderRequest(m),{plan:approved,candidate:commits[i],
@@ -97,4 +97,37 @@ test('EW-07 request a fresh session only after five unchanged blocking sets',()=
       assert.equal(freshCoderRequest(progress),null)
     }
   }
+})
+
+function exhausted() {
+  const m=setup()
+  for(let i=1;i<=10;i++) {
+    code(m,digest('candidate-'+i))
+    assess(m,[blocking])
+    assert.throws(()=>assess(m,[blocking]))
+    assert.equal(m.blockingRounds,i)
+    assert.equal(m.stage,i===10?'repair-paused':'repair')
+    assert.equal(m.failedRepairs,0)
+    assert.equal(remainingRepairs(m),2)
+  }
+  return m
+}
+
+test('EW-08 the tenth blocking review pauses without charging duplicate reviews or CI',()=>{
+  const m=exhausted()
+  assert.equal(repairPause(m).cause,'review-budget-exhausted')
+  assert.throws(()=>code(m))
+})
+
+
+test('EW-08 initial CI failure after a review correction is not a failed CI repair',()=>{
+  const m=setup()
+  code(m)
+  assess(m,[blocking])
+  code(m,commits[1])
+  assess(m,[],'Pass')
+  submit(m,'delivery-repair',['**Head:** '+commits[1],'**PR:** https://github.com/example/demo/pull/8',
+    '**CI:** Failed','**Advisory review:** Pending','## Evidence','Failed check'].join('\n'))
+  assert.equal(m.failedRepairs,0)
+  assert.equal(remainingRepairs(m),1)
 })

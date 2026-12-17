@@ -78,6 +78,9 @@ export function statusFor(store,{mission,revision},current,scope) {
     approvedPlan: plan?.approved ?? null,
     repair: {
       freshCoder: freshCoderRequest(mission),
+      blockingRounds: mission.blockingRounds ?? 0,
+      blockingLimit: mission.blockingLimit ?? 10,
+      advisoryRounds: mission.advisoryRounds ?? 0,
       number: mission.round ?? 0,
       remainingAutomaticAttempts: remainingRepairs(mission),
       classification,

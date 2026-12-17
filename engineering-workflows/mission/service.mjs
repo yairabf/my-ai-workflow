@@ -409,10 +409,11 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     if (blocked) {
       const diagnosis = ({
         'developer-blocker':'The developer reported a repair blocker.',
+        'review-budget-exhausted':'Blocking review limit reached.',
         'repair-budget-exhausted':'Automatic repair budget exhausted.',
         'delivery-classification':'Independent review confirmed blocking PR findings.',
       })[blocked.cause] ?? 'Repair is paused.'
-      if (privatePi(config) || !found.mission.automaticRepairDiagnosis) {
+      if (blocked.cause === 'review-budget-exhausted' || privatePi(config) || !found.mission.automaticRepairDiagnosis) {
         status.pendingDecision = {kind:'continue_repair', revision:found.revision, ...blocked, diagnosis}
         status.nextAction = diagnosis +
           ' Human decision required. Inspect the saved evidence before using continue_repair to authorize one more repair.'

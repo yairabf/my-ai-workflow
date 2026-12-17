@@ -725,3 +725,7 @@ A passing review with non-blocking suggestions requests at most two correction r
 ### EW-07 · Request a fresh coder after repeated blocking findings
 
 Five consecutive candidates with identical sets of blocking IDs trigger one freshCoder request in repair status and private handoff. The request includes the approved plan, candidate, review and findings. A changed blocking set starts a new streak. A fresh session must have a different owner from the previous coder.
+
+### EW-08 · Pause after ten blocking reviews
+
+Structured private reviews count once per accepted blocking result. The tenth pauses before another repair. Status exposes blockingRounds, blockingLimit, advisoryRounds and the current review blocker. Existing CI, regression and worker attempts retain their own budgets. Legacy unclassified handoffs retain their existing limits.

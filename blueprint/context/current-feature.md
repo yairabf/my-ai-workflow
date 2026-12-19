@@ -1,27 +1,25 @@
-# Feature 37 · EW-01 · Validate investigation and plan artifacts
+# Feature: EW-11.1 · Trusted read-only CI failure admission
 
-**Status** Released in [1.3.9](../../docs/ew-1.3.9-handoff.md). Historical comparison complete; repository task verified. Feature 36 remains open.
+**From build-plan:** feature 51
+**Build attempt:** 1
+**Branch:** feature/ew-11-1-external-ci-admission
+**Issue:** [52](https://github.com/yairabf/my-ai-workflow/issues/52)
+**Status:** Reviewed 1.4.0 candidate, awaiting operator approval
 
-## Scope and acceptance criteria
+## Goal
 
-- Require populated investigation findings and plan acceptance criteria.
-- Require the current investigation brief in Mission and evidence. Allow repeated
-  citations of that brief and reject any additional stale brief in that section.
-- Preserve revision history and allow approval only for the latest pending plan.
-- Leave engineering quality to independent review and retry policy to EW-02.
+Provide FlowRail an authenticated, diagnosis-only CI failure checkpoint against an independently reviewed candidate and an existing same-repository PR. EW retains its established classification, repair focus, run reservation and budget policy.
 
-## Released work
+## Build steps
 
-[EW-02 through EW-10](../../docs/ew-planning-review.md) cover planning and review.
-[EW-11 through EW-14](../../docs/ew-delivery.md) cover delivery.
-Features 38–50 passed repository tests. Feature 36 requires Windows host qualification.
+- [x] Define the versioned observer, operator grant and independent reviewer authority boundary and canonical subject. Require fresh complete same-repository PR and required-check observations, including run and attempt identities.
+- [x] Admit one external delivery-review request, persist a separate diagnosis claim, reconcile replay and preserve uncertain sessions without a second launch.
+- [x] Reuse EW's native classification, concrete repair focus and CI reservation accounting. Fence native execution and intake throughout the diagnosis-only lifecycle.
+- [x] Exercise the offline FlowRail-shaped supervisor, rejected evidence, missing grants, policy outcomes, interruptions and competing processes.
+- [x] Pass final regression and independent review gates and prepare the immutable 1.4.0 source candidate for the operator. Stop before publication or merge.
 
-## Verification
+## Contracts and verification
 
-Run `node --test --test-name-pattern EW-01 engineering-workflows/mission/mission-controller.test.mjs`
-for the offline A1 planning case. Run the full controller suite and
-`bash .github/scripts/engineering-verify` before closing the feature.
+See the [versioned external contract](../../engineering-workflows/mission/external-ci.md) and the [candidate acceptance record](../../docs/ew-1.4.0-candidate.md). FR-12.1 requires separate host qualification with the exact candidate. FR-12.2 owns repair execution and publication authorization. Feature 36 remains open.
 
-At `ee1f2bf`, the controller accepted mixed current and stale brief citations.
-The regression test reproduced this before the fix. The historical package at
-`e1081dd` remains unavailable from the remote, but the locally retained operator pack matched the exact historical digest. The six-case comparison confirmed that 1.3.7 accepted mixed current and stale brief citations, while 1.3.9 rejects them. Both reject missing/stale-only citations and empty required sections. The 33 selected EW tests and the current `engineering-verify` script passed on the verified source snapshot. See the [historical baseline audit](../../docs/ew-1.3.9-handoff.md#historical-baseline-audit--17-december-2026).
+Final evidence: 10 focused tests passed; 316 of 323 mission and builder tests passed with 7 environment-gated Docker tests skipped and no failures; `engineering-verify` passed. Independent review found no remaining blocking defect.

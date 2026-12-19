@@ -1,3 +1,4 @@
+import { requireNative, requireNativeIntake } from './external-restriction.mjs'
 import { completion } from './lifecycle.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
@@ -143,6 +144,7 @@ function change(store, command, payload, previous, remote, gh, options) {
     requireInput(Number.isSafeInteger(revision), 'Revision capacity exceeded.')
     let mission = selected.length ? store.read(selected[0]).mission : null
     if (command === 'submit') {
+      requireNativeIntake(store)
       requireInput(options?.admission ? !activeMissions(store, payload[0], revisions).some(saved => saved.mission.number === payload[0].number) :
         !mission || completion(store, mission), 'A mission is already active. Run status to resume it.', 'active_mission')
       mission = submit(store, ...payload, revision)
@@ -152,6 +154,7 @@ function change(store, command, payload, previous, remote, gh, options) {
         mission.automaticRepairDiagnosis = true
     } else {
       requireInput(mission, 'No saved mission. Use submit first.')
+      requireNative(mission,store)
       if (command === 'record') {
         if (!mission.privatePlan && ['plan','candidate','repair','review','delivery-repair','delivery-review','head-changed','resume-delivery'].includes(payload[0]) &&
             (options?.privateDispatch || privateHistory(store,mission))) mission.privatePlan = true

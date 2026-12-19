@@ -1,3 +1,4 @@
+import { requireNativeIntake } from './external-restriction.mjs'
 import {isDirectPi, privatePi} from './pi-runtime.mjs'
 import { approvalChoices, manualPlanAction, withApprovalLock } from './approval-settings.mjs'
 import { completion } from './lifecycle.mjs'
@@ -263,6 +264,7 @@ function concurrentAdmission(config, store, request, id) {
 }
 
 export function reserveMission(config,store,args,previous) {
+  requireNativeIntake(store)
   const {id,text,replay} = prepare(config,store,args,previous)
   if (replay) return replay
   const existing=admissions(store,config).find(entry=>entry.id===id)
@@ -291,6 +293,7 @@ export function reserveMission(config,store,args,previous) {
 }
 
 export function startMission(config, store, args, previous, tracker) {
+  requireNativeIntake(store)
   const {id,text,replay} = prepare(config,store,args,previous)
   if (replay) return replay
   if (privatePi(config)) {

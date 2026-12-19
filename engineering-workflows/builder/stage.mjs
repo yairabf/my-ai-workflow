@@ -1,3 +1,4 @@
+import { externalStore, requireNative } from '../mission/external-restriction.mjs'
 import { manualMergeAllowed, deliveryConfiguration } from '../mission/merge-decision.mjs'
 import { parseRegressionEvidence } from '../mission/regression.mjs'
 import { observeCI } from './regression-ci.mjs'
@@ -241,6 +242,7 @@ function resumeMission() {
 
 function capture(saved, revision, document, sessionId, modelEvidence, execution) {
   const store = openStore(join(root, 'mission-state'), dirname(here), false)
+  requireNative(saved.mission,store)
   const file = store.saveArtifact('stage-output', document)
   if (sessionId) {
     if (['regression','delivered'].includes(saved.mission.stage)) {
@@ -318,6 +320,10 @@ function recordReadiness(checkout, runDir, url) {
 }
 
 async function run() {
+  const state = join(root, 'mission-state')
+  if (!['operator','unlock','approvals-show','delivery-show','models-show'].includes(operation) &&
+      existsSync(state) && externalStore(openStore(state,dirname(here),false)))
+    throw new Error('External CI diagnosis-only store. Native builder execution disabled.')
   if (operation === 'lock') {
     projectDirectory(dirname(root), basename(root))
     try { mkdirSync(join(root, 'mission-run.lock')) } catch (error) {
@@ -368,6 +374,7 @@ async function run() {
       const store = openStore(join(root, 'mission-state'), dirname(here), false)
       return readFileSync(store.artifact(name), 'utf8')
     }
+    requireNative(saved.mission,openStore(join(root,'mission-state'),dirname(here),false))
     if (command === 'recover-handoff') {
       if (saved.revision !== revision || !['implementation','repair'].includes(saved.mission.stage) ||
           !existsSync(join(root, 'mission-state', 'failure-' + revision + '.md')))

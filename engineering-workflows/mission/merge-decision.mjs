@@ -1,3 +1,4 @@
+import { requireNative } from './external-restriction.mjs'
 import { statSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { digest, publish, InputError } from './store.mjs'
@@ -65,6 +66,7 @@ export function mergeDecisionUpdates(store) {
 }
 
 export function approveMerge(store, mission, revision, args, required) {
+  requireNative(mission,store)
   const summary = mergeSummary(mission, revision, required)
   if (!summary || args.expectedRevision !== revision || args.head !== summary.head || args.evidenceId !== summary.evidenceId ||
       store.revisions()[0] !== revision) throw new InputError('Refresh the current verified merge decision.', 'invalid_input')

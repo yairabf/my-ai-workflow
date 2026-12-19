@@ -1,3 +1,4 @@
+import { requireNative } from './external-restriction.mjs'
 import {ExternalRecovery,runExternalRead,readRecovery} from './recovery-state.mjs'
 import {execFileSync} from 'node:child_process'
 import {existsSync,mkdtempSync,readFileSync,rmSync} from 'node:fs'
@@ -48,6 +49,7 @@ function publishedSubject(ctx,saved,candidate) {
 }
 
 export function publicationView(ctx,refresh=false) {
+  requireNative(ctx.mission,ctx.store)
   const {mission,revision,store,base,settings,approval} = ctx
   const candidate = mission.candidates.at(-1)
   const review = candidate?.reviews.at(-1)
@@ -79,6 +81,7 @@ export function publicationView(ctx,refresh=false) {
 // output before provider teardown, then reconstruct the content-addressed
 // handoff even if the controller stopped before advancing the mission.
 export async function deliveryHandoff(ctx,role,input,launch) {
+  requireNative(ctx.mission,ctx.store)
   const {store,mission,revision,approval,settings,owner}=ctx
   const subject=digest(JSON.stringify([role,mission.projectId,mission.repository,mission.number,
     mission.startedRevision,revision,mission.stage,approval,ctx.config?.packRevision,
@@ -111,6 +114,7 @@ export async function deliveryHandoff(ctx,role,input,launch) {
 }
 
 export async function runPrivateDelivery(ctx, summarize, execute = execFileSync, onCurrent) {
+  requireNative(ctx.mission,ctx.store)
   const {store,guard,settings,owner,mission} = ctx
   let cwd
   const preflight = 'validate the publication settings and retained private candidate'

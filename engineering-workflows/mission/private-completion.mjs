@@ -1,3 +1,4 @@
+import { requireNative } from './external-restriction.mjs'
 import {isDeepStrictEqual} from 'node:util'
 import {ExternalRecovery} from './recovery-state.mjs'
 import {field} from './transitions.mjs'
@@ -17,6 +18,7 @@ import {snapshot} from './private-workspace.mjs'
 
 export async function advanceDelivery(ctx,summarize,execute,regress=runRegression) {
   const {mission,settings,guard} = ctx
+  requireNative(mission,ctx.store)
   const state = mergeState(ctx.store,mission)
   if (state) {
     if (state.merge) return verifyMerged(ctx,state,regress,execute)
@@ -57,6 +59,7 @@ export async function advanceDelivery(ctx,summarize,execute,regress=runRegressio
 }
 
 export function mergeAfterRefresh(ctx,refresh,summary,authority,handoff) {
+  requireNative(ctx.mission,ctx.store)
   return withMergeGuard(ctx,()=>refresh(current=>requestMerge(ctx,current,summary,authority,handoff)))
 }
 

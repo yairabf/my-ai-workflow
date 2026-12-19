@@ -26,6 +26,10 @@ The host at [50fac75](https://github.com/yairabf/FlowRail/commit/50fac75) pins [
 - [FlowRail operations](https://github.com/yairabf/FlowRail/blob/main/src/operations.mjs) already validate revision and candidate for continuation. Reuse those checks when delivering explicit EW decisions. The host owns live dispatch and polling. Avoid starting a competing EW scheduler for the same mission.
 - Existing EW Features 31–35 cover delivery, verification, concurrency, recovery and repair in the workflow project. Reuse working behavior. A completed EW feature alone does not establish live FlowRail integration.
 
+## EW-11.1 external diagnosis
+
+[Issue #52](https://github.com/yairabf/my-ai-workflow/issues/52) introduces the 1.4.0 candidate for read-only CI failure admission by a registered FlowRail supervisor. EW owns diagnosis and its existing CI reservation policy. See the [versioned contract and migration constraints](../engineering-workflows/mission/external-ci.md) and the [candidate acceptance record](ew-1.4.0-candidate.md). Offline verification passed with 316 passing mission and builder tests, seven environment-gated skips, zero failures, passing `engineering-verify` and an approved independent review. FR-12.1 remains blocked pending qualification against the reviewed immutable source pack. FR-12.2 separately owns repair execution and publication authorization. Feature 36 and production readiness remain open.
+
 ## Delivery order
 
 1. Verify planning and approvals with EW-01–02. Hand over the A1 fixtures.

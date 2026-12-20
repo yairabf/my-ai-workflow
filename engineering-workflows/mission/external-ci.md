@@ -106,3 +106,40 @@ EW keeps the same failure and run identities for accounting. Only a confirmed Pr
 `node --test engineering-workflows/mission/external-ci.test.mjs` exercises the simulated external host with a real Git candidate, independent verification, signed evidence, rejection, separate grants, process-level claim race, replay, and EW policy accounting. `bash .github/scripts/engineering-verify` includes these fixtures and native acceptance/regression suites. Run the full mission test suite as well.
 
 The additive supervisor API warrants minor version 1.4.0. Build the source pack from the reviewed local Git commit using `git archive <revision> package.json engineering-workflows`. Extract without newline conversion. Hash `package.json`, then traverse `engineering-workflows` recursively in sorted file-name order. For each regular file, update SHA-256 with UTF-8 `JSON.stringify([relativePath, byteLength])` followed by exact file bytes. Reject symbolic links and unsupported entries. This is the verified FlowRail source loader's digest convention. Record the immutable source revision and digest together; the public npm package uses a different manifest. No publication or host pin update is part of this candidate.
+
+## EW-11.3 terminal runtime failure recovery (EW 1.6.0)
+
+The diagnosis-only restrictions apply in every outcome. A terminal result is
+separate from a completed classification. The trusted reviewer supervisor may
+attest a failed, confirmed-terminated runtime only when it retains the original
+claim-to-reviewer binding, durable provider termination evidence, a revoked
+isolated workspace, and proof that no settled role result or receipt exists.
+A missing acknowledgement, old status, absence of a running container, or
+an expired grant alone cannot establish termination.
+
+| Outcome | Supported action |
+| --- | --- |
+| Valid settled diagnosis and receipt | Commit the exact signed receipt under existing freshness and subject checks; reconcile identical committed receipts. |
+| Settled output retained but supervisor interrupted | Reconcile through the original supervisor's durable role document and exact binding, then validate/sign the actual result. |
+| Completed uncorroborated result | Signed rejection under EW-11.2. |
+| Confirmed terminal runtime failure | Signed termination under EW-11.3. |
+| Launch, stop, identity or outcome uncertain | Inspect retained evidence; no replacement. |
+| Replacement has itself rejected or terminated | Record its actual outcome; the one-replacement authorization is exhausted. |
+
+Call `terminate({termination})` with a reviewer-signed version 1 envelope
+containing kind `termination`, current claim revision, subject, session,
+failure, run, actual reviewer, `reason: "runtime-terminated"`,
+`completed: false`, `unsigned: true`, `fenced: true`,
+`providerStopped: true`, `workspaceRevoked: true`, sanitized stage/code,
+original `terminatedAt`, fresh `attestedAt`, and SHA-256
+`terminationDigest` and `fenceDigest` binding the retained host proof.
+The terminal record preserves the original observation and grant. No budget
+or repair counter is consumed. Replaying the identical envelope reconciles
+the persisted decision; a conflicting envelope or late diagnosis fails.
+
+Replacement follows the same full fresh observer procedure as EW-11.2, using
+`termination` instead of `rejection` in the observation and separate signed
+operator grant. The grant names the current termination revision and exact
+signed observation digest. A replacement is never automatically launched.
+Only one replacement across either recovery pathway is available. A valid
+independent diagnosis is the only path to native CI repair accounting.

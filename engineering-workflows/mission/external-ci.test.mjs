@@ -241,14 +241,15 @@ function recovery(t,limit,priorRun) {
     rejectedAt:Date.now(),...changes})})
   const request=(obs={},scope={},proof={},replay={})=>{
     const state=host().status()
-    const observation=f.observation({session:original.session,claimRevision:7,rejection:state.rejection,
+    const recovery=state.rejection?{rejection:state.rejection}:{termination:state.termination}
+    const observation=f.observation({session:original.session,claimRevision:7,...recovery,
       corroboration:{verified:true,workflow:4,run:22,attempt:2,job:32,step:3,exit:1,
         diagnostic:'ERR_ASSERTION help.js:1',logDigest:digest('CI failure'),commandDigest:digest('test'),
         replay:{head:f.data.head,independent:true,readOnly:true,at:Date.now(),exit:1,
           commandDigest:digest('test'),outputDigest:digest('failure'),diagnostic:'ERR_ASSERTION help.js:1',...replay},
         ...proof},...obs})
     const authorization=f.authorization('replace',7,original.subject,{
-      rejection:state.rejection,observation:externalDigest(observation),...scope})
+      ...recovery,observation:externalDigest(observation),...scope})
     return {observation,authorization}
   }
   const completion=(next,classification='Product',changes={})=>{
@@ -318,7 +319,7 @@ for (const [classification,limit,priorRun,decision,slots] of [
   assert.equal(f.host().replace(request).launch,false)
   assert.throws(()=>f.host().replace(f.request({},{},{step:4})),/already/)
   assert.throws(()=>f.commit(f.original,'Product'),/session/)
-  assert.throws(()=>f.host().reject(f.rejected({session:next.session,revision:8})),/Conflicting/)
+  assert.throws(()=>f.host().reject(f.rejected({session:next.session,revision:8})),/claimed diagnosis/)
   for (const change of [{reviewer:'first-reviewer'},{reviewer:'original-reviewer'},{reviewer:'fixture-writer'},
     {reviewer:'first-reviewer '},{reviewer:' original-reviewer'},{classification:['Infrastructure'],verdict:'Pass'},
     {evidence:null},{evidenceReviewed:false},{corroborated:false},{session:original.session},{completedAt:Date.now()-121000}])
@@ -412,4 +413,105 @@ test('an original receipt racing rejection cannot leave two decisions',async t=>
   assert.equal(Boolean(mission.externalCI.receipt),!rejected)
   assert.equal(mission.ciRepairRuns?.length??0,rejected?0:1)
   assert.equal(f.reopen().revisions()[0],7)
+})
+
+
+function terminalRequest(f,claim=f.original,changes={},key=f.keys[2]) {
+  return {termination:envelope(key,{
+    version:1,kind:'termination',revision:claim.revision,session:claim.session,
+    subject:claim.subject,failure:claim.failure,run:claim.run,reviewer:'first-reviewer',
+    completed:false,unsigned:true,fenced:true,reason:'runtime-terminated',
+    providerStopped:true,workspaceRevoked:true,stage:'receive',code:'provider-stream-ended',
+    terminationDigest:digest('confirmed durable termination'),fenceDigest:digest('durable claim and reviewer binding'),
+    terminatedAt:Date.now(),attestedAt:Date.now(),...changes})}
+}
+
+test('confirmed terminal failure is distinct from an uncertain or completed result',t=>{
+  const f=recovery(t), host=f.host()
+  assert.throws(()=>host.replace(f.request()),/No rejected/)
+  for (const changes of [{providerStopped:false},{workspaceRevoked:false},{fenced:false},{completed:true},
+    {terminationDigest:'missing'},{logs:'private'},{stage:'arbitrary'},{code:'secret error'},{session:'other'},
+    {reviewer:'fixture-writer'},{attestedAt:Date.now()-121000},{terminatedAt:1}])
+    assert.throws(()=>host.terminate(terminalRequest(f,f.original,changes)))
+  assert.throws(()=>host.terminate(terminalRequest(f,f.original,{},f.keys[0])),/authority/)
+  assert.equal(host.status().revision,6)
+  const input=terminalRequest(f)
+  const result=host.terminate(input)
+  assert.equal(result.decision,'diagnosis-terminated')
+  assert.equal(result.launch,false)
+  assert.deepEqual(f.host().terminate(input),result)
+  assert.throws(()=>f.host().terminate(terminalRequest(f,f.original,{code:'deadline'})),/Conflicting/)
+  assert.throws(()=>f.commit(f.original,'Infrastructure'))
+  const {mission}=f.reopen().read(7)
+  assert.equal(mission.ciRepairRuns?.length??0,0)
+  assert.equal(mission.blockingRounds,6)
+  assert.equal(mission.externalCI.terminated.claimObservation,f.reopen().read(6).mission.externalCI.claimObservation)
+})
+
+test('termination replacement is explicit, restart-safe and single-launch; terminal replacement stops',async t=>{
+  const f=recovery(t)
+  const race=processRace(f)
+  const input=terminalRequest(f)
+  const before=externalCIHost({...f.store,save:()=>{throw Error('interrupted')}})
+  const after=externalCIHost({...f.store,save:(...args)=>{f.store.save(...args);throw Error('lost acknowledgement')}})
+  assert.throws(()=>before.terminate(input),/interrupted/)
+  assert.equal(f.host().status().decision,'diagnosis-claimed')
+  assert.throws(()=>after.terminate(input),/lost acknowledgement/)
+  assert.equal(f.host().terminate(input).decision,'diagnosis-terminated')
+  assert.throws(()=>f.host().replace(f.request({},{termination:digest('wrong')})),/bind/)
+  assert.throws(()=>f.host().replace(f.request({termination:digest('wrong')})),/fresh observation/)
+  const request=f.request()
+  const results=await race('replace',request)
+  assert.equal(results.filter(x=>x?.launch).length,1)
+  const replacement=results.find(x=>x?.launch)
+  assert.notEqual(replacement.session,f.original.session)
+  assert.equal(f.host().replace(request).launch,false)
+  assert.throws(()=>f.host().commit(f.completion(replacement,'Product',{reviewer:'first-reviewer'})))
+  const terminal=f.host().terminate(terminalRequest(f,replacement,{reviewer:'second-reviewer'}))
+  assert.equal(terminal.decision,'diagnosis-terminated')
+  assert.equal(f.host().replace(request).launch,false)
+  assert.throws(()=>f.host().replace(f.request()),/already been claimed/)
+  const {mission}=f.reopen().read(9)
+  assert.equal(mission.ciRepairRuns?.length??0,0)
+  assert.equal(mission.blockingRounds,6)
+  assert.equal(mission.externalCI.terminated.session,f.original.session)
+  assert.equal(mission.externalCI.replacement.terminated.session,replacement.session)
+})
+
+test('terminal failure races a valid diagnosis without two outcomes or accounting changes',async t=>{
+  const f=recovery(t)
+  const input=terminalRequest(f)
+  const completion={receipt:f.diagnosis(f.original,'Product'),observation:f.observation({session:f.original.session})}
+  const results=await processRace(f)('terminate',input,completion,'commit')
+  assert.equal(results.filter(Boolean).length,1)
+  const {mission}=f.reopen().read(7)
+  assert.equal(Boolean(mission.externalCI.receipt),!mission.externalCI.terminated)
+  assert.equal(mission.ciRepairRuns?.length??0,mission.externalCI.terminated?0:1)
+})
+
+for (const classification of ['Product','Infrastructure','Ambiguous']) test('terminal replacement valid '+classification+' accounts once',t=>{
+  const f=recovery(t)
+  f.host().terminate(terminalRequest(f))
+  const next=f.host().replace(f.request())
+  const input=f.completion(next,classification)
+  const result=f.host().commit(input)
+  assert.deepEqual(f.host().commit(input),result)
+  assert.equal(f.reopen().read(9).mission.ciRepairRuns?.length??0,classification==='Product'?1:0)
+  assert.equal(f.reopen().read(9).mission.blockingRounds,6)
+  assert.equal(f.host().status().launch,false)
+})
+
+
+test('a replacement rejection is retained without granting a second replacement',t=>{
+  const f=recovery(t)
+  f.host().terminate(terminalRequest(f))
+  const request=f.request()
+  const next=f.host().replace(request)
+  const rejected=f.rejected({session:next.session,revision:next.revision,reviewer:'replacement-reviewer'})
+  const result=f.host().reject(rejected)
+  assert.equal(result.decision,'diagnosis-rejected')
+  assert.deepEqual(f.host().reject(rejected),result)
+  assert.equal(f.host().replace(request).launch,false)
+  assert.equal(f.reopen().read(9).mission.ciRepairRuns?.length??0,0)
+  assert.equal(f.reopen().read(9).mission.externalCI.replacement.rejected.session,next.session)
 })

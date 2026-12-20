@@ -9,6 +9,8 @@ import { digest, requireInput } from './store.mjs'
 const version = 1
 const maxAge = 120_000
 const hex = /^[a-f0-9]{64}$/
+const terminationStages = new Set(['launch','negotiate','prompt','receive','settlement'])
+const terminationCodes = new Set(['runtime-failure','deadline','process-ended','provider-stream-ended','provider-frame-invalid','provider-tool-protocol','provider-transport-error','provider-launch-failed','model-mismatch','tool-mismatch','expired','incomplete','rpc-failed','prompt-rejected','invalid-response'])
 const integer = value => Number.isSafeInteger(value) && value > 0
 const label = value => typeof value === 'string' && value === value.trim() && /^[\w .:/@()-]{1,160}$/.test(value)
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
@@ -118,7 +120,10 @@ export function externalCIStatus(store) {
   if (!state) return null
   return {type:'delivery-review',version,revision,subject:state.digest,failure:state.failure,run:state.run,
     decision:state.decision,reason:state.reason,diagnosisOnly:true,session:state.session ?? null,launch:false,
-    ...(state.rejected && {rejection:state.rejected.digest})}
+    ...(state.rejected && {rejection:state.rejected.digest}),
+    ...(state.terminated && {termination:state.terminated.digest}),
+    ...(state.replacement?.terminated && {replacementTermination:state.replacement.terminated.digest}),
+    ...(state.replacement?.rejected && {replacementRejection:state.replacement.rejected.digest})}
 }
 
 export function inspectExternalCI(store, observation) {
@@ -191,15 +196,16 @@ function launch(store,mission,revision,authorization,observation,now,proof) {
 const hashValue = value=>typeof value==='string' && hex.test(value)
 function independent(mission, reviewer) {
   return label(reviewer) && mission.candidates.every(c=>reviewer!==c.coder && reviewer!==c.manualCoder &&
-    c.reviews.every(r=>r.reviewer!==reviewer)) && reviewer!==mission.externalCI.rejected?.reviewer
+    c.reviews.every(r=>r.reviewer!==reviewer)) && reviewer!==mission.externalCI.rejected?.reviewer && reviewer!==mission.externalCI.terminated?.reviewer
 }
 
 export function rejectExternalDiagnosis(store, {rejection}) {
   const {mission,revision}=current(store), config=registration(store,mission), state=mission.externalCI
   const value=authenticated(rejection,config.keys[2],'rejection')
   const id=externalDigest(rejection)
-  if (state?.rejected) {
-    check(id===state.rejected.digest, 'Conflicting diagnosis rejection.')
+  const existing=[state?.rejected,state?.replacement?.rejected].find(item=>item?.session===value.session)
+  if (existing) {
+    check(id===existing.digest, 'Conflicting diagnosis rejection.')
     return externalCIStatus(store)
   }
   check(state?.decision==='diagnosis-claimed' && state.diagnosisOnly && !state.receipt &&
@@ -217,28 +223,72 @@ export function rejectExternalDiagnosis(store, {rejection}) {
     ? Object.keys(result).length===2 && result.focus && externalDigest(result.focus)===externalDigest(
       parseRepairFocus('**Repair focus:** '+JSON.stringify(result.focus),true))
     : Object.keys(result).length===1, 'Invalid rejected diagnosis result.')
-  state.rejected={digest:id,file:store.saveArtifact('external-rejection',JSON.stringify(rejection)),
+  const record={digest:id,file:store.saveArtifact('external-rejection',JSON.stringify(rejection)),
     session:state.session,reviewer:value.reviewer,revision,at:Date.now(),
     claimObservation:state.claimObservation,diagnosisGrant:state.diagnosisGrant}
+  if (state.replacement) state.replacement.rejected=record
+  else state.rejected=record
   state.decision='diagnosis-rejected'
-  state.reason='Preserve the rejected session. Separate replacement authorization required.'
+  state.reason=state.replacement?'Replacement rejected; inspect retained evidence.':'Preserve the rejected session. Separate replacement authorization required.'
   return save(store,revision,mission,id)
 }
+
+
+export function terminateExternalDiagnosis(store, {termination}) {
+  const {mission,revision}=current(store), config=registration(store,mission), state=mission.externalCI
+  const value=authenticated(termination,config.keys[2],'termination')
+  check(Object.keys(termination).sort().join() === 'payload,signature' &&
+    Object.keys(value).sort().join() === [
+      'version','kind','revision','subject','session','failure','run','reviewer','reason','completed',
+      'unsigned','fenced','providerStopped','workspaceRevoked','stage','code','terminatedAt','attestedAt',
+      'terminationDigest','fenceDigest'].sort().join(), 'Unexpected fields in terminal runtime evidence.')
+
+  const id=externalDigest(termination)
+  const existing=[state?.terminated,state?.replacement?.terminated].find(item=>item?.session===value.session)
+  if (existing) {
+    check(existing.digest===id,'Conflicting diagnosis termination.')
+    return externalCIStatus(store)
+  }
+  const now=Date.now()
+  check(state?.decision==='diagnosis-claimed' && state.diagnosisOnly && !state.receipt &&
+    mission.stage==='review' && revision===state.claimRevision+1 && value.revision===revision &&
+    value.subject===state.digest && value.session===state.session && value.failure===state.failure &&
+    value.run===state.run && independent(mission,value.reviewer),
+  'Termination must identify the current claimed diagnosis.')
+  check(value.completed===false && value.unsigned===true && value.fenced===true &&
+    value.providerStopped===true && value.workspaceRevoked===true && value.reason==='runtime-terminated' &&
+    hashValue(value.terminationDigest) && hashValue(value.fenceDigest) &&
+    terminationStages.has(value.stage) && terminationCodes.has(value.code) &&
+    fresh(value.attestedAt,now) && integer(value.terminatedAt) &&
+    value.terminatedAt>=state.claimedAt && value.terminatedAt<=value.attestedAt,
+  'Expected fresh signed evidence of confirmed terminal runtime failure.')
+  const record={digest:id,file:store.saveArtifact('external-termination',JSON.stringify(termination)),
+    session:state.session,reviewer:value.reviewer,revision,at:now,
+    claimObservation:state.claimObservation,diagnosisGrant:state.diagnosisGrant}
+  if (state.replacement) state.replacement.terminated=record
+  else state.terminated=record
+  state.decision='diagnosis-terminated'
+  state.reason=state.replacement?'Replacement terminated; inspect retained evidence.':'Diagnosis runtime terminated; separate replacement authorization required.'
+  return save(store,revision,mission,id)
+}
+
+function recoverable(state) { return state.rejected ?? state.terminated }
+function recoveryField(state) { return state.rejected ? 'rejection' : 'termination' }
 
 // No unrestricted logs or model prose in the launch context. The observer
 // signs its independent replay and binds it to an actual failed job.
 function corroboration(state, value, revision, now) {
-  const proof=value.corroboration
-  check(value.claimRevision===revision && value.rejection===state.rejected.digest &&
-    value.session===state.rejected.session && fresh(value.observedAt,now) &&
-    value.observedAt>=state.rejected.at && proof?.verified===true &&
+  const proof=value.corroboration, original=recoverable(state)
+  check(value.claimRevision===revision && value[recoveryField(state)]===original.digest &&
+    value.session===original.session && fresh(value.observedAt,now) &&
+    value.observedAt>=original.at && proof?.verified===true &&
     state.subject.runs.some(c=>c.conclusion==='FAILURE' && c.workflow===proof.workflow &&
       c.run===proof.run && c.attempt===proof.attempt && c.job===proof.job),
   'A fresh observation of the rejected failure is required.')
   const {workflow,run,attempt,job,step,exit,diagnostic,logDigest,replay}=proof
   check(integer(step) && integer(exit) && exit<=255 && label(diagnostic) && hashValue(logDigest) &&
     replay?.independent===true && replay.head===state.subject.head && replay.readOnly===true &&
-    fresh(replay.at,now) && replay.at>=state.rejected.at && replay.at<=value.observedAt &&
+    fresh(replay.at,now) && replay.at>=original.at && replay.at<=value.observedAt &&
     hashValue(proof.commandDigest) && replay.commandDigest===proof.commandDigest && hashValue(replay.outputDigest) &&
     Number.isInteger(replay.exit) && replay.exit>=0 && replay.exit<=255 && label(replay.diagnostic),
   'Missing independent reproduction of the reviewed candidate.')
@@ -250,14 +300,15 @@ function corroboration(state, value, revision, now) {
 export function replaceExternalDiagnosis(store, {authorization,observation}) {
   const now=Date.now()
   const {mission,revision}=current(store), config=registration(store,mission), state=mission.externalCI
-  check(state?.rejected && state.diagnosisOnly, 'No rejected external diagnosis.')
+  check(state && recoverable(state) && state.diagnosisOnly, 'No rejected or terminated external diagnosis.')
   const request=externalDigest([authorization,observation])
   if (state.replacement) {
     check(request===state.replacement.request, 'A replacement has already been claimed.')
     return externalCIStatus(store)
   }
-  check(state.decision==='diagnosis-rejected' && mission.stage==='review' && !state.receipt &&
-    state.session===state.rejected.session && revision===state.rejected.revision+1,
+  const original=recoverable(state)
+  check(['diagnosis-rejected','diagnosis-terminated'].includes(state.decision) && mission.stage==='review' && !state.receipt &&
+    state.session===original.session && revision===original.revision+1,
   'Expected the rejected diagnosis checkpoint.')
   const value=authenticated(observation,config.keys[1],'observation')
   const proof=corroboration(state,value,revision,now)
@@ -265,7 +316,7 @@ export function replaceExternalDiagnosis(store, {authorization,observation}) {
   check(externalDigest(subject)===state.digest, 'External subject changed before replacement.')
   grant(authorization,config,'replace',revision,state.digest,now)
   const scope=authorization.payload
-  check(scope.rejection===state.rejected.digest && scope.observation===externalDigest(observation) &&
+  check(scope[recoveryField(state)]===original.digest && scope.observation===externalDigest(observation) &&
     scope.issuedAt>=value.observedAt, 'Replacement grant must bind rejection and fresh evidence.')
   state.replacement={request,evidence:externalDigest(proof)}
   return launch(store,mission,revision,authorization,observation,now,proof)
@@ -274,7 +325,7 @@ export function replaceExternalDiagnosis(store, {authorization,observation}) {
 export function commitExternalDiagnosis(store,{observation,receipt}) {
   const now=Date.now()
   const {mission,revision} = current(store), config = registration(store,mission), state = mission.externalCI
-  check(state?.session && state.decision!=='diagnosis-rejected', 'No claimed independent diagnosis.')
+  check(state?.session && !['diagnosis-rejected','diagnosis-terminated'].includes(state.decision), 'No claimed independent diagnosis.')
   const result = authenticated(receipt,config.keys[2],'diagnosis')
   check(result.subject === state.digest && result.session === state.session && result.revision === state.claimRevision+1 &&
     result.failure === state.failure && result.run === state.run && result.readOnly === true && result.isolated === true && result.launched === true && result.completed === true &&
@@ -334,6 +385,7 @@ export function externalCIHost(store) {
     admit: input=>admitExternalCI(store,input),
     claim: input=>claimExternalDiagnosis(store,input),
     reject: input=>rejectExternalDiagnosis(store,input),
+    terminate: input=>terminateExternalDiagnosis(store,input),
     replace: input=>replaceExternalDiagnosis(store,input),
     commit: input=>commitExternalDiagnosis(store,input),
     status: ()=>externalCIStatus(store),

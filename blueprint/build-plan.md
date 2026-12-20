@@ -57,6 +57,18 @@
 - [x] 35. **CI repair and re-verification** — Close the loop from a confirmed blocking finding through a new reviewed head on the same PR. (Depends on: 32, 34; evidence: W5/W6, AT-12.)
 - [ ] 36. **Unattended builder acceptance** — Prove disconnect, reconnect, service restart, package compatibility and rollback on Windows. (Depends on: 25–35; evidence: W8, AT-01 through AT-14.)
 
+## Next milestone — B1
+
+[Scope and acceptance](../docs/ROADMAP.md#b1--first-usable-mcp-workflow) · One registered project and one active mission. Existing task identifiers and phase evidence remain in place.
+
+- [ ] **B1.1** Verify pinned service compatibility and recovery across worker restart.
+- [ ] **B1.2** Map scoped MCP operations to existing mission decisions.
+- [ ] **B1.3** Test stable submission and reconnect without repeated work.
+- [ ] **B1.4** Test exact plan grants, stale rejection and bounded correction decisions.
+- [ ] **B1.5** Verify publication eligibility for the independently reviewed head.
+- [ ] **B1.6** Exercise scoped intervention and replay-safe decisions.
+- [ ] **B1.7** Record joint live evidence with FlowRail. Keep Feature 36 separate.
+
 ## Parallel build track
 
 Own policy, mission transitions and test cases. Keep standalone commands working. Run `bash .github/scripts/engineering-verify` and affected mission tests. Check off rows only with evidence. These are gap checks and implementation tasks, including behavior already present in part.

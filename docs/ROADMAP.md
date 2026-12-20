@@ -1,6 +1,30 @@
 # Engineering Workflows roadmap
 
-Use the [1.3.9 handoff](ew-1.3.9-handoff.md) for host integration. The EW-01 historical comparison is complete; see the [historical baseline audit](ew-1.3.9-handoff.md#historical-baseline-audit--17-december-2026). EW-01–14 have repository-level verification evidence. The EW 1.6.0 diagnosis-only candidate has passed a live FR-12.1 qualification; Feature 36 remains the broader integrated acceptance gate. This repository owns reusable workflow behavior. Keep standalone use independent of FlowRail and keep Docker provisioning, host credentials and remote monitoring in the host.
+The [1.3.9 handoff](ew-1.3.9-handoff.md) is historical. See the [1.6.0 qualification](ew-1.6.0-qualification.md) for current integration evidence. The EW-01 historical comparison is complete; see the [historical baseline audit](ew-1.3.9-handoff.md#historical-baseline-audit--17-december-2026). EW-01–14 have repository-level verification evidence. The EW 1.6.0 diagnosis-only candidate has passed a live FR-12.1 qualification; Feature 36 remains the broader integrated acceptance gate. This repository owns reusable workflow behavior. Keep standalone use independent of FlowRail and keep Docker provisioning, host credentials and remote monitoring in the host.
+
+## B1 — First usable MCP workflow
+
+**Next priority · planned.** One operator submits a task for one registered repository. The Windows worker continues after disconnect. The operator reviews the plan, then receives a reviewed PR and its CI status. Routine tests, bounded corrections and status checks require no manual command relay.
+
+B1 brings forward the single-mission portion of FR-09 and reuses FR-01–07, FR-10 and FR-11. Keep the existing phase numbers and acceptance records. Same-repository concurrency (FR-08) and broader remote controls remain for B2. Automatic CI repair (FR-12.2), merge and deployment (FR-13) retain their separate gates. B1 does not close full Milestone B, C or production acceptance.
+
+### Workflow responsibilities
+
+FlowRail owns client authentication, project scope, worker scheduling, durable execution evidence, notifications and GitHub effects. EW owns transitions, plan validity, review independence, correction budgets and recovery decisions. Reuse the existing mission service and MCP contracts. Keep one scheduler per mission.
+
+| FlowRail step | EW acceptance evidence |
+| --- | --- |
+| B1.1–B1.3 | Compatible pinned pack, stable mission identity across reconnect, no duplicate transition or new authority on retry. |
+| B1.4 | Exact plan approval, stale decision rejection, bounded independent review and actionable budget escalation. |
+| B1.5 | Publication eligibility applies only to the reviewed head. A changed head invalidates the decision. |
+| B1.6 | Guidance and control decisions respect current state, revision and scope across reconnect. |
+| B1.7 | Joint live record from submission through reviewed PR and CI status, with human merge retained. |
+
+Use the [FlowRail B1 sequence](https://github.com/yairabf/FlowRail/blob/main/docs/ROADMAP.md#b1--first-usable-mcp-workflow) for host acceptance. Start with the qualified EW 1.6.0 source. Require a failing contract fixture before introducing a new EW capability. Keep Feature 36 open.
+
+### Approval policy
+
+Start supervised with separate execution and publication grants. The B1 target is a project-authorized mode where one explicit plan decision covers the disclosed scope of private execution, bounded review corrections and publication of a passing candidate. The host must verify each grant separately and stop if authority is missing or stale. Escalate unresolved blockers, changed scope and exhausted budgets. Keep human PR review and merge. No automatic release or deployment.
 
 ## Product milestones and ownership
 
@@ -30,7 +54,7 @@ The host at [50fac75](https://github.com/yairabf/FlowRail/commit/50fac75) pins [
 
 [Issue #52](https://github.com/yairabf/my-ai-workflow/issues/52) introduces the 1.4.0 candidate for read-only CI failure admission by a registered FlowRail supervisor. EW owns diagnosis and its existing CI reservation policy. See the [versioned contract and migration constraints](../engineering-workflows/mission/external-ci.md) and the [candidate acceptance record](ew-1.4.0-candidate.md). Offline verification passed with 316 passing mission and builder tests, seven environment-gated skips, zero failures, passing `engineering-verify` and an approved independent review. The successor EW 1.6.0 candidate passed the live FR-12.1 diagnosis-only qualification described below. FR-12.2 separately owns repair execution and publication authorization. Feature 36 and production readiness remain open.
 
-## Delivery order
+## Original delivery order
 
 1. Verify planning and approvals with EW-01–02. Hand over the A1 fixtures.
 2. Implement only missing review and recovery behavior in EW-03–10. Hand over A2 evidence and a tested package before changing the host pin.

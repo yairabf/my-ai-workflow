@@ -36,3 +36,7 @@ The host at [50fac75](https://github.com/yairabf/FlowRail/commit/50fac75) pins [
 2. Implement only missing review and recovery behavior in EW-03–10. Hand over A2 evidence and a tested package before changing the host pin.
 3. Reuse the existing delivery path for EW-11–14 when preparing Milestone C. Confirm project-specific open policies before choosing defaults.
 4. Keep [Feature 36](../blueprint/build-plan.md) open until its own Windows acceptance evidence is complete. Track product sign-off in the [FlowRail roadmap](https://github.com/yairabf/FlowRail/blob/main/docs/ROADMAP.md).
+
+## EW-11.2 rejected diagnosis recovery
+
+The [EW 1.5.0 candidate](ew-1.5.0-candidate.md) extends the reviewed 1.4.0 checkpoint contract with a signed rejection and one operator-authorized replacement. The host must qualify the new protocol before activating it. Existing repair execution restrictions remain in effect.

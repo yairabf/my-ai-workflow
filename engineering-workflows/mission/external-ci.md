@@ -19,7 +19,7 @@ Provision a **dedicated, quiescent mission store** for the external checkpoint. 
 
 The confirmed delivery policy is resolved by EW from its registered readiness checkout; it must be a blocking GitHub CI policy for the same repository and base. Configure `ci.repairLimit` there only if the project requires a limit. Admission neither requires a CLI write connection nor invokes a GitHub client. The observer compares the private workspace and branch to the reviewed EW candidate. The published branch may have a different name, as configured by the operator. The checkout and policy must be protected against the external candidate and agent. The registration's presence disables native intake and dispatch even before admission. EW persists `externalCI.diagnosisOnly` in every admitted revision. A damaged, changed or missing registration blocks further external decisions. Never add a registration to a live native mission or remove one to resume dispatch. V1 admission rejects a mission with native delivery history because native and external run identifiers have different provenance. Existing native delivery missions remain on their original contract.
 
-The supervisor imports `externalCIHost(store)` from `mission/external-ci.mjs` and opens the fixed operator-owned store with `openStore`. Bind that object to the trusted host transport. Expose only `inspect`, `admit`, `claim`, `commit` and authorized read-only `status` to the external consumer. Never accept a store object, path, key, time, configuration or runtime callback from a transport request. The raw ES module exports are for trusted local supervisor code. This contract does not install a new network listener, scheduler or role runtime. FlowRail must implement this transport and its supervision in qualification. A host unable to enforce this isolation must remain blocked.
+The supervisor imports `externalCIHost(store)` from `mission/external-ci.mjs` and opens the fixed operator-owned store with `openStore`. Bind that object to the trusted host transport. Expose only `inspect`, `admit`, `claim`, `reject`, `replace`, `commit` and authorized read-only `status` to the external consumer. Never accept a store object, path, key, time, configuration or runtime callback from a transport request. The raw ES module exports are for trusted local supervisor code. This contract does not install a new network listener, scheduler or role runtime. FlowRail must implement this transport and its supervision in qualification. A host unable to enforce this isolation must remain blocked.
 
 ## Signed protocol
 
@@ -67,6 +67,39 @@ Mission revisions use EW's immutable, atomic publication with a single winner at
 The FlowRail consumer must persist the diagnosis-only restriction with the mission in its own durable state before admitting/claiming; check it in pilot advancement, queued dispatch eligibility, recovery/restart, report execution and each writer, CI-rerun, PR mutation, merge, deploy, intake and activation entry point. If either EW or host state is missing, corrupted, inconsistent, or the required supervisor separation cannot be demonstrated, block. Do not treat `repair-ready`, native `repair` or `delivery` stage, or a report as authorization. No watch observation may launch work. FR-12.2 will define an explicitly approved transition to repair execution. This version has no such transition.
 
 Native EW retains its existing private publication and delivery contracts. External registration must not silently migrate a live store, synthesize native role sessions, or reinterpret publication receipts. Keep the 1.3.9 pin and old state together. Test 1.4.0 in an isolated copy with its own registration and signed fixtures, retain incompatible or uncertain state for inspection, and roll back only to compatible pre-registration state. FR-12.1 is blocked until this contract has been consumed and qualified on the host.
+
+## EW-11.2 rejected diagnosis recovery (EW 1.5.0)
+
+Only a **completed, uncorroborated** original review can enter this path. An unknown launch, missing acknowledgement, provider failure, valid signed diagnosis or expired proof alone does not qualify. Keep the original runtime output, reviewer database and launch fence intact. Never repurpose its session. The two new supervisor operations use the version 1 envelope and the existing three authorities.
+
+### 1. Record rejection
+
+The reviewer supervisor verifies the actual completed runtime, original output, isolation and durable binding of the runtime reviewer to the winning claim. If that binding is missing, stop for inspection. The operator cannot sign this evidence. Call `reject({rejection})` with a reviewer-signed envelope containing
+
+- `kind: "rejection"`, original `subject`, `session`, claimed checkpoint `revision`, `failure`, `run`, actual `reviewer`, fresh `rejectedAt` and `reason: "corroboration-failed"`.
+- `completed: true`, `unsigned: true` and `fenced: true`. These attest that the role completed, no diagnosis receipt was issued and the original launch remains fenced. Sign the rejection separately. Never change a prior result to Ambiguous.
+- `outputDigest` of the retained raw role output and `fenceDigest` of the retained claim-to-runtime evidence, both lowercase SHA-256. Include the original validated `result` with `classification` Infrastructure, or Product with its unchanged `focus`. Ambiguous already has a native decision.
+
+EW publishes `diagnosis-rejected`, retains the signed result and references to the original observation and grant, and returns the envelope digest as `rejection`. No role runs and no budget changes. The original receipt path is now closed. Identical rejection replay returns status. Conflicting rejection fails.
+
+### 2. Obtain new evidence and operator authorization
+
+After rejection the read-only observer must verify the entire original subject anew. Obtain the actual failed step and diagnostics and independently execute the same command on the measured head in a fresh read-only workspace. The negative-test harness exit alone cannot establish the raw CI outcome. Record differences honestly. If the command cannot be reproduced safely or the evidence cannot be verified, stop.
+
+Add to the signed observation the rejected `session`, `rejection` digest, current rejected checkpoint as `claimRevision`, and `corroboration` with
+
+- `verified: true`, exact failed `workflow`, `run`, `attempt`, `job`, positive step number `step`, nonzero `exit`, sanitized `diagnostic`, `commandDigest` and `logDigest`.
+- `replay` with `independent: true`, `readOnly: true`, `head`, `at`, matching `commandDigest`, `exit`, `diagnostic` and `outputDigest`. Zero exit is valid for a divergent reproduction. Both evidence timestamps must follow rejection and remain fresh.
+
+Use lowercase SHA-256 for all byte digests. The observer verifies the underlying records. Send only short, sanitized diagnostic labels (1–160 characters), never arbitrary log text, credentials or role instructions. Keep full evidence private. The operator examines both outcomes and signs a fresh grant with `action: "replace"`, the rejected checkpoint revision, original subject and host, `rejection` digest and `observation: externalDigest(observation)` over the complete signed envelope. Issue it after observation. A prior diagnose grant cannot substitute.
+
+### 3. Claim and reconcile exactly once
+
+Call `replace({authorization, observation})`. EW atomically publishes one new session and retains the old fence references. Only the winning response carries `launch: true`. Pass its bounded `context.corroboration` and `context.evidence` digest to the fresh reviewer with the ordinary review context. Bind the launch, evidence and reviewer identity in a new durable host fence before starting the role. Replay of the identical request returns status only. A competing request, second replacement or late response from the first reviewer cannot launch or commit. After lost acknowledgement inspect the current session and reconcile only its actual receipt. Never launch from status.
+
+Use the usual `commit` with a fresh post-review observation. The signed replacement receipt also binds `evidence` to the delivered digest and requires `evidenceReviewed: true`. Product and Infrastructure require `corroborated: true` after the supervisor independently confirms the finding. An intentional test failure alone establishes neither an infrastructure fault nor a product defect. Use Ambiguous for insufficient evidence. The reviewer must differ from the original rejected reviewer and all candidate writers and reviewers. A second failed corroboration remains fenced for inspection.
+
+EW keeps the same failure and run identities for accounting. Only a confirmed Product diagnosis can reserve a CI slot under existing limits. Neither recovery operation authorizes repair execution. Keep registration and diagnosis-only restrictions in place through all outcomes. Hosts must qualify these operations separately before use. Never infer a missing fence from a historical output, change an existing mission in place during qualification, or open replacement state with an older runtime.
 
 ## Offline evidence and reproducing the source pack
 

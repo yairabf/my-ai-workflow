@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { openStore, digest } from './store.mjs'
@@ -152,10 +152,7 @@ for(const [classification,limit,priorRun,decision,stage,reservations] of [
 
 test('admission, claim and commit race across processes; only one claimant may launch',async t=>{
   const f=fixture(t), input=f.admission()
-  const module=new URL('./external-ci.mjs',import.meta.url).href, storage=new URL('./store.mjs',import.meta.url).href
-  const runner=`import {externalCIHost} from ${JSON.stringify(module)};import {openStore} from ${JSON.stringify(storage)};const host=externalCIHost(openStore(process.argv[1],process.cwd(),false));console.log(JSON.stringify(host[process.argv[2]](JSON.parse(process.argv[3]))));`
-  const call=(operation,request)=>new Promise(resolve=>{const child=spawn(process.execPath,['--input-type=module','-e',runner,f.store.root,operation,JSON.stringify(request)]);let out='';child.stdout.on('data',b=>out+=b);child.on('close',code=>resolve(code===0?JSON.parse(out):null))})
-  const race=(operation,request)=>Promise.all([call(operation,request),call(operation,request)])
+  const race=processRace(f)
   const admissions=await race('admit',input)
   const admitted=admissions.find(Boolean)
   assert.equal(admitted.revision,5)
@@ -223,4 +220,196 @@ test('trusted broker recovers publication interruptions and rejects unauthorized
   const committed=reopened.commit(final)
   assert.equal(committed.decision,'repair-ready')
   assert.equal(f.reopen().read(committed.revision).mission.ciRepairRuns.length,1)
+})
+
+function processRace(f) {
+  const module=new URL('./external-ci.mjs',import.meta.url).href, storage=new URL('./store.mjs',import.meta.url).href
+  const runner=`import {externalCIHost} from ${JSON.stringify(module)};import {openStore} from ${JSON.stringify(storage)};const host=externalCIHost(openStore(process.argv[1],process.cwd(),false));console.log(JSON.stringify(host[process.argv[2]](JSON.parse(process.argv[3]))));`
+  const call=(operation,request)=>new Promise(resolve=>{const child=spawn(process.execPath,['--input-type=module','-e',runner,f.store.root,operation,JSON.stringify(request)]);let out='';child.stdout.on('data',b=>out+=b);child.on('close',code=>resolve(code===0?JSON.parse(out):null))})
+  return (operation,request,other=request,second=operation)=>Promise.all([call(operation,request),call(second,other)])
+}
+
+function recovery(t,limit,priorRun) {
+  const f=fixture(t,limit,priorRun), original=f.claim()
+  const host=()=>externalCIHost(f.reopen())
+  const result={classification:'Infrastructure'}
+  const rejected=(changes={},key=f.keys[2])=>({rejection:envelope(key,{
+    version:1,kind:'rejection',revision:original.revision,session:original.session,
+    subject:original.subject,failure:original.failure,run:original.run,reviewer:'first-reviewer',
+    completed:true,unsigned:true,fenced:true,reason:'corroboration-failed',result,
+    outputDigest:digest(JSON.stringify(result)),fenceDigest:digest('durable launch and session binding'),
+    rejectedAt:Date.now(),...changes})})
+  const request=(obs={},scope={},proof={},replay={})=>{
+    const state=host().status()
+    const observation=f.observation({session:original.session,claimRevision:7,rejection:state.rejection,
+      corroboration:{verified:true,workflow:4,run:22,attempt:2,job:32,step:3,exit:1,
+        diagnostic:'ERR_ASSERTION help.js:1',logDigest:digest('CI failure'),commandDigest:digest('test'),
+        replay:{head:f.data.head,independent:true,readOnly:true,at:Date.now(),exit:1,
+          commandDigest:digest('test'),outputDigest:digest('failure'),diagnostic:'ERR_ASSERTION help.js:1',...replay},
+        ...proof},...obs})
+    const authorization=f.authorization('replace',7,original.subject,{
+      rejection:state.rejection,observation:externalDigest(observation),...scope})
+    return {observation,authorization}
+  }
+  const completion=(next,classification='Product',changes={})=>{
+    const receipt=f.diagnosis(next,classification,{reviewer:'replacement-reviewer',
+      evidence:next.context.evidence,evidenceReviewed:true,corroborated:classification!=='Ambiguous',...changes})
+    return {receipt,observation:f.observation({session:next.session})}
+  }
+  return {...f,host,original,rejected,request,completion}
+}
+
+test('only a verified rejection of the original unsigned result opens replacement',t=>{
+  const f=recovery(t), host=f.host()
+  assert.throws(()=>host.replace(f.request()),/No rejected/)
+  for (const changes of [{session:'other'},{revision:5},{subject:digest('other')},{failure:'other'},
+    {run:'other'},{reviewer:'original-reviewer'},{reviewer:'fixture-writer'},{reviewer:'original-reviewer '},{reviewer:' '},{unsigned:false},
+    {completed:false},{fenced:false},{outputDigest:null},{fenceDigest:null},{reason:'unwanted'},
+    {result:{classification:'Product'}},{rejectedAt:Date.now()-121000}])
+    assert.throws(()=>host.reject(f.rejected(changes)),undefined,JSON.stringify(changes))
+  assert.throws(()=>host.reject(f.rejected({},f.keys[0])),/authority/)
+  assert.equal(host.status().revision,6)
+  const input=f.rejected(), rejected=host.reject(input)
+  assert.equal(rejected.decision,'diagnosis-rejected')
+  assert.equal(rejected.launch,false)
+  assert.deepEqual(f.host().reject(input),rejected)
+  assert.throws(()=>host.reject(f.rejected({outputDigest:digest('changed')})),/Conflicting/)
+  assert.throws(()=>f.commit(f.original,'Infrastructure'),/No claimed/)
+  assert.equal(host.status().revision,7)
+  const {mission}=f.reopen().read(7)
+  assert.equal(mission.externalCI.session,f.original.session)
+  assert.equal(mission.ciRepairRuns,undefined)
+  assert.deepEqual(eligibleTurns({},f.store),[])
+  assert.throws(()=>changeMission(f.store,'record',['continue',issue],7),/diagnosis only/)
+})
+
+test('replacement binds fresh operator grant, failed attempt and independent replay',t=>{
+  const f=recovery(t), host=f.host()
+  host.reject(f.rejected())
+  for (const scope of [{action:'diagnose'},{revision:6},{expiresAt:Date.now()-1},{issuedAt:Date.now()-121000},
+    {rejection:digest('other')},{observation:digest('other')},{subject:digest('other')}])
+    assert.throws(()=>host.replace(f.request({},scope)))
+  for(const obs of [{claimRevision:6},{rejection:digest('other')},{session:'wrong'},{observedAt:Date.now()-121000},
+    {corroboration:null},{head:'9'.repeat(40)},{checks:f.data.checks.map(c=>({...c,attempt:3}))}])
+    assert.throws(()=>host.replace(f.request(obs)))
+  for(const proof of [{verified:false},{run:21},{attempt:3},{job:31},{step:0},{diagnostic:''},{diagnostic:'  '},{logDigest:null},{exit:0}])
+    assert.throws(()=>host.replace(f.request({},{},proof)))
+  for(const replay of [{head:f.data.baseCommit},{independent:false},{readOnly:false},{outputDigest:null},
+    {at:Date.now()-121000},{at:Date.now()+60000},{commandDigest:null},{commandDigest:digest('unrelated')},{exit:-1},{diagnostic:''},{diagnostic:'  '}])
+    assert.throws(()=>host.replace(f.request({},{},{},replay)))
+  const input=f.request()
+  assert.throws(()=>host.replace({...input,authorization:envelope(f.keys[1],input.authorization.payload)}),/authority/)
+  assert.throws(()=>host.replace({...input,observation:envelope(f.keys[0],input.observation.payload)}),/authority/)
+  assert.equal(host.status().revision,7)
+})
+
+for (const [classification,limit,priorRun,decision,slots] of [
+  ['Product',undefined,false,'repair-ready',1],['Product',0,false,'repair-paused',0],
+  ['Product',undefined,true,'repair-paused',1],['Infrastructure',undefined,false,'inspect-infrastructure',0],
+  ['Ambiguous',undefined,false,'more-evidence',0]
+]) test('replacement '+classification+' '+decision+' slots '+slots+' preserves fences and accounting',async t=>{
+  const f=recovery(t,limit,priorRun), original=f.reopen().read(6).mission.externalCI
+  const rejection=f.rejected()
+  f.host().reject(rejection)
+  const request=f.request(), next=f.host().replace(request)
+  assert.ok(next.launch && next.revision===8 && next.session!==original.session)
+  assert.equal(next.context.evidence,externalDigest(next.context.corroboration))
+  assert.equal(next.context.corroboration.replay.exit,1)
+  assert.equal(f.host().replace(request).launch,false)
+  assert.throws(()=>f.host().replace(f.request({},{},{step:4})),/already/)
+  assert.throws(()=>f.commit(f.original,'Product'),/session/)
+  assert.throws(()=>f.host().reject(f.rejected({session:next.session,revision:8})),/Conflicting/)
+  for (const change of [{reviewer:'first-reviewer'},{reviewer:'original-reviewer'},{reviewer:'fixture-writer'},
+    {reviewer:'first-reviewer '},{reviewer:' original-reviewer'},{classification:['Infrastructure'],verdict:'Pass'},
+    {evidence:null},{evidenceReviewed:false},{corroborated:false},{session:original.session},{completedAt:Date.now()-121000}])
+    assert.throws(()=>f.host().commit(f.completion(next,'Product',change)))
+  const input=f.completion(next,classification)
+  const done=f.host().commit(input)
+  assert.equal(done.decision,decision)
+  assert.deepEqual(f.host().commit(input),done)
+  assert.equal(f.host().replace(request).launch,false)
+  assert.throws(()=>f.commit(f.original,'Infrastructure'))
+  const {mission}=f.reopen().read(9)
+  assert.equal(mission.ciRepairRuns?.length??0,slots)
+  assert.equal(mission.blockingRounds,6)
+  assert.equal(mission.reviewRounds,6)
+  assert.equal(currentDeliveryDiagnosis(mission).classification,classification)
+  const old=mission.externalCI.rejected
+  assert.equal(old.claimObservation,original.claimObservation)
+  assert.equal(old.diagnosisGrant,original.diagnosisGrant)
+  assert.deepEqual(JSON.parse(readFileSync(f.store.artifact(old.file))),rejection.rejection)
+  assert.deepEqual(f.reopen().read(6).mission.externalCI,original)
+  assert.deepEqual(eligibleTurns({},f.store),[])
+  await assert.rejects(dispatchPrivateStage({mission,store:f.store},()=>assert.fail()),/diagnosis only/)
+  assert.throws(()=>publishCandidate(mission,f.store),/diagnosis only/)
+})
+
+test('replacement restart before publication and lost launch acknowledgement never relaunch',t=>{
+  const f=recovery(t)
+  const before=externalCIHost({...f.store,save:()=>{throw Error('interrupted')}})
+  const after=externalCIHost({...f.store,save:(...args)=>{f.store.save(...args);throw Error('lost reply')}})
+  const input=f.rejected()
+  assert.throws(()=>before.reject(input),/interrupted/)
+  assert.throws(()=>after.reject(input),/lost reply/)
+  assert.equal(f.host().reject(input).revision,7)
+  const request=f.request()
+  assert.throws(()=>before.replace(request),/interrupted/)
+  assert.equal(f.host().status().decision,'diagnosis-rejected')
+  assert.throws(()=>after.replace(request),/lost reply/)
+  const recovered=f.host().replace(request)
+  assert.equal(recovered.launch,false)
+  assert.deepEqual(recovered,f.host().status())
+  assert.equal(recovered.revision,8)
+  assert.equal(f.reopen().read(8).mission.ciRepairRuns,undefined)
+})
+
+test('competing replacement grants and completion processes yield one launch and one slot',async t=>{
+  const f=recovery(t), race=processRace(f)
+  f.host().reject(f.rejected())
+  const results=await race('replace',f.request(),f.request({},{},{step:4}))
+  assert.equal(results.filter(r=>r?.launch).length,1)
+  const winner=results.find(r=>r?.launch)
+  const input=f.completion(winner)
+  const commits=await race('commit',input)
+  assert.equal(commits.find(Boolean).revision,9)
+  assert.equal(f.host().commit(input).launch,false)
+  assert.equal(f.reopen().read(9).mission.ciRepairRuns.length,1)
+  assert.equal(f.reopen().revisions()[0],9)
+})
+
+test('replacement lost commit acknowledgement reconciles only the identical receipt',t=>{
+  const f=recovery(t)
+  f.host().reject(f.rejected())
+  const next=f.host().replace(f.request())
+  const input=f.completion(next)
+  const after=externalCIHost({...f.store,save:(...args)=>{f.store.save(...args);throw Error('lost reply')}})
+  assert.throws(()=>after.commit(input),/lost reply/)
+  assert.equal(f.host().commit(input).decision,'repair-ready')
+  assert.throws(()=>f.host().commit(f.completion(next,'Infrastructure')),/Conflicting/)
+  assert.equal(f.reopen().read(9).mission.ciRepairRuns.length,1)
+  assert.equal(f.host().status().revision,9)
+})
+
+test('a changed original rejection blocks a late replacement completion',t=>{
+  const f=recovery(t)
+  f.host().reject(f.rejected())
+  const next=f.host().replace(f.request())
+  const {rejected}=f.reopen().read(8).mission.externalCI
+  writeFileSync(f.store.artifact(rejected.file),'changed')
+  assert.throws(()=>f.host().commit(f.completion(next)),/changed/)
+  assert.equal(f.reopen().revisions()[0],8)
+})
+
+test('an original receipt racing rejection cannot leave two decisions',async t=>{
+  const f=recovery(t)
+  const race=processRace(f)
+  const original={receipt:f.diagnosis(f.original),observation:f.observation({session:f.original.session})}
+  const results=await race('reject',f.rejected(),original,'commit')
+  assert.equal(results.filter(Boolean).length,1)
+  const {mission}=f.reopen().read(7)
+  const rejected=mission.externalCI.decision==='diagnosis-rejected'
+  assert.equal(Boolean(mission.externalCI.rejected),rejected)
+  assert.equal(Boolean(mission.externalCI.receipt),!rejected)
+  assert.equal(mission.ciRepairRuns?.length??0,rejected?0:1)
+  assert.equal(f.reopen().revisions()[0],7)
 })

@@ -10,7 +10,7 @@ const version = 1
 const maxAge = 120_000
 const hex = /^[a-f0-9]{64}$/
 const integer = value => Number.isSafeInteger(value) && value > 0
-const label = value => typeof value === 'string' && /^[\w .:/@()-]{1,160}$/.test(value)
+const label = value => typeof value === 'string' && value === value.trim() && /^[\w .:/@()-]{1,160}$/.test(value)
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
   ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value
 export const externalDigest = value => digest(JSON.stringify(canonical(value)))
@@ -117,7 +117,8 @@ export function externalCIStatus(store) {
   const state = mission.externalCI
   if (!state) return null
   return {type:'delivery-review',version,revision,subject:state.digest,failure:state.failure,run:state.run,
-    decision:state.decision,reason:state.reason,diagnosisOnly:true,session:state.session ?? null,launch:false}
+    decision:state.decision,reason:state.reason,diagnosisOnly:true,session:state.session ?? null,launch:false,
+    ...(state.rejected && {rejection:state.rejected.digest})}
 }
 
 export function inspectExternalCI(store, observation) {
@@ -166,6 +167,11 @@ export function claimExternalDiagnosis(store, {authorization,observation}) {
   check(fresh(value.observedAt,now) && value.claimRevision === revision, 'Fresh diagnosis claim observation required.')
   const {subject} = subjectFor(store,mission,state.subject.revision,value,config)
   check(externalDigest(subject) === state.digest, 'External subject changed before diagnosis claim.')
+  return launch(store,mission,revision,authorization,observation,now)
+}
+
+function launch(store,mission,revision,authorization,observation,now,proof) {
+  const state=mission.externalCI
   state.claimObservation = store.saveArtifact('external-observation',JSON.stringify(observation))
   state.session = randomUUID()
   state.claimRevision = revision
@@ -176,13 +182,99 @@ export function claimExternalDiagnosis(store, {authorization,observation}) {
   const result = save(store,revision,mission,externalDigest([state.digest,state.session]))
   return {...result,launch:true,context:{plan:state.subject.plan,candidate:state.subject.candidate,testEvidence:state.subject.testEvidence,
     head:state.subject.head,review:state.subject.review,repository:state.subject.repository,pr:state.subject.pr.url,
-    baseCommit:state.subject.baseCommit,baseRef:state.subject.baseRef,runs:state.subject.runs}}
+    baseCommit:state.subject.baseCommit,baseRef:state.subject.baseRef,runs:state.subject.runs,
+    ...(proof && {corroboration:proof,evidence:state.replacement.evidence})}}
+}
+
+// A supervisor attests an actual settled, unsigned result. A timeout, lost
+// acknowledgement or operator preference alone cannot establish rejection.
+const hashValue = value=>typeof value==='string' && hex.test(value)
+function independent(mission, reviewer) {
+  return label(reviewer) && mission.candidates.every(c=>reviewer!==c.coder && reviewer!==c.manualCoder &&
+    c.reviews.every(r=>r.reviewer!==reviewer)) && reviewer!==mission.externalCI.rejected?.reviewer
+}
+
+export function rejectExternalDiagnosis(store, {rejection}) {
+  const {mission,revision}=current(store), config=registration(store,mission), state=mission.externalCI
+  const value=authenticated(rejection,config.keys[2],'rejection')
+  const id=externalDigest(rejection)
+  if (state?.rejected) {
+    check(id===state.rejected.digest, 'Conflicting diagnosis rejection.')
+    return externalCIStatus(store)
+  }
+  check(state?.decision==='diagnosis-claimed' && state.diagnosisOnly && !state.receipt &&
+    mission.stage==='review' && revision===state.claimRevision+1 && state.session &&
+    value.revision===revision && value.subject===state.digest && value.session===state.session &&
+    value.failure===state.failure && value.run===state.run && independent(mission,value.reviewer),
+  'Rejection must identify the original claimed diagnosis.')
+  check(value.completed===true && value.fenced===true && value.unsigned===true &&
+    value.reason==='corroboration-failed' && hashValue(value.outputDigest) && hashValue(value.fenceDigest) &&
+    ['Product','Infrastructure'].includes(value.result?.classification) &&
+    fresh(value.rejectedAt,Date.now()) && value.rejectedAt>=state.claimedAt,
+  'Expected a fresh supervisor rejection of a completed, fenced result.')
+  const result=value.result
+  check(result.classification==='Product'
+    ? Object.keys(result).length===2 && result.focus && externalDigest(result.focus)===externalDigest(
+      parseRepairFocus('**Repair focus:** '+JSON.stringify(result.focus),true))
+    : Object.keys(result).length===1, 'Invalid rejected diagnosis result.')
+  state.rejected={digest:id,file:store.saveArtifact('external-rejection',JSON.stringify(rejection)),
+    session:state.session,reviewer:value.reviewer,revision,at:Date.now(),
+    claimObservation:state.claimObservation,diagnosisGrant:state.diagnosisGrant}
+  state.decision='diagnosis-rejected'
+  state.reason='Preserve the rejected session. Separate replacement authorization required.'
+  return save(store,revision,mission,id)
+}
+
+// No unrestricted logs or model prose in the launch context. The observer
+// signs its independent replay and binds it to an actual failed job.
+function corroboration(state, value, revision, now) {
+  const proof=value.corroboration
+  check(value.claimRevision===revision && value.rejection===state.rejected.digest &&
+    value.session===state.rejected.session && fresh(value.observedAt,now) &&
+    value.observedAt>=state.rejected.at && proof?.verified===true &&
+    state.subject.runs.some(c=>c.conclusion==='FAILURE' && c.workflow===proof.workflow &&
+      c.run===proof.run && c.attempt===proof.attempt && c.job===proof.job),
+  'A fresh observation of the rejected failure is required.')
+  const {workflow,run,attempt,job,step,exit,diagnostic,logDigest,replay}=proof
+  check(integer(step) && integer(exit) && exit<=255 && label(diagnostic) && hashValue(logDigest) &&
+    replay?.independent===true && replay.head===state.subject.head && replay.readOnly===true &&
+    fresh(replay.at,now) && replay.at>=state.rejected.at && replay.at<=value.observedAt &&
+    hashValue(proof.commandDigest) && replay.commandDigest===proof.commandDigest && hashValue(replay.outputDigest) &&
+    Number.isInteger(replay.exit) && replay.exit>=0 && replay.exit<=255 && label(replay.diagnostic),
+  'Missing independent reproduction of the reviewed candidate.')
+  return {workflow,run,attempt,job,step,exit,diagnostic,logDigest,
+    replay:{head:replay.head,at:replay.at,commandDigest:replay.commandDigest,exit:replay.exit,
+      diagnostic:replay.diagnostic,outputDigest:replay.outputDigest}}
+}
+
+export function replaceExternalDiagnosis(store, {authorization,observation}) {
+  const now=Date.now()
+  const {mission,revision}=current(store), config=registration(store,mission), state=mission.externalCI
+  check(state?.rejected && state.diagnosisOnly, 'No rejected external diagnosis.')
+  const request=externalDigest([authorization,observation])
+  if (state.replacement) {
+    check(request===state.replacement.request, 'A replacement has already been claimed.')
+    return externalCIStatus(store)
+  }
+  check(state.decision==='diagnosis-rejected' && mission.stage==='review' && !state.receipt &&
+    state.session===state.rejected.session && revision===state.rejected.revision+1,
+  'Expected the rejected diagnosis checkpoint.')
+  const value=authenticated(observation,config.keys[1],'observation')
+  const proof=corroboration(state,value,revision,now)
+  const {subject}=subjectFor(store,mission,state.subject.revision,value,config)
+  check(externalDigest(subject)===state.digest, 'External subject changed before replacement.')
+  grant(authorization,config,'replace',revision,state.digest,now)
+  const scope=authorization.payload
+  check(scope.rejection===state.rejected.digest && scope.observation===externalDigest(observation) &&
+    scope.issuedAt>=value.observedAt, 'Replacement grant must bind rejection and fresh evidence.')
+  state.replacement={request,evidence:externalDigest(proof)}
+  return launch(store,mission,revision,authorization,observation,now,proof)
 }
 
 export function commitExternalDiagnosis(store,{observation,receipt}) {
   const now=Date.now()
   const {mission,revision} = current(store), config = registration(store,mission), state = mission.externalCI
-  check(state?.session, 'No claimed independent diagnosis.')
+  check(state?.session && state.decision!=='diagnosis-rejected', 'No claimed independent diagnosis.')
   const result = authenticated(receipt,config.keys[2],'diagnosis')
   check(result.subject === state.digest && result.session === state.session && result.revision === state.claimRevision+1 &&
     result.failure === state.failure && result.run === state.run && result.readOnly === true && result.isolated === true && result.launched === true && result.completed === true &&
@@ -191,6 +283,10 @@ export function commitExternalDiagnosis(store,{observation,receipt}) {
   if (state.receipt) {
     check(state.receipt === externalDigest(receipt), 'Conflicting committed diagnosis.')
     return externalCIStatus(store)
+  }
+  if (state.replacement) {
+    check(independent(mission,result.reviewer) && result.evidence===state.replacement.evidence &&
+      result.evidenceReviewed===true && (result.classification==='Ambiguous' || result.corroborated===true), 'Replacement requires a new independent reviewer and corroborated evidence.')
   }
   const candidate = mission.candidates.at(-1)
   check(result.reviewer !== candidate.coder && result.reviewer !== candidate.manualCoder &&
@@ -203,6 +299,7 @@ export function commitExternalDiagnosis(store,{observation,receipt}) {
     'Fresh post-diagnosis identity observation required.')
   const {subject} = subjectFor(store,mission,state.subject.revision,value,config)
   check(externalDigest(subject) === state.digest, 'External subject changed before diagnosis commit.')
+  check(['Product','Infrastructure','Ambiguous'].includes(result.classification), 'Invalid diagnosis classification.')
   const verdict = {Product:'Changes requested',Infrastructure:'Pass',Ambiguous:'Blocked'}[result.classification]
   check(verdict && result.verdict === verdict, 'Invalid independent diagnosis verdict.')
   check(result.classification !== 'Product' || result.focus && typeof result.focus === 'object', 'Repair focus is required.')
@@ -236,6 +333,8 @@ export function externalCIHost(store) {
     inspect: observation=>inspectExternalCI(store,observation),
     admit: input=>admitExternalCI(store,input),
     claim: input=>claimExternalDiagnosis(store,input),
+    reject: input=>rejectExternalDiagnosis(store,input),
+    replace: input=>replaceExternalDiagnosis(store,input),
     commit: input=>commitExternalDiagnosis(store,input),
     status: ()=>externalCIStatus(store),
   })

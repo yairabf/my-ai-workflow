@@ -230,13 +230,15 @@ test('ticket capture and merged-commit fetch use the external read deadline',t=>
   assert.equal(calls.length,2)
 })
 
-test('a missing earlier event prevents dispatch at the retry deadline after restart',t=>{
+for (const damage of ['missing','malformed'])
+test('a '+damage+' earlier event prevents dispatch at the retry deadline after restart',t=>{
   const store=fixture(t)
   const scope=[101,2,3,'delivery','observe']
   assert.throws(()=>runExternalRead(store,scope,undefined,()=>{
     throw Object.assign(new Error('Unavailable'),{code:'ETIMEDOUT'})
   },()=>1000),ExternalRecovery)
-  rmSync(firstEvent(store))
+  if (damage==='missing') rmSync(firstEvent(store))
+  else writeFileSync(firstEvent(store),'{') // Directory timestamps stay unchanged.
   let calls=0
   for (const reopened of [store,{root:store.root}])
     assert.throws(()=>runExternalRead(reopened,scope,undefined,()=>++calls,()=>11000),{code:'invalid_recovery'})

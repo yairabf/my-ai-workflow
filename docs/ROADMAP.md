@@ -57,6 +57,16 @@ Infrastructure finding was supported and no CI repair slot was reserved.
 Live recovery after a failed diagnosis was unnecessary on that run. Historic
 failed claims remain fenced when original evidence is insufficient.
 
-Promotion review is pending. The source pin alone cannot activate an installed
+Independent promotion review is complete; the hosted advisory was incomplete and the promotion decision is pending. The source pin alone cannot activate an installed
 host. FR-12.2 (CI repair execution), FR-13 (merge and deployment reconciliation),
 Feature 36 and production qualification remain open.
+
+### Promotion review correction
+
+The historical live qualification used EW a426881 and FlowRail a64a84d.
+The revised promotion pair is EW `8b0f220c5e772bdceca9ef63a9653d809c8dd35a` and FlowRail
+`82c9bad399e830b84a81447c836ecfbda60fd6cb` with EW content SHA-256
+`5d85a63a987dbe4301ba5e2f1529f6f04b61b235c7c8cd2cbebe80a50ccdcc88`. The correction enforces independence across
+all retained candidate sessions. Exact-source Windows regression and
+independent full-source review passed. See the qualification record for
+benchmark results and remaining live qualification gaps.

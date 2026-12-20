@@ -94,6 +94,16 @@ Use separate branches and worktrees. Start EW-01 and FR-01 independently. Within
 | C · delivery | EW-11–14 define repair, merge and completion outcomes | FR-10–13 reconcile GitHub effects against the approved head and merged revision |
 | D · qualification | Supply regression evidence for the selected package | FR-14–15 rehearse recovery and repeat the integrated scenarios |
 
-**Handoff rule.** Keep each FlowRail host on its currently qualified EW pin until a tested replacement is available. Retain the historical 1.3.9 baseline at 435bf37. The diagnosis-only promotion candidate uses EW 1.6.0 at a426881 and the exact matching FlowRail candidate a64a84d; the archive content digest is recorded in the qualification record. A change to main alone does not upgrade the host. For each changed behavior, provide a sanitized input, expected state, revision, artifact identity, next permitted action and replay outcome. Use the current mission APIs. No provider framework is required.
+**Handoff rule.** Keep each FlowRail host on its currently qualified EW pin until a tested replacement is available. Retain the historical 1.3.9 baseline at 435bf37. The historical live diagnosis-only pair used EW 1.6.0 at a426881 and FlowRail a64a84d. The corrected promotion pair is listed below; the archive content digest is recorded in the qualification record. A change to main alone does not upgrade the host. For each changed behavior, provide a sanitized input, expected state, revision, artifact identity, next permitted action and replay outcome. Use the current mission APIs. No provider framework is required.
 
 For integration, the EW owner supplies the verified version, immutable source SHA, pack digest, compatibility notes and rollback constraints. The FR owner updates the pin in a separate change, runs the same cases through the host and checks stale decisions, duplicate delivery and restart. Keep old missions on compatible state. If incompatible, stop and preserve them for recovery. Restore the previous pin only with compatible data. A local pass closes a repository task, while a product milestone needs integrated evidence. Feature 36 remains open until its own acceptance criteria pass.
+
+### Promotion review correction
+
+The historical live qualification used EW a426881 and FlowRail a64a84d.
+The revised promotion pair is EW `8b0f220c5e772bdceca9ef63a9653d809c8dd35a` and FlowRail
+`82c9bad399e830b84a81447c836ecfbda60fd6cb` with EW content SHA-256
+`5d85a63a987dbe4301ba5e2f1529f6f04b61b235c7c8cd2cbebe80a50ccdcc88`. The correction enforces independence across
+all retained candidate sessions. Exact-source Windows regression and
+independent full-source review passed. See the qualification record for
+benchmark results and remaining live qualification gaps.

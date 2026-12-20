@@ -2,7 +2,7 @@
 
 20 December 2026 · EW-11.1–11.3 and FR-12.1 promotion evidence
 
-## Qualified source
+## Historical live-qualified source
 
 | Component | Exact source |
 | --- | --- |
@@ -94,3 +94,70 @@ remained zero.
 
 Only sanitized results and public synthetic repository references are
 retained here. Private runtime documents and logs remain in operator storage.
+
+## Promotion review correction
+
+| Revised component | Exact identity |
+| --- | --- |
+| EW 1.6.0 source | `8b0f220c5e772bdceca9ef63a9653d809c8dd35a` |
+| EW pack content SHA-256 | `5d85a63a987dbe4301ba5e2f1529f6f04b61b235c7c8cd2cbebe80a50ccdcc88` |
+| EW source archive SHA-256 | `33e0030ccf7114e1a44de0a3f8b354ea86d671db8a561d89db0d6987aca6ad9b` |
+| FlowRail source | `82c9bad399e830b84a81447c836ecfbda60fd6cb` |
+
+The standalone EW initial diagnosis now validates independence against every
+retained candidate's writer and reviewer. A regression with two genuine
+candidate/review histories failed before the correction and passed afterward.
+All four previous sessions are rejected with the mission unchanged. A fresh
+independent reviewer can record the decision and account for one repair slot.
+FlowRail rejects the superseded 1.6.0 pack and the previous 1.5.0 pack.
+
+The revised pair passed the exact-source Windows Docker regression suites
+(337 EW and 193 FlowRail passed, zero failures; seven and two gated cases
+respectively). Independent review covered both full promotion diffs, including
+the mission controller, external CI, restrictions, service/status, builder
+delivery role, private delivery and stage paths, planning, recovery journal,
+store, tools and transitions omitted or partially reviewed by the hosted
+advisory. No additional blocking findings were identified.
+
+The separate live qualification above remains historical. The revised source
+pair has synthetic diagnosis, recovery and compatibility evidence. Live
+replacement and a new live classification on this exact corrected pair remain
+open.
+
+
+### Recovery journal performance
+
+Reproduce with `node .github/scripts/recovery-journal-benchmark.mjs`.
+The benchmark writes actual durable events in a disposable filesystem directory,
+then measures 15 warm-cache samples per operation (p95 is the maximum of
+15). Successful dispatch appends two events per sample. Failed histories
+contain repeated waits followed by successful reads, ending in a wait;
+blocked measurements add two events. Full replay checks the same persisted
+records used in recovery; no network or model calls are involved.
+
+Windows Docker on a disposable durable volume, Node 24.24.0, p95 milliseconds.
+
+| Events | History | Full replay | Status | Success dispatch | Waiting dispatch | Blocked dispatch |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 100 | successful | 2.85 | 0.49 | 34.70 | — | — |
+| 102 | failed | 2.17 | 2.64 | — | 3.30 | 2.75 |
+| 1000 | successful | 32.50 | 0.23 | 55.57 | — | — |
+| 1002 | failed | 16.98 | 19.81 | — | 14.80 | 13.85 |
+| 10000 | successful | 165.15 | 0.15 | 42.85 | — | — |
+| 10002 | failed | 179.10 | 210.60 | — | 159.85 | 136.67 |
+
+
+Every failed-history corruption probe rejected an invalid earlier event
+before dispatch. At approximately 10,000 events the slowest failed-history
+p95 was 211 ms, below the host's two-second polling cadence. The successful
+status fast path remained sub-millisecond at that size. Full replay is
+linear in retained events, and these measurements cover one history on
+the tested storage with warm caches. No material performance problem was
+demonstrated on the target Windows Docker host; preserve the integrity
+guard and defer optimization. Cold-cache and multi-mission contention are
+outside this benchmark.
+
+Both FlowRail Windows Docker opt-ins passed. The initial termination
+invocation encountered an SSH inventory timeout before starting its fixture;
+the retry passed. The seven legacy EW opt-ins were verified in the earlier
+qualification and remain gated in the revised Windows suite.

@@ -1,3 +1,4 @@
+import { requireNative } from './external-restriction.mjs'
 import {execFileSync} from 'node:child_process'
 import {ExternalRecovery,githubReadExecutor,runExternalRead} from './recovery-state.mjs'
 import {readFileSync} from 'node:fs'
@@ -14,9 +15,11 @@ import {requireInput} from './store.mjs'
 import {privateDeliveryStage,privatePi} from './pi-runtime.mjs'
 
 export async function privateStage(config,mission,store,revision,owner,owns,resumeFrom,cleanupOwners = []) {
+  requireNative(mission,store)
   let action = 'Refresh the current mission and verify the human plan approval and owner.'
   try {
     const check = () => {
+      requireNative(mission,store)
       requireInput(privatePi(config) && owner && owns() && config.projectId === mission.projectId &&
         config.repository === mission.repository, action)
       return implementationApproval(store,revision,store.read(revision).mission)
@@ -66,6 +69,7 @@ export async function privateStage(config,mission,store,revision,owner,owns,resu
 
 export async function dispatchPrivateStage(ctx,summarize,execute,runRole,regress) {
   const {mission} = ctx
+  requireNative(mission,ctx.store)
   const candidate = mission.candidates.at(-1)
   const observation = mission.delivery.at(-1)
   if (mission.stage === 'repair') {

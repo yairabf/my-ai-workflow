@@ -1,3 +1,4 @@
+import { requireNative } from '../mission/external-restriction.mjs'
 import { pendingAdvisories, unresolvedBlockers, advisoryEvidence, repairEvidence, needsReviewEvidence, needsRepairDiagnosis, repairPause } from '../mission/transitions.mjs'
 import { currentRegression } from '../mission/regression.mjs'
 import { readRecipe } from '../.agents/skills/workflow-initiate/scripts/regression-settings.mjs'
@@ -250,6 +251,7 @@ function rolePrompt(m, store, def, workspace, base, candidate) {
 export function missionPacket(root, key) {
   const store = openStore(join(root, 'mission-state'), pack, false)
   const { mission: m, revision } = store.read(store.revisions()[0])
+  requireNative(m,store)
   if (m.repository !== key.repository || m.number !== key.number) throw new Error('Another ticket is active.')
   if (m.stage === 'delivery-head-changed') {
     recoverHead(root, key, m, revision)
@@ -379,6 +381,7 @@ export function recordResult(root, key, { revision, kind, document }) {
 export function deliver(root, key, data, publish = publishCandidate) {
   const store = openStore(join(root, 'mission-state'), pack, false)
   const { mission, revision } = store.read(store.revisions()[0])
+  requireNative(mission,store)
   if (
     mission.repository !== key.repository ||
     mission.number !== key.number ||

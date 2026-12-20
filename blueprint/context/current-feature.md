@@ -1,27 +1,15 @@
-# Feature 37 · EW-01 · Validate investigation and plan artifacts
+# EW-11.3 · Terminal diagnosis runtime failure recovery
 
-**Status** Released in [1.3.9](../../docs/ew-1.3.9-handoff.md). Historical comparison complete; repository task verified. Feature 36 remains open.
+**Branch** `feature/ew-11-3-terminal-diagnosis`
 
-## Scope and acceptance criteria
+**Source** Qualified EW 1.5.0 candidate `c0488cc74f6c1e1fd00d97595c15ce8b81444e7a`
 
-- Require populated investigation findings and plan acceptance criteria.
-- Require the current investigation brief in Mission and evidence. Allow repeated
-  citations of that brief and reject any additional stale brief in that section.
-- Preserve revision history and allow approval only for the latest pending plan.
-- Leave engineering quality to independent review and retry policy to EW-02.
+The reviewed EW 1.6.0 source `a42688113d3999e32d3c6c21134c5df1478d8f23`
+preserves the EW-11.1 admission and EW-11.2 rejected-result contracts and
+adds durable terminal failure recovery, independent supervisor reconciliation
+and separate explicit replacement authorization.
 
-## Released work
-
-[EW-02 through EW-10](../../docs/ew-planning-review.md) cover planning and review.
-[EW-11 through EW-14](../../docs/ew-delivery.md) cover delivery.
-Features 38–50 passed repository tests. Feature 36 requires Windows host qualification.
-
-## Verification
-
-Run `node --test --test-name-pattern EW-01 engineering-workflows/mission/mission-controller.test.mjs`
-for the offline A1 planning case. Run the full controller suite and
-`bash .github/scripts/engineering-verify` before closing the feature.
-
-At `ee1f2bf`, the controller accepted mixed current and stale brief citations.
-The regression test reproduced this before the fix. The historical package at
-`e1081dd` remains unavailable from the remote, but the locally retained operator pack matched the exact historical digest. The six-case comparison confirmed that 1.3.7 accepted mixed current and stale brief citations, while 1.3.9 rejects them. Both reject missing/stale-only citations and empty required sections. The 33 selected EW tests and the current `engineering-verify` script passed on the verified source snapshot. See the [historical baseline audit](../../docs/ew-1.3.9-handoff.md#historical-baseline-audit--17-december-2026).
+Implementation and independent review have passed. See the [contract](../../engineering-workflows/mission/external-ci.md)
+and [joint qualification record](../../docs/ew-1.6.0-qualification.md).
+This branch is prepared for promotion review. Live replacement, broader
+Feature 36 acceptance and installation upgrade remain open.

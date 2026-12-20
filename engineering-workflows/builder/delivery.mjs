@@ -1,3 +1,4 @@
+import { requireNative } from '../mission/external-restriction.mjs'
 import { issueUrl } from '../builder-project.mjs'
 import { checkEvidence, currentRequiredChecks, deliveryFailureEvidence, requiredChecks, verificationObservation } from './check-evidence.mjs'
 import { resolveVerifiedThreads, requireNoUncertainResolution, uncertainResolutions, reconcileResolution, resolutionJournal } from './thread-resolution.mjs'
@@ -73,6 +74,7 @@ function deliveryOutcome({policy, ci, advisory, observed, findings, head, candid
 }
 
 export function publishCandidate(m, store, bundle, disposition, trusted) {
+  requireNative(m,store)
   const journals = uncertainResolutions(store)
   if (journals.length && (disposition || !m.candidates?.length)) requireNoUncertainResolution(store)
   if (disposition) matchesTicket(m, disposition)

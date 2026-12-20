@@ -1,3 +1,4 @@
+import { requireNative } from '../mission/external-restriction.mjs'
 import { checkEvidence, requiredChecks, verificationObservation } from './check-evidence.mjs'
 import { requireNoUncertainResolution } from './thread-resolution.mjs'
 import { manualMergeAllowed, deliveryConfiguration } from '../mission/merge-decision.mjs'
@@ -56,6 +57,7 @@ export function hasMergeAttempt(store, mission) {
 export function mergeReviewedPR(store, saved, gh = host) {
   requireNoUncertainResolution(store)
   const {mission, revision} = saved
+  requireNative(mission,store)
   const delivery = mission.delivery.at(-1)
   const candidate = mission.candidates.at(-1)
   const {policy, blocker} = deliveryConfiguration(mission)

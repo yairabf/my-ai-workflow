@@ -1,3 +1,4 @@
+import { requireNative } from './external-restriction.mjs'
 import {existsSync,readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {sourceIdentityCommand} from '../builder/role-session.mjs'
@@ -120,6 +121,7 @@ function handoff(ctx,receipt,outcome,evidence) {
 }
 
 export async function runRegression(ctx,pack,head,merged=false,create=workspace,launch=regressionSession) {
+  requireNative(ctx.mission,ctx.store)
   const {owner,store,mission,revision,settings} = ctx
   requireInput(settings.deliveryConfirmed,'Confirm delivery before regression.')
   for (const previous of ctx.cleanupOwners ?? []) {

@@ -1,3 +1,4 @@
+import { requireNative } from './external-restriction.mjs'
 import {githubReadExecutor,runExternalRead} from './recovery-state.mjs'
 import {execFileSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
@@ -42,6 +43,7 @@ export function planningSessionMatches(evidence,cleanupOwners,requested) {
 }
 
 export async function planStage(config, mission, store, owner, revision, cleanupOwners = [], owns = () => true) {
+  requireNative(mission,store)
   if (!['preparation','investigation','planning'].includes(mission.stage)) throw new Error('Planning stops for human approval.')
   if (mission.approvalGrants?.plan || mission.approvalGrants?.problem) throw new Error('Select manual plan approval in the isolated registration.')
   for (const prior of cleanupOwners) cleanupDisposableRole(prior)

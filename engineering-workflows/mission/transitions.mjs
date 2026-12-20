@@ -1,3 +1,4 @@
+import { requireNative } from './external-restriction.mjs'
 import { issueUrl } from '../builder-project.mjs'
 export { issueUrl } from '../builder-project.mjs'
 import { validateRegressionEvidence, currentRegression, parseRegressionEvidence } from './regression.mjs'
@@ -770,7 +771,27 @@ function note(mission, kind, text, store, stage, next = stage) {
   mission.stage = next
 }
 
+export function admitExternalDelivery(mission, text, store, evidence) {
+  delivery(mission, text, store, 'delivery-review')
+  Object.assign(mission.delivery.at(-1), evidence)
+  classifyDelivery(mission)
+}
+
+function classifyDelivery(mission) {
+  const result = mission.delivery.at(-1)
+  requireInput(!result.changed && (result.failure || result.advisoryEvidence && result.findings?.some(f => result.resolutionRecovery || f.kind === 'OpenCodeReview summary')), 'Classification requires current summary evidence.')
+  result.classificationRequired = true
+  mission.stage = 'review'
+}
+
+export function recordExternalDiagnosis(mission,text,store) {
+  requireInput(mission.externalCI?.diagnosisOnly && mission.externalCI.session, 'External diagnosis claim required.')
+  matchesTicket(mission,text)
+  return review(mission,text,store)
+}
+
 export function record(mission, kind, text, store, revision) {
+  requireNative(mission,store)
   matchesTicket(mission, text)
   switch (kind) {
     case 'ready': return ready(mission, text, store)
@@ -943,10 +964,7 @@ export function record(mission, kind, text, store, revision) {
     case 'regression': return regression(mission, text, store)
     case 'delivery-review': {
       delivery(mission, text, store, kind)
-      const result = mission.delivery.at(-1)
-      requireInput(!result.changed && (result.failure || result.advisoryEvidence && result.findings?.some(f => result.resolutionRecovery || f.kind === 'OpenCodeReview summary')), 'Classification requires current summary evidence.')
-      result.classificationRequired = true
-      mission.stage = 'review'
+      classifyDelivery(mission)
       return
     }
     case 'delivery-repair': {

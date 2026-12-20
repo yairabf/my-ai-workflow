@@ -167,7 +167,9 @@ function readCursor(store,scope,statusOnly=false) {
       JSON.stringify(record.scope)===JSON.stringify(scope) &&
       Number.isSafeInteger(record.attempts) && record.attempts>=0 && validTime(record.event?.time),
       'Invalid indexed recovery event.','invalid_recovery')
-    if (typeof record.hasFailures==='boolean') return {
+    // Directory timestamps can miss same-tick deletions or in-place edits.
+    // Replay non-success histories before allowing recovery to dispatch.
+    if (typeof record.hasFailures==='boolean' && (statusOnly || record.event.outcome==='succeeded')) return {
       index:cursor.index,last:record.event,attempts:record.attempts,hasFailures:record.hasFailures,
       delays:externalRetryDelays({version:1,delaysSeconds:record.delaysSeconds},0)}
   }

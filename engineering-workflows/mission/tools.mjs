@@ -1,3 +1,4 @@
+import { diagnosisOnly } from './external-restriction.mjs'
 import { fileURLToPath } from 'node:url'
 import { readFileSync, realpathSync, lstatSync } from 'node:fs'
 import { changeMission, findMission, identity } from './controller.mjs'
@@ -72,7 +73,8 @@ export function statusFor(store,{mission,revision},current,scope) {
   })[classification] ?? null
   return {
     repository: mission.repository, issue: mission.number, revision, stage: mission.stage,
-    nextAction: nextAction(mission, current),
+    nextAction: diagnosisOnly(mission,store) ? 'External CI diagnosis only. Inspect the current external decision.' : nextAction(mission, current),
+    ...(mission.externalCI && {externalCI:{diagnosisOnly:true,decision:mission.externalCI.decision,reason:mission.externalCI.reason,subject:mission.externalCI.digest,failure:mission.externalCI.failure,run:mission.externalCI.run}}),
     pendingPlan: mission.stage === 'approval' ? readFileSync(store.artifact(mission.plans.at(-1).file), 'utf8') : null,
     prUrl: delivery?.pr ?? null,
     planFile: plan?.file ?? null,

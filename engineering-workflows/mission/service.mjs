@@ -1,3 +1,4 @@
+import { diagnosisOnly, requireNative, externalStore, requireNativeIntake } from './external-restriction.mjs'
 import {activeClaim,claimTurn,ownsTurn,releaseTurn,startTurn,updateEligibility} from './execution-queue.mjs'
 import {interruptedWait,operationName,canGrantRetry,externalIntervention,activeIntakeScope,githubReadExecutor,ExternalRecovery,externalRetryDelays,intakeReadScope,missionExternalHistory,publicHistory,readRecovery,recordRecovery,runExternalRead} from './recovery-state.mjs'
 import {mergeState} from './private-completion.mjs'
@@ -289,6 +290,7 @@ function deliveryPrerequisite(mission) {
 }
 
 function runnable(config, store, mission, decision) {
+  if (diagnosisOnly(mission,store)) return false
   if (!supportsDispatchStage(config,mission.stage) || deliveryPrerequisite(mission) || advisoryDecision(mission)) return false
   if (automatic.has(mission.stage) || needsReviewEvidence(mission) || needsRepairDiagnosis(mission)) return true
   if (mission.stage === 'approval') return decision?.allowed === true
@@ -349,6 +351,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     const record = selectedRecord ?? findMission(store,Object.keys(args).length ? identity(args.repository,args.issue) : null)
     const status = statusFor(store,record.saved,record.current,config.repository)
     const found = record.saved
+    if (diagnosisOnly(found.mission,store)) return {...status,jobId:jobId(found.mission),activeRole:null,pendingDecision:null,blocker:'External CI diagnosis only.'}
     const candidate = found.mission.candidates.at(-1)
     const regression = candidate?.regression?.at(-1)
     const delivery = found.mission.delivery.at(-1)
@@ -496,8 +499,10 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
     return {...status,jobId:jobId(found.mission),...(recoveryHistory.length && {recoveryHistory}),activeRole: status.pendingDecision?.kind !== 'merge' && record.current && runnable(config,store,found.mission,plan) && !paused && !preparationBlocker && !checkpointProblem ? status.stage : null,
       pendingNotification:pending, blocker, worker:job,...(recovery && {recovery})}
   }
+  requireNative(mission,store)
   const previous = args.expectedRevision === undefined ? 0 : args.expectedRevision
   if (tool.name === 'submit_mission') {
+    requireNativeIntake(store)
     if (config.projectRoot) checkMissionPreparation(config)
     const result = queueMutation(config,store,()=>startMission(config,store,args,previous,tracker))
     return {...result,jobId:jobId(store.read(result.revision).mission)}
@@ -577,6 +582,7 @@ export function serviceCall(config, tool, args, tracker = registeredTracker(conf
 }
 
 export function eligibleTurns(config,store,recovered=new Set()) {
+  if (externalStore(store)) return []
   const arrivals = admissions(store,config).filter(entry => {
     if (!intakePending(store,entry)) return false
     let read
@@ -592,6 +598,7 @@ export function eligibleTurns(config,store,recovered=new Set()) {
     return !existsSync(path) || (JSON.parse(readFileSync(path,'utf8')).nextAttempt ?? 0) <= Date.now()
   }).sort((a,b)=>(a.sequence ?? 0)-(b.sequence ?? 0) || a.previous-b.previous)
   const active = activeMissions(store,config).reverse().flatMap(({mission,revision}) => {
+    if (diagnosisOnly(mission,store)) return []
     const key = jobId(mission)
     const {path,data,problem} = recovered.has(key) ? readWorkerCheckpoint(config,store,key,null) : checkpoint(config,store,mission)
     if (problem) return []
@@ -665,10 +672,12 @@ function reclaimExitedTurn(config,store,held) {
 export function tick(config, execute=execFileSync, tracker=registeredTracker(config), dispatchPrivate=privateStage) {
   if (privatePi(config)) {
     const store = openStore(config.state,pack,true)
+    if (externalStore(store)) return
     const claim = claimTurn(store,config.maxConcurrentExecutions ?? 2,
       recovered=>eligibleTurns(config,store,recovered),held=>reclaimExitedTurn(config,store,held))
     if (!claim) return
     return Promise.resolve().then(()=>{
+      if (externalStore(store)) return
       if (claim.key.startsWith('intake-')) {
         const entry = admissions(store,config).find(item=>'intake-'+item.id===claim.key)
         if (entry && intakePending(store,entry) && startTurn(store,claim,()=>true))
@@ -685,6 +694,7 @@ export function tick(config, execute=execFileSync, tracker=registeredTracker(con
   }
   const initial = current(config)
   const {store,revision} = initial
+  if (externalStore(store)) return
   const waiting=admissions(store,config).find(entry=>entry.previous===(revision ?? 0) && intakePending(store,entry))
   if (waiting) return intake(config,store,waiting,tracker)
   return tickMission(config,initial,execute,dispatchPrivate)
@@ -723,7 +733,7 @@ function externalWait({event,scope}) {
 function tickMission(config,{store:sharedStore,mission,revision},execute,dispatchPrivate,claim) {
   const store = claim ? scopedStore(sharedStore,mission) : sharedStore
   const latest = () => claim ? sharedStore.read(store.revisions()[0]) : current(config)
-  if (!mission) return
+  if (!mission || diagnosisOnly(mission,store)) return
   if (!supportsDispatchStage(config,mission.stage)) return
   const postPlan = !isPlanningStage(mission.stage)
   const {path,data,problem}=checkpoint(config,store,mission)

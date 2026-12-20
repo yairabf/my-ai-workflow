@@ -766,3 +766,7 @@ For private advisory corrections, include a short, nonsecret `suggestion` and a 
 Manual candidate handoffs with approved test commands must include **Passed unit tests:** under `## Verification` with a JSON array of exact passing commands. This records an operator attestation. Private handoffs still require the supervisor's commit-bound verification evidence.
 
 When updating delivery settings, omitting completion preserves deployment-required verification. Explicitly select merge-only to disable it. If the existing settings file is unreadable, confirm a completion mode as part of repairing the file. Deployment verification also checks older deployments for newer activity that could indicate a rollback.
+
+## External CI diagnosis
+
+The [EW-11.1 external CI contract](external-ci.md) describes the version 1 local supervisor API, separate grants, signed evidence, and diagnosis-only restriction.

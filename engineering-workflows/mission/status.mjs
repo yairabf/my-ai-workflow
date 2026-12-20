@@ -1,3 +1,4 @@
+import { diagnosisOnly } from './external-restriction.mjs'
 import { repairEvidence, repairPause, needsRepairDiagnosis, remainingRepairs } from './transitions.mjs'
 import { currentRegression } from './regression.mjs'
 import { effectiveApproval, resolvedApprovalProject } from './approval-settings.mjs'
@@ -63,6 +64,12 @@ export function showStatus(store, { mission, revision }, current = true, remote 
   }
   const { stage } = mission
   console.log(`${mission.repository}#${mission.number} · ${stage} · revision ${revision}`)
+  if (diagnosisOnly(mission,store)) {
+    const state = mission.externalCI
+    console.log('External CI diagnosis only. '+(state?.reason ?? 'Await authenticated admission.'))
+    if (state) console.log(`Decision: ${state.decision} · Failure: ${state.failure} · Run: ${state.run}`)
+    return
+  }
   show('Mission', mission.file)
   show('Target context', mission.ready?.file)
   if (['planning', 'planning-waiting', 'approval'].includes(stage)) {
@@ -121,6 +128,7 @@ export function showStatus(store, { mission, revision }, current = true, remote 
 }
 
 export function nextAction(mission, current) {
+  if (mission.externalCI) return 'External CI diagnosis only. '+mission.externalCI.reason
   if (!current) return 'Historical record. Run status for the current mission.'
   const { stage } = mission
   const candidate = mission.candidates.at(-1)

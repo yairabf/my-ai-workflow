@@ -1,3 +1,4 @@
+import { requireNative } from '../mission/external-restriction.mjs'
 import { currentRegression } from '../mission/regression.mjs'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -16,6 +17,7 @@ function observePR(url) {
 export function deliveryRole(store, saved, role, handoff, observe = observePR) {
   if (!['pr', 'regression', 'complete'].includes(role)) throw new Error('Unknown delivery role.')
   const {mission, revision} = saved
+  requireNative(mission,store)
   const delivery = mission.delivery.at(-1)
   const candidate = mission.candidates.at(-1)
   const review = candidate?.reviews.at(-1)

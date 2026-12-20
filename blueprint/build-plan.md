@@ -1,6 +1,6 @@
 # Build Plan
 
-**Current parallel track** · [EW tasks](#parallel-build-track) · [Roadmap](../docs/ROADMAP.md) · [Companion plan](https://github.com/yairabf/FlowRail/blob/main/blueprint/build-plan.md#parallel-build-track). See the [1.3.9 handoff](../docs/ew-1.3.9-handoff.md). EW-01 historical comparison completed; all EW-01–14 now have repository-level evidence. Feature 36 remains the integrated acceptance gate.
+**Current parallel track** · [EW tasks](#parallel-build-track) · [Roadmap](../docs/ROADMAP.md) · [Companion plan](https://github.com/yairabf/FlowRail/blob/main/blueprint/build-plan.md#parallel-build-track). See the [1.3.9 handoff](../docs/ew-1.3.9-handoff.md). EW-01 historical comparison completed; all EW-01–14 have repository-level evidence. EW-11.3 and FR-12.1 have a [joint diagnosis-only qualification](../docs/ew-1.6.0-qualification.md). Feature 36 remains the broader integrated acceptance gate.
 
 ## First milestone — Initiation, investigation, and planning
 
@@ -74,6 +74,9 @@ Own policy, mission transitions and test cases. Keep standalone commands working
 - [x] 45. **EW-09 · Validate budget decisions** (Phase 2) — After EW-08, exercise extension, reset and redirection. Bind decisions to the current blocker and revision. Reject replay and retain history.
 - [x] 46. **EW-10 · Expire stale approvals** (Phase 2) — After EW-04, invalidate approval on a changed plan or candidate. Require fresh review for a revised SHA. Deliver A2 cases with EW-09.
 - [x] 47. **EW-11 · Classify CI failures** (Phase 5) — Reuse Feature 35. Distinguish product defects, infrastructure faults and uncertain evidence. Only verified code findings request code edits.
+- [x] 51. **EW-11.1 · Trusted external CI failure admission** (Phase 5) — [Issue #52](https://github.com/yairabf/my-ai-workflow/issues/52). Deliver authenticated, diagnosis-only admission and independent session fencing, EW policy accounting and offline host fixtures. [Contract](../engineering-workflows/mission/external-ci.md) and [candidate acceptance record](../docs/ew-1.4.0-candidate.md). 10 focused tests and 316 full regression tests passed (7 environment-gated skips), `engineering-verify` passed, independent review approved. The 1.4.0 candidate is retained in the history of the qualified 1.6.0 source.
+- [x] 52. **EW-11.2 · Recover rejected CI diagnoses** (Phase 5) — Signed rejection of a completed uncorroborated result, fresh CI evidence, separate explicit replacement authorization and one winning launch. Local 1.5.0 candidate and independent review passed; successor 1.6.0 includes the same behavior. Live replacement remains a qualification gap.
+- [x] 53. **EW-11.3 · Recover terminal diagnosis runtime failures** (Phase 5) — Implement signed terminal evidence and mutually exclusive diagnosis outcomes, preserve claims across restart and allow a single explicitly authorized replacement. [EW 1.6.0 qualification](../docs/ew-1.6.0-qualification.md): Windows combined regression, Docker failure injection, restart, signer races, independent review and live FR-12.1 decision passed. Historical evidence insufficient for recovery stays fenced. Live terminated/rejected replacement and broader production use remain open.
 - [x] 48. **EW-12 · Separate CI repair accounting** (Phase 5) — After EW-11, prove that a CI repair does not consume review budget. Deduplicate run evidence and test configured exhaustion without inventing a default.
 - [x] 49. **EW-13 · Apply project merge policy** (Phase 5) — Test explicit approval and authorized automatic merge against the reviewed green head. Invalidate stale decisions on head change.
 - [x] 50. **EW-14 · Define completion after merge** (Phase 5) — After EW-13, test configured merge-only and deployment-required completion. Report merged but deployment-blocked separately. Require relevant health evidence before completion.
@@ -91,6 +94,30 @@ Use separate branches and worktrees. Start EW-01 and FR-01 independently. Within
 | C · delivery | EW-11–14 define repair, merge and completion outcomes | FR-10–13 reconcile GitHub effects against the approved head and merged revision |
 | D · qualification | Supply regression evidence for the selected package | FR-14–15 rehearse recovery and repeat the integrated scenarios |
 
-**Handoff rule.** Keep FlowRail on Engineering Workflows 1.3.7 at e1081dd until a tested replacement is available. A change to main alone does not upgrade the host. For each changed behavior, provide a sanitized input, expected state, revision, artifact identity, next permitted action and replay outcome. Use the current mission APIs. No provider framework is required.
+**Handoff rule.** Keep each FlowRail host on its currently qualified EW pin until a tested replacement is available. Retain the historical 1.3.9 baseline at 435bf37. The historical live diagnosis-only pair used EW 1.6.0 at a426881 and FlowRail a64a84d. The corrected promotion pair is listed below; the archive content digest is recorded in the qualification record. A change to main alone does not upgrade the host. For each changed behavior, provide a sanitized input, expected state, revision, artifact identity, next permitted action and replay outcome. Use the current mission APIs. No provider framework is required.
 
 For integration, the EW owner supplies the verified version, immutable source SHA, pack digest, compatibility notes and rollback constraints. The FR owner updates the pin in a separate change, runs the same cases through the host and checks stale decisions, duplicate delivery and restart. Keep old missions on compatible state. If incompatible, stop and preserve them for recovery. Restore the previous pin only with compatible data. A local pass closes a repository task, while a product milestone needs integrated evidence. Feature 36 remains open until its own acceptance criteria pass.
+
+### Promotion review correction
+
+The historical live qualification used EW a426881 and FlowRail a64a84d.
+The earlier revised promotion pair was EW `8b0f220c5e772bdceca9ef63a9653d809c8dd35a` and FlowRail
+`82c9bad399e830b84a81447c836ecfbda60fd6cb` with EW content SHA-256
+`5d85a63a987dbe4301ba5e2f1529f6f04b61b235c7c8cd2cbebe80a50ccdcc88`. The correction enforces independence across
+all retained candidate sessions. Exact-source Windows regression and
+independent full-source review passed. See the qualification record for
+benchmark results and remaining live qualification gaps.
+
+
+### Durable launch reconciliation correction
+
+The current promotion source pair is EW `28f4580aea0e12c3bddaea07d738b8f1c85ff196`
+and FlowRail `b55d349d4bdda293df656d7c3a657677e229fddf`. EW content SHA-256
+is `21bc35c366705bb32362b11e71560e43049ecf74c084f9e35cc6787198821dcf`.
+Claim publication and launch-start publication are separate immutable
+checkpoints. Explicit operator reauthorization and current observer
+evidence can resume a proven unlaunched session. A consumed start with
+uncertain runtime evidence stays fenced. Integrated Windows regression
+and independent review passed. The original live acceptance remains
+bound to a426881/a64a84d; fresh live qualification of the current pair
+and the deferred builder settings-lock finding remain open.

@@ -1,3 +1,4 @@
+import { requireNative } from './external-restriction.mjs'
 import {ExternalRecovery} from './recovery-state.mjs'
 import {parseRegressionEvidence} from './regression.mjs'
 import {execFileSync} from 'node:child_process'
@@ -456,6 +457,7 @@ function obsoleteReview(mission,output) {
 
 export async function runPrivateRole(ctx,launch=provider,createWorkspace=workspace) {
   const {mission,config,store,owner,approval,revision,base,settings}=ctx
+  requireNative(mission,store)
   const role=mission.stage==='review'?'review':mission.stage==='review-blocked'?'investigate':'implement'
   const write=role==='implement'
   const key=[mission.projectId,mission.number,mission.startedRevision].join('-')
@@ -625,6 +627,7 @@ export function provisionDeliveryReceipt(execute, reader, bytes) {
 }
 
 export async function summarizePrivateDelivery(ctx, receipt, result, role, save) {
+  requireNative(ctx.mission,ctx.store)
   const {config,owner,settings,store} = ctx
   const reader = 'ew-private-provider-'+owner
   const requested = settings.models?.[role]
@@ -650,6 +653,7 @@ export async function summarizePrivateDelivery(ctx, receipt, result, role, save)
 }
 
 export async function regressionSession(ctx,space,execution,merged) {
+  requireNative(ctx.mission,ctx.store)
   const {config,settings,owner} = ctx
   const reader = 'ew-private-provider-'+owner
   const requested = settings.models.regression

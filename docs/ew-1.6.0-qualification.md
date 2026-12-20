@@ -161,3 +161,32 @@ Both FlowRail Windows Docker opt-ins passed. The initial termination
 invocation encountered an SSH inventory timeout before starting its fixture;
 the retry passed. The seven legacy EW opt-ins were verified in the earlier
 qualification and remain gated in the revised Windows suite.
+
+
+The supplementary Mac filesystem benchmark also completed. At 10,000
+successful events, p95 status was 0.51 ms and successful dispatch was
+151 ms; an explicit full replay took 2.57 s. At 10,002 failed events,
+p95 full replay was 1.10 s, status 1.09 s, waiting dispatch 1.17 s,
+and blocked dispatch 1.61 s. The corruption probe passed. This shows
+storage sensitivity and a potential cold-replay latency concern for
+local development on very long histories. The target Windows Docker
+dispatch and status measurements do not demonstrate a material problem.
+Retain the existing guard and revisit if representative operational
+measurements exceed the polling cadence.
+
+Final local regression passed 337 EW tests (seven gated) and 193 FlowRail
+tests (two gated). The first Mac FlowRail invocations used a symlinked
+system temporary directory and failed canonical checkout checks. The
+corrected run used the canonical temporary directory and passed all
+applicable tests. EW engineering-verify passed locally.
+
+
+The revised promotion commit passed hosted Verify and package-version checks.
+The subsequent hosted advisory exhausted its token budget and surfaced a new
+[builder settings-lock finding](https://github.com/yairabf/my-ai-workflow/pull/53#discussion_r4993182114).
+The public settings reads currently acquire the native mission lock before
+reaching the read-only operation allowed by the diagnosis-only store.
+The checkout helper can also clone a missing checkout. A correction should
+preserve native dispatch and intake fencing while enabling existing-checkout
+inspection. This additional finding remains an open promotion gate pending
+authorization and renewed source qualification.

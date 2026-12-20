@@ -178,8 +178,10 @@ export function handoffs(mission) {
   return [
     mission.file, mission.ready?.file, mission.brief,
     mission.externalCI?.authorization, mission.externalCI?.diagnosisGrant, mission.externalCI?.claimObservation, mission.externalCI?.diagnosisReceipt, mission.externalCI?.finalObservation,
-    mission.externalCI?.rejected?.file, mission.externalCI?.rejected?.claimObservation, mission.externalCI?.rejected?.diagnosisGrant,
-    ...[mission.externalCI?.terminated,mission.externalCI?.replacement?.terminated,mission.externalCI?.replacement?.rejected].flatMap(record=>[record?.file,record?.claimObservation,record?.diagnosisGrant]),
+    mission.externalCI?.launchStart?.file, mission.externalCI?.launchResume?.authorization, mission.externalCI?.launchResume?.observation,
+    mission.externalCI?.rejected?.launchResume?.authorization, mission.externalCI?.rejected?.launchResume?.observation,
+    mission.externalCI?.rejected?.launchStart?.file, mission.externalCI?.rejected?.file, mission.externalCI?.rejected?.claimObservation, mission.externalCI?.rejected?.diagnosisGrant,
+    ...[mission.externalCI?.terminated,mission.externalCI?.replacement?.terminated,mission.externalCI?.replacement?.rejected].flatMap(record=>[record?.file,record?.claimObservation,record?.diagnosisGrant,record?.launchStart?.file,record?.launchResume?.authorization,record?.launchResume?.observation]),
     ...mission.notes.map((note) => note.file),
     ...mission.plans.flatMap((plan) => [plan.file, plan.approved]),
     ...mission.candidates.flatMap((candidate) => [candidate.file, candidate.evidence, candidate.requestedBy?.file, ...candidate.reviews.map((review) => review.file), ...(candidate.supersededDiagnoses ?? []).map(review=>review.file), ...(candidate.regression ?? []).map(result => result.file)]),

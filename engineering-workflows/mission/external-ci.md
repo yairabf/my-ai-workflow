@@ -19,7 +19,7 @@ Provision a **dedicated, quiescent mission store** for the external checkpoint. 
 
 The confirmed delivery policy is resolved by EW from its registered readiness checkout; it must be a blocking GitHub CI policy for the same repository and base. Configure `ci.repairLimit` there only if the project requires a limit. Admission neither requires a CLI write connection nor invokes a GitHub client. The observer compares the private workspace and branch to the reviewed EW candidate. The published branch may have a different name, as configured by the operator. The checkout and policy must be protected against the external candidate and agent. The registration's presence disables native intake and dispatch even before admission. EW persists `externalCI.diagnosisOnly` in every admitted revision. A damaged, changed or missing registration blocks further external decisions. Never add a registration to a live native mission or remove one to resume dispatch. V1 admission rejects a mission with native delivery history because native and external run identifiers have different provenance. Existing native delivery missions remain on their original contract.
 
-The supervisor imports `externalCIHost(store)` from `mission/external-ci.mjs` and opens the fixed operator-owned store with `openStore`. Bind that object to the trusted host transport. Expose only `inspect`, `admit`, `claim`, `reject`, `replace`, `commit` and authorized read-only `status` to the external consumer. Never accept a store object, path, key, time, configuration or runtime callback from a transport request. The raw ES module exports are for trusted local supervisor code. This contract does not install a new network listener, scheduler or role runtime. FlowRail must implement this transport and its supervision in qualification. A host unable to enforce this isolation must remain blocked.
+The supervisor imports `externalCIHost(store)` from `mission/external-ci.mjs` and opens the fixed operator-owned store with `openStore`. Bind that object to the trusted host transport. Expose only `inspect`, `admit`, `claim`, `resumeLaunch`, `beginLaunch`, `reject`, `terminate`, `replace`, `commit` and authorized read-only `status` to the external consumer. Never accept a store object, path, key, time, configuration or runtime callback from a transport request. The raw ES module exports are for trusted local supervisor code. This contract does not install a new network listener, scheduler or role runtime. FlowRail must implement this transport and its supervision in qualification. A host unable to enforce this isolation must remain blocked.
 
 ## Signed protocol
 
@@ -42,7 +42,7 @@ Required fields:
 
 A grant carries `host`, `action` (`admit` or `diagnose`), `revision`, `subject`, `issuedAt`, `expiresAt`. Its lifetime is at most 120 seconds. An admission grant covers the revision returned by `inspect`. `admit({observation, authorization})` validates the grant and saves one mission revision with a real `delivery-review` request, preserved signed evidence, failure ID and failed-run reference. The same subject cannot create another request. `status()` returns the current revision and decision without effect.
 
-A second operator grant with `action: "diagnose"` must cover the admitted revision and same subject. The observer makes a new local/remote observation, including `claimRevision` equal to the admitted revision. `claim({authorization, observation})` verifies that proof and atomically saves a stable random diagnosis session and claim revision before returning `launch: true` exactly once. The typed request is `type: "delivery-review"`; it includes a bounded context of verified artifact references and sorted check identities/conclusions. It grants permission for one isolated read-only diagnosis only. Neither grant authorizes repair or delivery.
+A second operator grant with `action: "diagnose"` must cover the admitted revision and same subject. The observer makes a new local/remote observation, including `claimRevision` equal to the admitted revision. `claim({authorization, observation})` verifies that proof and atomically saves a stable random diagnosis session and claim revision before returning a launch ticket (`launch: true`) exactly once. The ticket must be consumed by `beginLaunch` before runtime entry. The typed request is `type: "delivery-review"`; it includes a bounded context of verified artifact references and sorted check identities/conclusions. It grants permission for one isolated read-only diagnosis only. Neither grant authorizes repair or delivery.
 
 ### Independent review and commit (`kind: "diagnosis"`, reviewer key)
 
@@ -62,7 +62,7 @@ After reviewer completion the observer revalidates the local and remote subject,
 
 ## Crash reconciliation and diagnosis-only enforcement
 
-Mission revisions use EW's immutable, atomic publication with a single winner at each revision. An interrupted request before publication can be retried with current evidence and grants. After admission publication, a lost reply is recovered via `status` or same-subject replay while evidence/grant remain fresh. After diagnosis claim publication, only the single successful claim response includes `launch: true`. Other callers inspect the stable session with `launch: false`; they must never start another reviewer. A crash after claim and before launch, during launch, or after launch before acknowledgement leaves a durable uncertain session. Inspect that session by its stable ID and reconcile its actual runtime output; if no trusted receipt can be recovered, preserve the checkpoint for operator inspection. There is no automatic relaunch, reset or regrant. A duplicate commit with the already recorded identical receipt returns the committed decision. Any conflicting receipt is rejected. A lost grant or expired proof can be inspected via status without granting effects. EW stores the admission, claim and final observation, grants, and receipt privately. No remote action occurs in these APIs.
+Mission revisions use EW's immutable, atomic publication with a single winner at each revision. An interrupted request before publication can be retried with current evidence and grants. After admission publication, a lost reply is recovered via `status` or same-subject replay while evidence/grant remain fresh. After diagnosis claim publication, the single successful claim response includes a launch ticket (`launch: true`). Status and repeated claims return `launch: false`. The durable launch protocol below governs explicit recovery of a proven unlaunched claim and the separate one-shot permission to enter the runtime. Inspect a consumed or uncertain launch by its stable session ID and reconcile only its actual runtime output; if no trusted receipt can be recovered, preserve the checkpoint for operator inspection. There is no automatic relaunch or reset. A duplicate commit with the already recorded identical receipt returns the committed decision. Any conflicting receipt is rejected. A lost grant or expired proof can be inspected via status without granting effects. EW stores the admission, claim and final observation, grants, and receipt privately. No remote action occurs in these APIs.
 
 The FlowRail consumer must persist the diagnosis-only restriction with the mission in its own durable state before admitting/claiming; check it in pilot advancement, queued dispatch eligibility, recovery/restart, report execution and each writer, CI-rerun, PR mutation, merge, deploy, intake and activation entry point. If either EW or host state is missing, corrupted, inconsistent, or the required supervisor separation cannot be demonstrated, block. Do not treat `repair-ready`, native `repair` or `delivery` stage, or a report as authorization. No watch observation may launch work. FR-12.2 will define an explicitly approved transition to repair execution. This version has no such transition.
 
@@ -95,7 +95,7 @@ Use lowercase SHA-256 for all byte digests. The observer verifies the underlying
 
 ### 3. Claim and reconcile exactly once
 
-Call `replace({authorization, observation})`. EW atomically publishes one new session and retains the old fence references. Only the winning response carries `launch: true`. Pass its bounded `context.corroboration` and `context.evidence` digest to the fresh reviewer with the ordinary review context. Bind the launch, evidence and reviewer identity in a new durable host fence before starting the role. Replay of the identical request returns status only. A competing request, second replacement or late response from the first reviewer cannot launch or commit. After lost acknowledgement inspect the current session and reconcile only its actual receipt. Never launch from status.
+Call `replace({authorization, observation})`. EW atomically publishes one new session and retains the old fence references. Only the winning response carries a launch ticket with `launch: true`. Consume it through the durable launch-start protocol before runtime entry. Pass its bounded `context.corroboration` and `context.evidence` digest to the fresh reviewer with the ordinary review context. Bind the launch, evidence and reviewer identity in a new durable host fence before starting the role. Replay of the identical request returns status only. A competing request, second replacement or late response from the first reviewer cannot launch or commit. After lost acknowledgement inspect the current session. Explicitly reconcile a proven unlaunched claim as below, or reconcile only the actual outcome of a consumed start. Never launch from status.
 
 Use the usual `commit` with a fresh post-review observation. The signed replacement receipt also binds `evidence` to the delivered digest and requires `evidenceReviewed: true`. Product and Infrastructure require `corroborated: true` after the supervisor independently confirms the finding. An intentional test failure alone establishes neither an infrastructure fault nor a product defect. Use Ambiguous for insufficient evidence. The reviewer must differ from the original rejected reviewer and all candidate writers and reviewers. A second failed corroboration remains fenced for inspection.
 
@@ -143,3 +143,59 @@ operator grant. The grant names the current termination revision and exact
 signed observation digest. A replacement is never automatically launched.
 Only one replacement across either recovery pathway is available. A valid
 independent diagnosis is the only path to native CI repair accounting.
+
+
+## Durable launch reconciliation (EW 1.6.0 promotion correction)
+
+A claim and a launch start are separate immutable mission revisions. New
+claims retain launch protocol 1 and a pending checkpoint revision. The
+original signed grant, observation, session, subject, failure, and run remain
+bound from claim publication. A launch ticket is an observer-signed version
+1 envelope with `kind: "launch"`, subject, session and pending revision.
+The consumer may return this ticket with `launch: true`, but it is not
+permission to allocate a workspace or contact a provider.
+
+- `status()` displays `launchState: "unlaunched"` while the positive
+  protocol checkpoint exists without a consumed start, and
+  `claimCheckpoint` identifies the current ticket revision. A legacy
+  claim without the protocol is `legacy-uncertain`; missing historical
+  evidence does not prove that it never launched.
+- `resumeLaunch({authorization, observation})` requires a fresh
+  `resume-launch` operator grant containing the exact current revision,
+  subject and existing session, plus a fresh signed observer observation
+  of the same complete subject with that session and `claimRevision`.
+  It publishes a new pending revision with both signed inputs retained.
+  The original claim and corroboration are preserved. Any earlier launch
+  ticket is stale. The observer signs the new ticket; no replacement
+  session is created or counted.
+- The trusted reviewer supervisor calls `beginLaunch({ticket,start})`.
+  The separate reviewer key signs a version 1 envelope with
+  `kind: "launch-start"`, exact subject, session, pending revision,
+  `ticket` equal to the digest of the signed observer envelope, and
+  fresh `at` at or after the pending authorization time. The pending
+  authorization must still be fresh. Only the winning immutable
+  publication returns consumption permission (`launch: true`). The
+  mission retains the signed ticket and start envelope and the new
+  launch-start revision. No local fence, workspace allocation, process or
+  provider call may occur before this publication succeeds. The trusted
+  supervisor needs local mission-store publication access; the reviewer
+  role itself remains read-only and isolated.
+- A published start sets `launchState: "started-or-uncertain"`. A crash
+  before publication leaves a provably unlaunched claim; a crash after
+  publication, including a lost response before actual provider contact,
+  leaves an uncertain launch. Neither absence of a local binding nor
+  missing provider telemetry authorizes resumption from this state.
+  Inspect the retained host binding, strict runtime evidence and actual
+  outcome. Reconciliation of an existing result or confirmed terminal
+  evidence uses the original consumed ticket revision; the current EW
+  revision must be the matching launch-start checkpoint. Legacy receipts
+  retain their original revision rules and legacy tickets cannot start
+  with the new supervisor.
+
+A competing resume and begin share the same immutable revision CAS, and
+only one can win. All repeated begin requests and stale tickets are fenced.
+The same rules apply to replacement claims without consuming another
+replacement grant. No resume or start changes review counters or the CI
+repair budget. Rejection, termination and valid diagnosis still require
+the existing signed outcome proofs; any new-protocol outcome without a
+consumed start is rejected. Repair execution remains disabled.

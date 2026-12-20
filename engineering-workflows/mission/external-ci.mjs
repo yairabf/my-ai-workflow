@@ -120,6 +120,8 @@ export function externalCIStatus(store) {
   if (!state) return null
   return {type:'delivery-review',version,revision,subject:state.digest,failure:state.failure,run:state.run,
     decision:state.decision,reason:state.reason,diagnosisOnly:true,session:state.session ?? null,launch:false,
+    ...(state.session && {launchState:state.launchProtocol===1 ? (state.launchStart?'started-or-uncertain':'unlaunched'):'legacy-uncertain',
+      claimCheckpoint:state.pendingRevision ?? state.claimRevision+1}),
     ...(state.rejected && {rejection:state.rejected.digest}),
     ...(state.terminated && {termination:state.terminated.digest}),
     ...(state.replacement?.terminated && {replacementTermination:state.replacement.terminated.digest}),
@@ -181,14 +183,83 @@ function launch(store,mission,revision,authorization,observation,now,proof) {
   state.session = randomUUID()
   state.claimRevision = revision
   state.claimedAt = now
+  state.launchProtocol = 1
+  state.pendingRevision = revision+1
+  state.launchAuthorizedAt = now
+  delete state.launchStart
+  delete state.launchResume
   state.diagnosisGrant = store.saveArtifact('external-grant',JSON.stringify(authorization))
   state.decision = 'diagnosis-claimed'
-  state.reason = 'Inspect the claimed independent session if launch acknowledgement is lost.'
+  state.reason = 'Claim persisted; a separate durable launch start is required.'
   const result = save(store,revision,mission,externalDigest([state.digest,state.session]))
+  return launchTicket(state,result,proof)
+}
+
+function launchTicket(state,result,proof) {
   return {...result,launch:true,context:{plan:state.subject.plan,candidate:state.subject.candidate,testEvidence:state.subject.testEvidence,
     head:state.subject.head,review:state.subject.review,repository:state.subject.repository,pr:state.subject.pr.url,
     baseCommit:state.subject.baseCommit,baseRef:state.subject.baseRef,runs:state.subject.runs,
     ...(proof && {corroboration:proof,evidence:state.replacement.evidence})}}
+}
+
+// The claim checkpoint is positive evidence that no launch permit has been
+// consumed. Legacy claims lack this protocol and cannot acquire a permit.
+function pendingLaunch(state, revision) {
+  return state?.decision==='diagnosis-claimed' && state.launchProtocol===1 &&
+    !state.launchStart && state.pendingRevision===revision
+}
+
+export function resumeExternalLaunch(store,{authorization,observation}) {
+  const now=Date.now()
+  const {mission,revision}=current(store), config=registration(store,mission), state=mission.externalCI
+  check(pendingLaunch(state,revision) && mission.stage==='review','Only a proven unlaunched diagnosis may resume.')
+  const value=authenticated(observation,config.keys[1],'observation')
+  check(value.session===state.session && value.claimRevision===revision && fresh(value.observedAt,now),
+    'Fresh launch reconciliation observation required.')
+  const {subject}=subjectFor(store,mission,state.subject.revision,value,config)
+  check(externalDigest(subject)===state.digest,'External subject changed before launch reconciliation.')
+  grant(authorization,config,'resume-launch',revision,state.digest,now)
+  check(authorization.payload.session===state.session,'Launch reconciliation grant must bind the claimed session.')
+  state.pendingRevision=revision+1
+  state.launchAuthorizedAt=now
+  state.launchResume={authorization:store.saveArtifact('external-grant',JSON.stringify(authorization)),
+    observation:store.saveArtifact('external-observation',JSON.stringify(observation))}
+  const result=save(store,revision,mission,externalDigest([authorization,observation]))
+  // The original sealed corroboration remains the evidence for this claim.
+  const proof=state.replacement ? JSON.parse(readFileSync(store.artifact(state.claimObservation),'utf8')).payload.corroboration : undefined
+  return launchTicket(state,result,proof && corroborationContext(proof))
+}
+
+function corroborationContext(proof) {
+  const {workflow,run,attempt,job,step,exit,diagnostic,logDigest,replay}=proof
+  return {workflow,run,attempt,job,step,exit,diagnostic,logDigest,
+    replay:{head:replay.head,at:replay.at,commandDigest:replay.commandDigest,exit:replay.exit,
+      diagnostic:replay.diagnostic,outputDigest:replay.outputDigest}}
+}
+
+// Only the winning publication authorizes entry into the runtime. A lost
+// reply after publication is uncertain, even if no provider was contacted.
+export function beginExternalLaunch(store,{ticket,start}) {
+  const {mission,revision}=current(store), config=registration(store,mission), state=mission.externalCI
+  check(pendingLaunch(state,revision) && mission.stage==='review','Diagnosis launch already started or uncertain.')
+  const permit=authenticated(ticket,config.keys[1],'launch')
+  const request=authenticated(start,config.keys[2],'launch-start')
+  const scoped=value=>value.subject===state.digest && value.session===state.session && value.revision===revision
+  check(Object.keys(permit).sort().join()==='kind,revision,session,subject,version' &&
+    Object.keys(request).sort().join()==='at,kind,revision,session,subject,ticket,version' &&
+    scoped(permit) && scoped(request) && request.ticket===externalDigest(ticket) &&
+    fresh(request.at,Date.now()) && fresh(state.launchAuthorizedAt,Date.now()) && request.at>=state.launchAuthorizedAt,'Launch start differs from the current claim.')
+  state.launchStart={revision:revision+1,ticketRevision:revision,at:request.at,
+    file:store.saveArtifact('external-launch',JSON.stringify({ticket,start}))}
+  state.reason='Launch start persisted; reconcile actual runtime evidence. No further launch permitted.'
+  return {...save(store,revision,mission,externalDigest([ticket,start])),launch:true}
+}
+
+function outcomeRevision(state) {
+  return state.launchProtocol===1 ? state.launchStart?.ticketRevision : state.claimRevision+1
+}
+function activeOutcome(state,revision) {
+  return state.launchProtocol===1 ? state.launchStart?.revision===revision : revision===state.claimRevision+1
 }
 
 // A supervisor attests an actual settled, unsigned result. A timeout, lost
@@ -209,14 +280,14 @@ export function rejectExternalDiagnosis(store, {rejection}) {
     return externalCIStatus(store)
   }
   check(state?.decision==='diagnosis-claimed' && state.diagnosisOnly && !state.receipt &&
-    mission.stage==='review' && revision===state.claimRevision+1 && state.session &&
-    value.revision===revision && value.subject===state.digest && value.session===state.session &&
+    mission.stage==='review' && activeOutcome(state,revision) && state.session &&
+    value.revision===outcomeRevision(state) && value.subject===state.digest && value.session===state.session &&
     value.failure===state.failure && value.run===state.run && independent(mission,value.reviewer),
   'Rejection must identify the original claimed diagnosis.')
   check(value.completed===true && value.fenced===true && value.unsigned===true &&
     value.reason==='corroboration-failed' && hashValue(value.outputDigest) && hashValue(value.fenceDigest) &&
     ['Product','Infrastructure'].includes(value.result?.classification) &&
-    fresh(value.rejectedAt,Date.now()) && value.rejectedAt>=state.claimedAt,
+    fresh(value.rejectedAt,Date.now()) && value.rejectedAt>=(state.launchStart?.at ?? state.claimedAt),
   'Expected a fresh supervisor rejection of a completed, fenced result.')
   const result=value.result
   check(result.classification==='Product'
@@ -225,6 +296,8 @@ export function rejectExternalDiagnosis(store, {rejection}) {
     : Object.keys(result).length===1, 'Invalid rejected diagnosis result.')
   const record={digest:id,file:store.saveArtifact('external-rejection',JSON.stringify(rejection)),
     session:state.session,reviewer:value.reviewer,revision,at:Date.now(),
+    ...(state.launchStart && {launchStart:state.launchStart}),
+    ...(state.launchResume && {launchResume:state.launchResume}),
     claimObservation:state.claimObservation,diagnosisGrant:state.diagnosisGrant}
   if (state.replacement) state.replacement.rejected=record
   else state.rejected=record
@@ -251,7 +324,7 @@ export function terminateExternalDiagnosis(store, {termination}) {
   }
   const now=Date.now()
   check(state?.decision==='diagnosis-claimed' && state.diagnosisOnly && !state.receipt &&
-    mission.stage==='review' && revision===state.claimRevision+1 && value.revision===revision &&
+    mission.stage==='review' && activeOutcome(state,revision) && value.revision===outcomeRevision(state) &&
     value.subject===state.digest && value.session===state.session && value.failure===state.failure &&
     value.run===state.run && independent(mission,value.reviewer),
   'Termination must identify the current claimed diagnosis.')
@@ -260,10 +333,12 @@ export function terminateExternalDiagnosis(store, {termination}) {
     hashValue(value.terminationDigest) && hashValue(value.fenceDigest) &&
     terminationStages.has(value.stage) && terminationCodes.has(value.code) &&
     fresh(value.attestedAt,now) && integer(value.terminatedAt) &&
-    value.terminatedAt>=state.claimedAt && value.terminatedAt<=value.attestedAt,
+    value.terminatedAt>=(state.launchStart?.at ?? state.claimedAt) && value.terminatedAt<=value.attestedAt,
   'Expected fresh signed evidence of confirmed terminal runtime failure.')
   const record={digest:id,file:store.saveArtifact('external-termination',JSON.stringify(termination)),
     session:state.session,reviewer:value.reviewer,revision,at:now,
+    ...(state.launchStart && {launchStart:state.launchStart}),
+    ...(state.launchResume && {launchResume:state.launchResume}),
     claimObservation:state.claimObservation,diagnosisGrant:state.diagnosisGrant}
   if (state.replacement) state.replacement.terminated=record
   else state.terminated=record
@@ -327,7 +402,7 @@ export function commitExternalDiagnosis(store,{observation,receipt}) {
   const {mission,revision} = current(store), config = registration(store,mission), state = mission.externalCI
   check(state?.session && !['diagnosis-rejected','diagnosis-terminated'].includes(state.decision), 'No claimed independent diagnosis.')
   const result = authenticated(receipt,config.keys[2],'diagnosis')
-  check(result.subject === state.digest && result.session === state.session && result.revision === state.claimRevision+1 &&
+  check(result.subject === state.digest && result.session === state.session && result.revision === outcomeRevision(state) &&
     result.failure === state.failure && result.run === state.run && result.readOnly === true && result.isolated === true && result.launched === true && result.completed === true &&
     result.credentials === false && result.remoteWrite === false && label(result.reviewer),
   'Diagnosis receipt differs from the claimed independent session.')
@@ -342,7 +417,7 @@ export function commitExternalDiagnosis(store,{observation,receipt}) {
   }
   const candidate = mission.candidates.at(-1)
   check(externalDigest(state.subject) === state.digest, 'Saved subject integrity differs.')
-  check(revision === state.claimRevision+1 && mission.stage === 'review' && fresh(result.completedAt,now) && result.completedAt >= state.claimedAt,
+  check(activeOutcome(state,revision) && mission.stage === 'review' && fresh(result.completedAt,now) && result.completedAt >= (state.launchStart?.at ?? state.claimedAt),
     'Diagnosis is stale or incomplete.')
   const value = authenticated(observation,config.keys[1],'observation')
   check(value.session === state.session && fresh(value.observedAt,now) && value.observedAt >= result.completedAt,
@@ -383,6 +458,8 @@ export function externalCIHost(store) {
     inspect: observation=>inspectExternalCI(store,observation),
     admit: input=>admitExternalCI(store,input),
     claim: input=>claimExternalDiagnosis(store,input),
+    resumeLaunch: input=>resumeExternalLaunch(store,input),
+    beginLaunch: input=>beginExternalLaunch(store,input),
     reject: input=>rejectExternalDiagnosis(store,input),
     terminate: input=>terminateExternalDiagnosis(store,input),
     replace: input=>replaceExternalDiagnosis(store,input),

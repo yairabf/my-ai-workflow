@@ -335,13 +335,12 @@ export function commitExternalDiagnosis(store,{observation,receipt}) {
     check(state.receipt === externalDigest(receipt), 'Conflicting committed diagnosis.')
     return externalCIStatus(store)
   }
+  check(independent(mission,result.reviewer), 'Diagnosis requires a fresh independent reviewer session.')
   if (state.replacement) {
-    check(independent(mission,result.reviewer) && result.evidence===state.replacement.evidence &&
+    check(result.evidence===state.replacement.evidence &&
       result.evidenceReviewed===true && (result.classification==='Ambiguous' || result.corroborated===true), 'Replacement requires a new independent reviewer and corroborated evidence.')
   }
   const candidate = mission.candidates.at(-1)
-  check(result.reviewer !== candidate.coder && result.reviewer !== candidate.manualCoder &&
-    !candidate.reviews.some(item=>item.reviewer===result.reviewer), 'Diagnosis requires a fresh independent reviewer session.')
   check(externalDigest(state.subject) === state.digest, 'Saved subject integrity differs.')
   check(revision === state.claimRevision+1 && mission.stage === 'review' && fresh(result.completedAt,now) && result.completedAt >= state.claimedAt,
     'Diagnosis is stale or incomplete.')

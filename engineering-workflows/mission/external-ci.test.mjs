@@ -28,7 +28,7 @@ const canonical = value => Array.isArray(value) ? value.map(canonical) : value &
 const envelope = (key,payload) => ({payload,signature:sign(null,Buffer.from(JSON.stringify(canonical(payload))),key.privateKey).toString('base64')})
 const publicKey = key=>key.publicKey.export({type:'spki',format:'pem'})
 const focus = {criterion:1,step:1,reproduction:'inspection',path:'help.js',line:1,observed:'omits output',expected:'produces output'}
-function fixture(t,limit, priorRun=false, verificationChanges=false) {
+function fixture(t,limit, priorRun=false, verificationChanges=false, withPriorCandidate=false) {
   const dir=mkdtempSync(join(tmpdir(),'ew-external-ci-'))
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
   const checkout=join(dir,'checkout'), worktree=join(dir,'external-private'), state=join(dir,'state')
@@ -38,6 +38,13 @@ function fixture(t,limit, priorRun=false, verificationChanges=false) {
   writeFileSync(join(checkout,'help.js'),'console.log("help")\n'); git(checkout,'add','help.js'); git(checkout,'commit','-m','base')
   const base=git(checkout,'rev-parse','HEAD')
   git(checkout,'worktree','add','-b','feature/help',worktree)
+  let earlier
+  if (withPriorCandidate) {
+    writeFileSync(join(worktree,'help.js'),'console.log("help")\n')
+    git(worktree,'commit','--allow-empty','-am','earlier candidate')
+    earlier={head:git(worktree,'rev-parse','HEAD'),
+      output:execFileSync(process.execPath,['help.js'],{cwd:worktree,encoding:'utf8'})}
+  }
   writeFileSync(join(worktree,'help.js'),'console.log("help option")\n'); git(worktree,'add','help.js'); git(worktree,'commit','-m','candidate')
   const head=git(worktree,'rev-parse','HEAD')
   const command='node help.js', output=execFileSync(process.execPath,['help.js'],{cwd:worktree,encoding:'utf8'})
@@ -57,24 +64,40 @@ function fixture(t,limit, priorRun=false, verificationChanges=false) {
   store.save(1,digest('start'),mission)
   changeMission(store,'approve',[mission.plans[0].file],1)
   mission=store.read(2).mission
-  const testEvidence={command,commandDigest:digest(command),exit:0,sha:head,outputDigest:digest(output)}
-  record(mission,'candidate',issue+'\n'+implementation({worktree},mission.plans[0].approved,head)
-    .replace('## Verification','**Coder session:** fixture-writer\n## Verification')
-    .replace('node cli.mjs --help returned the option.',JSON.stringify([testEvidence]))+
-    (verificationChanges?'\n**Verification changes:** ["help.js"]\n## Verification justification\nApproved coverage.':''),store)
-  store.save(3,digest('candidate'),mission)
-  record(mission,'review',issue+'\n'+review(mission.plans[0].approved,head,'Pass - independently verified').replace(commits[4],base)+
-    `\n**Reviewer session:** original-reviewer\n**Test evidence:** ${mission.candidates[0].evidence}\n**Review findings:** []${verificationChanges?'\n**Verification changes:** Approved':''}`,store)
-  const candidate=mission.candidates[0]
+  const candidateDocument=(sha,result,coder,details='')=>issue+'\n'+implementation({worktree},mission.plans[0].approved,sha,details)
+    .replace('## Verification','**Coder session:** '+coder+'\n## Verification')
+    .replace('node cli.mjs --help returned the option.',JSON.stringify([{command,commandDigest:digest(command),exit:0,sha,outputDigest:digest(result)}]))+
+    (verificationChanges?'\n**Verification changes:** ["help.js"]\n## Verification justification\nApproved coverage.':'')
+  let reviewRevision=4
+  if (earlier) {
+    record(mission,'candidate',candidateDocument(earlier.head,earlier.output,'earlier-writer'),store)
+    store.save(3,digest('earlier candidate'),mission)
+    const first=mission.candidates.at(-1)
+    record(mission,'review',issue+'\n'+review(mission.plans[0].approved,earlier.head,'Changes requested - option missing').replace(commits[4],base)+
+      `\n**Reviewer session:** earlier-reviewer\n**Test evidence:** ${first.evidence}\n**Review findings:** [{"id":"option-missing","severity":"blocking","suggestion":"Show the help option."}]`,store)
+    store.save(4,digest('earlier review'),mission)
+    assert.equal(mission.stage,'repair')
+    const previousReview=first.reviews.at(-1).file
+    record(mission,'repair',candidateDocument(head,output,'fixture-writer','## Repair details\n'+earlier.head+' '+previousReview),store)
+    store.save(5,digest('corrected candidate'),mission)
+    reviewRevision=6
+  } else {
+    record(mission,'candidate',candidateDocument(head,output,'fixture-writer'),store)
+    store.save(3,digest('candidate'),mission)
+  }
+  const candidate=mission.candidates.at(-1)
+  const repairDetails=earlier?'## Repair review\n'+candidate.file+' '+candidate.requestedBy.file:''
+  record(mission,'review',issue+'\n'+review(mission.plans[0].approved,head,'Pass - independently verified',repairDetails).replace(commits[4],base)+
+    `\n**Reviewer session:** original-reviewer\n**Test evidence:** ${candidate.evidence}\n**Review findings:** []${verificationChanges?'\n**Verification changes:** Approved':''}`,store)
   const keys=Array.from({length:3},()=>generateKeyPairSync('ed25519'))
   const runs=[{name:'Lint',workflow:3,run:21,attempt:1,job:31,conclusion:'SUCCESS'},
     {name:'Verify',workflow:4,run:22,attempt:2,job:32,conclusion:'FAILURE'}]
   if (priorRun) mission.ciRepairRuns=[{run:priorRun==='different' ? digest('other run') : externalDigest([head,runs.filter(c=>c.conclusion==='FAILURE')]),round:1}]
-  store.save(4,digest('review'),mission)
+  store.save(reviewRevision,digest('review'),mission)
   writeFileSync(join(state,'external-ci-1.json'),JSON.stringify({version:1,host:'FlowRail',projectId:101,repository:mission.repository,issue:7,mission:1,
     diagnosisOnly:true,prNumber:8,headRef:'flowrail/issue-7',baseCommit:base,baseRef:'main',operatorKey:publicKey(keys[0]),observerKey:publicKey(keys[1]),reviewerKey:publicKey(keys[2])}))
-  const data={version:1,kind:'observation',host:'FlowRail',projectId:101,repository:mission.repository,issue:7,mission:1,revision:4,
-    plan:mission.plans[0].approved,baseCommit:base,baseRef:'main',head,review:candidate.reviews[0].file,reviewRevision:4,
+  const data={version:1,kind:'observation',host:'FlowRail',projectId:101,repository:mission.repository,issue:7,mission:1,revision:reviewRevision,
+    plan:mission.plans[0].approved,baseCommit:base,baseRef:'main',head,review:candidate.reviews[0].file,reviewRevision,
     candidate:candidate.file,testEvidence:candidate.evidence,branch:candidate.branch,workspace:candidate.worktree,policyDigest:externalDigest(policy),
     pr:{number:8,url:'https://github.com/example/demo/pull/8',state:'OPEN',headRepository:mission.repository,baseRepository:mission.repository,headRepositoryId:101,baseRepositoryId:101,
       head,base,baseRef:'main',headRef:'flowrail/issue-7'},privateVerified:true,writerRevoked:true,independentReview:true,handoffVerified:true,
@@ -83,7 +106,7 @@ function fixture(t,limit, priorRun=false, verificationChanges=false) {
   const observation=(changes={},key=keys[1])=>envelope(key,{...data,observedAt:Date.now(),...changes})
   const authorization=(action,revision,subject,changes={},key=keys[0])=>envelope(key,{version:1,kind:'grant',host:'FlowRail',action,revision,subject,
     issuedAt:Date.now(),expiresAt:Date.now()+60_000,...changes})
-  const admission=()=>{const obs=observation();const {subject}=inspectExternalCI(store,obs);return {observation:obs,authorization:authorization('admit',4,subject)}}
+  const admission=()=>{const obs=observation();const {subject}=inspectExternalCI(store,obs);return {observation:obs,authorization:authorization('admit',reviewRevision,subject)}}
   const claim=()=>{const admitted=admitExternalCI(store,admission());return claimExternalDiagnosis(store,{authorization:authorization('diagnose',admitted.revision,admitted.subject),observation:observation({claimRevision:admitted.revision})})}
   const diagnosis=(claimed,classification='Product',changes={},key=keys[2])=>envelope(key,{version:1,kind:'diagnosis',subject:claimed.subject,session:claimed.session,
     revision:claimed.revision,failure:claimed.failure,run:claimed.run,readOnly:true,isolated:true,launched:true,completed:true,credentials:false,remoteWrite:false,reviewer:'fresh-independent-reviewer',
@@ -514,4 +537,23 @@ test('a replacement rejection is retained without granting a second replacement'
   assert.equal(f.host().replace(request).launch,false)
   assert.equal(f.reopen().read(9).mission.ciRepairRuns?.length??0,0)
   assert.equal(f.reopen().read(9).mission.externalCI.replacement.rejected.session,next.session)
+})
+
+
+test('initial external diagnosis excludes every retained candidate writer and reviewer',t=>{
+  const f=fixture(t,undefined,false,false,true)
+  const claimed=f.claim()
+  const {mission:before}=f.reopen().read(claimed.revision)
+  assert.equal(before.candidates.length,2)
+  const prior=before.candidates[0]
+  assert.equal(prior.coder,'earlier-writer')
+  assert.equal(prior.reviews[0].reviewer,'earlier-reviewer')
+  for (const reviewer of ['earlier-writer','earlier-reviewer','fixture-writer','original-reviewer']) {
+    assert.throws(()=>f.commit(claimed,'Product',{reviewer}),/fresh independent reviewer/)
+    assert.equal(f.reopen().revisions()[0],claimed.revision)
+    assert.deepEqual(f.reopen().read(claimed.revision).mission,before)
+  }
+  const accepted=f.commit(claimed,'Product')
+  assert.equal(accepted.decision,'repair-ready')
+  assert.equal(f.reopen().read(accepted.revision).mission.ciRepairRuns.length,1)
 })

@@ -186,8 +186,9 @@ function launch(store,mission,revision,authorization,observation,now,proof) {
   state.launchProtocol = 1
   state.pendingRevision = revision+1
   state.launchAuthorizedAt = now
+  state.launchExpiresAt = authorization.payload.expiresAt
   delete state.launchStart
-  delete state.launchResume
+  delete state.launchResumes
   state.diagnosisGrant = store.saveArtifact('external-grant',JSON.stringify(authorization))
   state.decision = 'diagnosis-claimed'
   state.reason = 'Claim persisted; a separate durable launch start is required.'
@@ -222,8 +223,10 @@ export function resumeExternalLaunch(store,{authorization,observation}) {
   check(authorization.payload.session===state.session,'Launch reconciliation grant must bind the claimed session.')
   state.pendingRevision=revision+1
   state.launchAuthorizedAt=now
-  state.launchResume={authorization:store.saveArtifact('external-grant',JSON.stringify(authorization)),
-    observation:store.saveArtifact('external-observation',JSON.stringify(observation))}
+  state.launchExpiresAt=authorization.payload.expiresAt
+  state.launchResumes ??= []
+  state.launchResumes.push({authorization:store.saveArtifact('external-grant',JSON.stringify(authorization)),
+    observation:store.saveArtifact('external-observation',JSON.stringify(observation))})
   const result=save(store,revision,mission,externalDigest([authorization,observation]))
   // The original sealed corroboration remains the evidence for this claim.
   const proof=state.replacement ? JSON.parse(readFileSync(store.artifact(state.claimObservation),'utf8')).payload.corroboration : undefined
@@ -248,7 +251,7 @@ export function beginExternalLaunch(store,{ticket,start}) {
   check(Object.keys(permit).sort().join()==='kind,revision,session,subject,version' &&
     Object.keys(request).sort().join()==='at,kind,revision,session,subject,ticket,version' &&
     scoped(permit) && scoped(request) && request.ticket===externalDigest(ticket) &&
-    fresh(request.at,Date.now()) && fresh(state.launchAuthorizedAt,Date.now()) && request.at>=state.launchAuthorizedAt,'Launch start differs from the current claim.')
+    fresh(request.at,Date.now()) && fresh(state.launchAuthorizedAt,Date.now()) && state.launchExpiresAt>=Date.now() && request.at>=state.launchAuthorizedAt,'Launch start differs from the current claim.')
   state.launchStart={revision:revision+1,ticketRevision:revision,at:request.at,
     file:store.saveArtifact('external-launch',JSON.stringify({ticket,start}))}
   state.reason='Launch start persisted; reconcile actual runtime evidence. No further launch permitted.'
@@ -297,7 +300,7 @@ export function rejectExternalDiagnosis(store, {rejection}) {
   const record={digest:id,file:store.saveArtifact('external-rejection',JSON.stringify(rejection)),
     session:state.session,reviewer:value.reviewer,revision,at:Date.now(),
     ...(state.launchStart && {launchStart:state.launchStart}),
-    ...(state.launchResume && {launchResume:state.launchResume}),
+    ...(state.launchResumes && {launchResumes:state.launchResumes}),
     claimObservation:state.claimObservation,diagnosisGrant:state.diagnosisGrant}
   if (state.replacement) state.replacement.rejected=record
   else state.rejected=record
@@ -338,7 +341,7 @@ export function terminateExternalDiagnosis(store, {termination}) {
   const record={digest:id,file:store.saveArtifact('external-termination',JSON.stringify(termination)),
     session:state.session,reviewer:value.reviewer,revision,at:now,
     ...(state.launchStart && {launchStart:state.launchStart}),
-    ...(state.launchResume && {launchResume:state.launchResume}),
+    ...(state.launchResumes && {launchResumes:state.launchResumes}),
     claimObservation:state.claimObservation,diagnosisGrant:state.diagnosisGrant}
   if (state.replacement) state.replacement.terminated=record
   else state.terminated=record

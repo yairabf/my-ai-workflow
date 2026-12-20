@@ -638,7 +638,7 @@ test('a legacy claimed diagnosis cannot be inferred unlaunched but retains its o
   // Create a pre-protocol claim through a synthetic legacy writer, preserving
   // the original mission record shape rather than editing a persisted claim.
   const legacy={...f.store,save:(revision,request,mission)=>{
-    for (const field of ['launchProtocol','pendingRevision','launchAuthorizedAt']) delete mission.externalCI[field]
+    for (const field of ['launchProtocol','pendingRevision','launchAuthorizedAt','launchExpiresAt']) delete mission.externalCI[field]
     return f.store.save(revision,request,mission)
   }}
   const claim=claimExternalDiagnosis(legacy,{authorization:f.authorization('diagnose',admitted.revision,admitted.subject),
@@ -666,4 +666,17 @@ test('a replacement can recover a lost unlaunched ticket without another replace
   assert.equal(done.decision,'repair-ready')
   assert.equal(f.reopen().read(done.revision).mission.ciRepairRuns.length,1)
   assert.throws(()=>host.resumeLaunch(resumeRequest(f,done)),/proven unlaunched/)
+})
+
+test('an expired pending launch requires a fresh explicit resume authorization',t=>{
+  const f=fixture(t), admitted=admitExternalCI(f.store,f.admission())
+  const expiresAt=Date.now()+60000
+  const claim=claimExternalDiagnosis(f.store,{authorization:f.authorization('diagnose',admitted.revision,admitted.subject,{expiresAt}),
+    observation:f.observation({claimRevision:admitted.revision})})
+  const host=externalCIHost(f.reopen())
+  t.mock.method(Date,'now',()=>expiresAt+1)
+  assert.throws(()=>host.beginLaunch(f.launchRequest(claim)),/differs/)
+  const resumed=host.resumeLaunch(resumeRequest(f,claim))
+  f.begin(resumed)
+  assert.equal(host.status().launchState,'started-or-uncertain')
 })

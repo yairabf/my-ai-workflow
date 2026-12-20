@@ -164,7 +164,8 @@ permission to allocate a workspace or contact a provider.
   `resume-launch` operator grant containing the exact current revision,
   subject and existing session, plus a fresh signed observer observation
   of the same complete subject with that session and `claimRevision`.
-  It publishes a new pending revision with both signed inputs retained.
+  It publishes a new pending revision with both signed inputs retained. All
+  previous resumption records remain available for integrity validation.
   The original claim and corroboration are preserved. Any earlier launch
   ticket is stale. The observer signs the new ticket; no replacement
   session is created or counted.
@@ -173,7 +174,7 @@ permission to allocate a workspace or contact a provider.
   `kind: "launch-start"`, exact subject, session, pending revision,
   `ticket` equal to the digest of the signed observer envelope, and
   fresh `at` at or after the pending authorization time. The pending
-  authorization must still be fresh. Only the winning immutable
+  authorization must still be fresh and unexpired. Only the winning immutable
   publication returns consumption permission (`launch: true`). The
   mission retains the signed ticket and start envelope and the new
   launch-start revision. No local fence, workspace allocation, process or

@@ -190,3 +190,61 @@ The checkout helper can also clone a missing checkout. A correction should
 preserve native dispatch and intake fencing while enabling existing-checkout
 inspection. This additional finding remains an open promotion gate pending
 authorization and renewed source qualification.
+
+
+## Durable launch reconciliation promotion correction
+
+The [high-severity advisory](https://github.com/yairabf/my-ai-workflow/pull/53#discussion_r4993339790)
+identified the interruption between publishing the diagnosis claim and
+launching a reviewer. The earlier corrected promotion pair remains
+historical. The revised source identities are listed below.
+
+| Component | Exact identity |
+| --- | --- |
+| EW 1.6.0 source | `28f4580aea0e12c3bddaea07d738b8f1c85ff196` |
+| EW pack SHA-256 | `21bc35c366705bb32362b11e71560e43049ecf74c084f9e35cc6787198821dcf` |
+| EW source archive SHA-256 | `3023fbae90974d0d1f1511cc870677d45ec83983b56c4aad9ab1c32f0134798a` |
+| FlowRail source | `b55d349d4bdda293df656d7c3a657677e229fddf` |
+
+New claims record a pending launch checkpoint. A fresh scoped operator
+grant and observer verification can resume the same proven unlaunched
+session, yielding a new pending ticket revision. The trusted reviewer
+supervisor must consume the observer-signed ticket through a distinct
+reviewer-signed immutable launch-start publication before creating any
+local fence, workspace or provider process. Only the publication winner
+can proceed. A lost start response leaves a consumed, uncertain session
+even if runtime evidence is absent. No automatic duplicate launch,
+replacement, fence reset or fabricated termination is permitted.
+Legacy claims without the protocol remain uncertain and retain the
+original receipt reconciliation path.
+
+The crash-injection matrix exercised loss before and after claim, resume
+and start publication, competing start/resume, expired or invalid grants,
+stale tickets, a lost start response, fence insertion, workspace allocation
+and restoration, provider entry, provider-ready interruption, settled
+result signing and outcome replay. Concurrent resumed reviewers yielded
+one runtime. The replacement path resumed the same unlaunched replacement
+and preserved its sealed evidence, without consuming another replacement
+or CI repair reservation. The original review-independence, terminal
+termination, rejection, uncertainty, classification and run-accounting
+cases also passed.
+
+Exact-source Windows Docker regression passed 342 EW and 202 FlowRail
+tests with zero failures. Seven legacy EW and two FlowRail Docker opt-ins
+are separately gated in the full suites. The previous verified 1.5.0 and
+both superseded 1.6.0 source packs are rejected by the new pin.
+Independent source review approved both exact candidates and independently
+verified the EW pack digest and loader.
+
+The six original historical revision 11 evidence digests still match the
+saved records. The historical claim lacks positive proof of an unlaunched
+session and remains fenced. The earlier live qualification applies to
+its original a426881/a64a84d pair; no new live mission or disposable PR
+was created for this correction. Live classification and live authorized
+launch reconciliation/replacement on the new exact pair remain open.
+
+The [medium builder settings-lock finding](https://github.com/yairabf/my-ai-workflow/pull/53#discussion_r4993182114)
+is deferred by the operator and remains an open promotion gate. The
+integrity-preserving recovery journal benchmark and prior all-candidate
+independence correction remain applicable. No repair writer, merge,
+release, deployment or Windows installation upgrade is authorized.

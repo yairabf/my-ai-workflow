@@ -101,9 +101,23 @@ For integration, the EW owner supplies the verified version, immutable source SH
 ### Promotion review correction
 
 The historical live qualification used EW a426881 and FlowRail a64a84d.
-The revised promotion pair is EW `8b0f220c5e772bdceca9ef63a9653d809c8dd35a` and FlowRail
+The earlier revised promotion pair was EW `8b0f220c5e772bdceca9ef63a9653d809c8dd35a` and FlowRail
 `82c9bad399e830b84a81447c836ecfbda60fd6cb` with EW content SHA-256
 `5d85a63a987dbe4301ba5e2f1529f6f04b61b235c7c8cd2cbebe80a50ccdcc88`. The correction enforces independence across
 all retained candidate sessions. Exact-source Windows regression and
 independent full-source review passed. See the qualification record for
 benchmark results and remaining live qualification gaps.
+
+
+### Durable launch reconciliation correction
+
+The current promotion source pair is EW `28f4580aea0e12c3bddaea07d738b8f1c85ff196`
+and FlowRail `b55d349d4bdda293df656d7c3a657677e229fddf`. EW content SHA-256
+is `21bc35c366705bb32362b11e71560e43049ecf74c084f9e35cc6787198821dcf`.
+Claim publication and launch-start publication are separate immutable
+checkpoints. Explicit operator reauthorization and current observer
+evidence can resume a proven unlaunched session. A consumed start with
+uncertain runtime evidence stays fenced. Integrated Windows regression
+and independent review passed. The original live acceptance remains
+bound to a426881/a64a84d; fresh live qualification of the current pair
+and the deferred builder settings-lock finding remain open.
